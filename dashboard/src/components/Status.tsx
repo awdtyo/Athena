@@ -1,6 +1,12 @@
 import type { ConnectionStatus } from '../hooks/useAthenaApp';
-import type { DashboardMode, ReadyResponse } from '../api/types';
+import type {
+  Conversation,
+  DashboardMode,
+  IntelligenceResponse,
+  ReadyResponse,
+} from '../api/types';
 import type { Theme } from '../hooks/useTheme';
+import { modelShortLabel } from '../lib/routing';
 import { MoonIcon, SunIcon } from './Icons';
 
 export function StatusPill({
@@ -81,6 +87,70 @@ export function ProviderBadge({
       <span className="provider-caption">Provider</span>
       <span className="provider-value">{description.text}</span>
       {!description.configured && <span className="provider-state">not configured</span>}
+    </span>
+  );
+}
+
+export function RoutingBadge({
+  intelligence,
+  activeConversation,
+  temporaryModelKey,
+}: {
+  intelligence: IntelligenceResponse | null;
+  activeConversation: Conversation | null;
+  temporaryModelKey: string | null;
+}) {
+  if (!intelligence) {
+    return null;
+  }
+  const models = intelligence.registry.models;
+  const temporaryLabel = modelShortLabel(models, temporaryModelKey);
+  if (temporaryLabel) {
+    return (
+      <span
+        className="routing-badge routing-badge--override"
+        title="Temporary override for the next message only; it reverts after sending"
+      >
+        <span className="routing-badge-caption">Routing</span>
+        <span className="routing-badge-value">This message: {temporaryLabel}</span>
+      </span>
+    );
+  }
+  const conversationLabel = modelShortLabel(
+    models,
+    activeConversation?.override_model_key,
+  );
+  if (conversationLabel) {
+    return (
+      <span
+        className="routing-badge routing-badge--override"
+        title="Conversation-scoped model override"
+      >
+        <span className="routing-badge-caption">Routing</span>
+        <span className="routing-badge-value">Conversation: {conversationLabel}</span>
+      </span>
+    );
+  }
+  if (intelligence.mode.mode === 'manual') {
+    const manualLabel =
+      modelShortLabel(models, intelligence.mode.manual_model_key) ?? 'not selected';
+    return (
+      <span
+        className="routing-badge routing-badge--manual"
+        title="Manual routing sends every request to the selected model"
+      >
+        <span className="routing-badge-caption">Routing</span>
+        <span className="routing-badge-value">Manual: {manualLabel}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      className="routing-badge routing-badge--auto"
+      title="Auto routing selects an eligible model by task, priority and health with ordered fallback"
+    >
+      <span className="routing-badge-caption">Routing</span>
+      <span className="routing-badge-value">Auto</span>
     </span>
   );
 }

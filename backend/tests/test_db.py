@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from backend.app.db import Database
+from backend.app.db import MIGRATIONS, Database
 from backend.app.repositories import (
     AppSettingsRepository,
     ConversationRepository,
     SessionRepository,
 )
+from backend.app.routing_repository import RoutingRepository
 
 
 def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
     db_path = tmp_path / "data" / "athena.db"
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 1
+    assert database.schema_version() == 2
     assert database.ping() is True
     database.initialize()
-    assert database.schema_version() == 1
+    assert database.schema_version() == 2
 
     with database.connect() as conn:
         tables = {
@@ -28,8 +30,86 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )
         }
-    assert {"schema_migrations", "conversations", "messages", "app_settings", "sessions"} <= tables
+        conversation_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(conversations)")
+        }
+        message_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(messages)")
+        }
+    assert {
+        "schema_migrations",
+        "conversations",
+        "messages",
+        "app_settings",
+        "sessions",
+        "routing_state",
+        "task_routes",
+        "model_health",
+    } <= tables
+    assert "override_model_key" in conversation_columns
+    assert {
+        "model_key",
+        "provider_id",
+        "model_id",
+        "route_mode",
+        "task_category",
+        "fallback_used",
+    } <= message_columns
     assert oct(db_path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_v1_database_upgrades_additively(tmp_path):
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    for statement in MIGRATIONS[0].statements:
+        conn.execute(statement)
+    conn.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, ?, ?)",
+        ("initial_chat_schema", "2026-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        ("c1", "Legacy", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        """
+        INSERT INTO messages
+            (id, conversation_id, role, content, status, created_at, updated_at)
+        VALUES (?, ?, 'assistant', ?, 'complete', ?, ?)
+        """,
+        (
+            "m1",
+            "c1",
+            "Legacy reply",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    database = Database(db_path)
+    database.initialize()
+    assert database.schema_version() == 2
+    repo = ConversationRepository(database)
+    conversation = repo.get_conversation("c1")
+    assert conversation["title"] == "Legacy"
+    assert conversation["override_model_key"] is None
+    messages = repo.get_messages("c1")
+    assert len(messages) == 1
+    assert messages[0]["content"] == "Legacy reply"
+    assert messages[0]["model_key"] is None
+    assert messages[0]["fallback_used"] is False
 
 
 def test_conversation_and_message_persistence(tmp_path):
@@ -109,3 +189,34 @@ def test_app_settings_and_sessions_persist(tmp_path):
     assert sessions.get_valid_session("expired-hash") is None
     sessions.delete_session("valid-hash")
     assert sessions.get_valid_session("valid-hash") is None
+
+
+def test_routing_state_task_order_and_health_persist(tmp_path):
+    db_path = tmp_path / "athena.db"
+    database = Database(db_path)
+    database.initialize()
+    routing = RoutingRepository(database)
+    assert routing.get_mode() == {
+        "mode": "auto",
+        "manual_model_key": None,
+        "updated_at": None,
+    }
+    routing.set_mode("manual", "alpha")
+    routing.set_task_route("coding", ["beta", "alpha"])
+    failed = routing.record_failure("alpha", "provider_timeout", 60)
+    assert failed["last_result"] == "error"
+    assert failed["consecutive_failures"] == 1
+    assert failed["cooldown_until"] is not None
+    success = routing.record_success("beta", 123)
+    assert success["last_result"] == "success"
+    assert success["last_latency_ms"] == 123
+    assert success["cooldown_until"] is None
+
+    reopened = RoutingRepository(Database(db_path))
+    assert reopened.get_mode()["mode"] == "manual"
+    assert reopened.get_mode()["manual_model_key"] == "alpha"
+    assert reopened.get_task_route("coding") == ["beta", "alpha"]
+    assert reopened.get_health("alpha")["last_error_code"] == "provider_timeout"
+    assert reopened.get_health("beta")["last_result"] == "success"
+    reopened.set_task_route("coding", [])
+    assert reopened.get_task_route("coding") is None

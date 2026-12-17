@@ -24,15 +24,21 @@ from backend.app.repositories import (
     ConversationRepository,
     SessionRepository,
 )
-from backend.app.routes import auth, conversations, health
+from backend.app.routes import auth, conversations, health, intelligence
+from backend.app.routing import ModelRouter
+from backend.app.routing_repository import RoutingRepository
 from backend.llm import LLMProvider, build_provider
+from backend.llm.registry import ModelRegistry, ModelRegistryError
 
 
 def create_app(
     settings: Settings | None = None,
     provider: LLMProvider | None = None,
+    *,
+    model_registry: ModelRegistry | None = None,
+    providers: dict[str, LLMProvider] | None = None,
 ) -> FastAPI:
-    """Build the backend app; tests can inject settings and a mock provider."""
+    """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
     configure_logging(settings)
     logger = logging.getLogger("athena")
@@ -45,17 +51,56 @@ def create_app(
         conversation_repository.recover_interrupted_messages()
         session_repository = SessionRepository(database)
         session_repository.delete_expired_sessions()
+        routing_repository = RoutingRepository(database)
         app.state.db = database
         app.state.conversations = conversation_repository
         app.state.sessions = session_repository
         app.state.app_settings = AppSettingsRepository(database)
-        app.state.provider = provider if provider is not None else build_provider(settings)
+        app.state.routing_repo = routing_repository
+
+        registry = model_registry
+        provider_map = dict(providers) if providers is not None else None
+        if registry is None and provider is not None:
+            registry = ModelRegistry.for_single_provider(
+                provider, timeout_seconds=settings.llm_timeout_seconds
+            )
+            provider_map = {registry.models[0].key: provider}
+        elif registry is None and provider_map is None:
+            try:
+                registry = ModelRegistry.load(settings.models_config_file)
+            except ModelRegistryError:
+                logger.warning(
+                    "model_registry_invalid",
+                    extra={
+                        "fields": {"error_code": "model_registry_invalid"}
+                    },
+                )
+                registry = None
+                provider_map = {}
+        if registry is not None and provider_map is None:
+            provider_map = registry.build_providers(settings)
+        provider_map = provider_map or {}
+
+        app.state.model_registry = registry
+        app.state.providers = provider_map
+        app.state.model_router = ModelRouter(
+            settings,
+            registry,
+            provider_map,
+            routing_repository,
+        )
+        app.state.provider = (
+            provider
+            if provider is not None
+            else build_provider(settings)
+        )
         logger.info(
             "startup_complete",
             extra={
                 "fields": {
                     "provider": app.state.provider.name,
                     "provider_configured": app.state.provider.is_configured,
+                    "registry_valid": registry is not None,
                 }
             },
         )
@@ -78,7 +123,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.allowed_origin_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT"],
         allow_headers=["Content-Type", "X-Request-ID"],
         max_age=600,
     )
@@ -146,4 +191,5 @@ def create_app(
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(conversations.router)
+    app.include_router(intelligence.router)
     return app

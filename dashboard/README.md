@@ -2,7 +2,7 @@
 
 The canonical web interface for ATHENA: an independent React 19 + TypeScript + Vite single-page app that talks to the Phase 1 FastAPI backend over its documented HTTP/SSE API. It does not import backend code, call an LLM provider directly, or hold provider/Google/speech credentials.
 
-The dashboard covers authenticated streaming text chat for Phase 2. Onboarding, profile/memory/project/task management, Telegram, Google, GitHub, speech and computer-control interfaces belong to later phases and are not implemented here.
+The dashboard covers authenticated streaming text chat (Phase 2) and the Phase 3 model registry and routing controls, including the Intelligence page. Onboarding, profile/memory/project/task management, Telegram, Google, GitHub, speech and computer-control interfaces belong to later phases and are not implemented here.
 
 ## Requirements
 
@@ -75,7 +75,7 @@ Or copy `.env.example` to `.env.local` (gitignored) and set `VITE_ATHENA_DEMO_MO
 Demo mode:
 
 - Uses the in-memory `MockAthenaApi` adapter only. It never contacts the backend or an LLM provider.
-- Contains synthetic conversations and responses that reset on page reload.
+- Contains synthetic conversations, routing state, model registry entries, health and model-test results that reset on page reload.
 - Is clearly marked with a `Demo mode` banner, a `Demo` status pill, a sidebar notice and synthetic reply text.
 - Does not provide a real login, provider status, or persistent chat. It is not a fallback for live mode.
 
@@ -107,7 +107,7 @@ Run these from `dashboard/`:
 
 ## Backend API used
 
-Only the documented Phase 1 endpoints are called:
+The dashboard calls only the documented local backend endpoints:
 
 | Method and path | Use |
 | --- | --- |
@@ -118,10 +118,27 @@ Only the documented Phase 1 endpoints are called:
 | `POST /auth/logout` | End the current session. |
 | `GET /conversations?limit=50` | List recent conversations for the sidebar. |
 | `POST /conversations` | Create a conversation when the first message is sent from the landing view. |
-| `GET /conversations/{id}/messages` | Load a selected conversation's messages. |
-| `POST /conversations/{id}/messages` with `stream: true` | Stream `start`, `delta`, `done` and `error` SSE events for a reply. |
+| `GET /conversations/{id}/messages` | Load a selected conversation's messages, including assistant routing attribution. |
+| `PUT /conversations/{id}/override` | Set or clear (`model_key: null`) a conversation-scoped model override. |
+| `POST /conversations/{id}/messages` with `stream: true` | Stream `start`, `delta`, `done` and `error` SSE events for a reply. Optional body fields `task_category` and `temporary_model_key` select the task route and one-message override. |
+| `GET /intelligence` | Load the protected model registry, providers, routing mode, task routes, policy and recorded health. No secrets are returned. |
+| `PUT /intelligence/mode` | Save `auto` or `manual` routing mode with `manual_model_key` when manual is selected. |
+| `PUT /intelligence/tasks/{category}` | Save an ordered fallback list for one task category, or reset it with an empty list. |
+| `POST /intelligence/models/{key}/test` | Run a small synthetic test prompt through the backend for one model. The backend returns `200` with `ok: false` for provider failures, `409` for unavailable models and `404` for unknown keys. |
 
-The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness and the provider/model label shown in the header come from the backend (or are explicitly marked as demo values in demo mode); nothing is fabricated in live mode.
+The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness, registry, routing state, health and model-test results come from the backend (or are explicitly marked as synthetic in demo mode); nothing is fabricated in live mode.
+
+### Model routing and the Intelligence page
+
+- The sidebar switches between **Chat** and **Intelligence**.
+- Chat landing and thread views include routing controls: choose a **Task type** (`everyday_conversation`, `reasoning`, `coding`, `research_analysis`, `summarization`, `tool_action_planning`) and an optional **This message only** model override. An active conversation also exposes a **This conversation** override. **Manage models** opens the Intelligence page.
+- Routing precedence is one-message override, then conversation override, then global mode. A temporary override is sent as `temporary_model_key`, explains that it reverts after sending, clears after the request finishes or is stopped, and is never persisted as a conversation or global setting.
+- **Auto** routing lets the backend choose an eligible enabled, configured model by task category, required capabilities, priority, health and cooldown, with ordered per-task fallback. **Manual** routing pins requests to one selected model and fails clearly if that model is unavailable instead of silently falling back.
+- Assistant messages display the actual provider/model reported by the backend, the route mode, task category and a **Fallback used** marker when applicable. Rows returned by `GET /conversations/{id}/messages` and stream `done` events carry the optional attribution fields.
+- The Intelligence page shows the registry (models, capabilities, assigned tasks, priority, timeout, warnings, availability, health/latency/last success/failure/cooldown), providers (configuration state, base URL, data-policy summary and warnings, never credential values), routing mode controls, task fallback reordering/reset, routing policy, and a **Test model** action. Unavailable models are labelled with the backend's availability reason and cannot be selected or tested.
+- Quota is displayed as `unknown` unless the backend reports a reliable quota value; Phase 3 always reports `unknown`. The page does not guess provider limits.
+- Invalid registry configuration (`model_registry_invalid`), unavailable models (`model_unavailable`), invalid selections and offline/backend errors are shown explicitly with retry paths where appropriate. When readiness reports `invalid_model_registry` or `no_enabled_model`, chat is disabled with a tailored banner and composer hint.
+- The dashboard contains no hardcoded live model IDs in UI components; labels and model keys come from `GET /intelligence`. Demo mode uses clearly synthetic demo model keys and values.
 
 ### Stop / cancel
 
@@ -130,12 +147,12 @@ Stop is supported by the existing backend: aborting the streaming request closes
 ## Behaviour and accessibility
 
 - First load in live mode checks the backend session; unauthenticated users see the sign-in screen. Session expiry (HTTP `401`) returns to sign-in with a session-ended notice.
-- Loading, empty, offline, backend-error, permission-denied, provider-not-configured, retry and session-ended states are handled explicitly. Errors distinguish retryable send failures from failures that occurred after streaming started.
-- Messages are rendered as plain text (no raw HTML injection), with timestamps, streaming dots/cursor, cancelled/failed status, and safe error notices. Replies are sent to the configured backend provider only; the browser never contacts the provider.
+- Loading, empty, offline, backend-error, permission-denied, provider-not-configured, invalid-registry, no-enabled-model, retry and session-ended states are handled explicitly. Errors distinguish retryable send failures from failures that occurred after streaming started.
+- Messages are rendered as plain text (no raw HTML injection), with timestamps, streaming dots/cursor, cancelled/failed status, safe error notices and routing attribution. Replies are sent to the configured backend provider only; the browser never contacts the provider directly.
 - Light and dark themes follow the OS preference until the user toggles the theme; the explicit choice is stored under `athena.theme` in `localStorage`.
 - Semantic landmarks and buttons, a skip link, visible focus rings, labelled controls, live-region announcements, keyboard-friendly composer (`Enter` sends, `Shift+Enter` inserts a newline), Escape-to-close mobile navigation and reduced-motion support are included.
-- Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer and message stream adapt to small viewports.
-- Message text is plain text with preserved line breaks. Markdown rendering, attachments, voice input, editing conversations, settings/profile screens and onboarding are not part of Phase 2.
+- Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer, routing controls, message stream and Intelligence page adapt to small viewports.
+- Message text is plain text with preserved line breaks. Markdown rendering, attachments, voice input, editing conversations, settings/profile screens and onboarding are not part of Phases 2–3. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser.
 
 ## Tests and offline validation
 
@@ -152,10 +169,11 @@ The Vitest suite runs entirely offline with mocked network calls and synthetic d
 - Incremental SSE parsing (split chunks, CRLF, multi-line data, comments, finish).
 - Configuration validation and live-vs-demo selection.
 - Live API request shape, credentials, readiness `503`, error normalization, SSE streaming, abort cancellation and incomplete streams.
-- Demo adapter streaming, cancellation and synthetic-data labelling.
-- App flows with an injected fake API: demo streaming and Stop, live sign-in/session check, bad credentials, offline/login retry, boot retry, provider-not-configured gating, permission denied recovery, pre-stream failure retry, session expiry and conversation loading.
+- Live Phase 3 API client: `GET /intelligence` parsing/validation, conversation override set/clear, auto/manual mode payloads, encoded task-route updates, model-test POST, conditional `task_category`/`temporary_model_key` stream fields, assistant attribution validation and `model_unavailable` errors.
+- Demo adapter streaming, cancellation, synthetic-data labelling, synthetic registry/unknown quota, manual/auto routing, task route reorder/reset, conversation and temporary override precedence, rejected unavailable overrides with no saved turn, model-test health updates and cancellation preservation.
+- App flows with an injected fake API: demo streaming and Stop, demo Intelligence data and synthetic model test with no network access, live sign-in/session check, bad credentials, offline/login retry, boot retry, provider-not-configured gating, invalid-registry readiness gating, permission denied recovery, pre-stream failure retry, session expiry, conversation loading, Intelligence navigation and model/provider/quota display, mode changes, task-route reorder and reset, model test success/failure results, routing action errors and dismissal, invalid-registry explanation with retry, task/temporary override send options with temporary override revert, conversation override set/clear and assistant attribution/fallback rendering.
 
-No test calls the real backend or a live LLM provider. Live backend checks are manual and must be done separately with the backend running and the dashboard origin allowed.
+No test calls the real backend or a live LLM provider. Live backend checks are manual and must be done separately with the backend running and the dashboard origin allowed. In live mode, the **Test model** button on the Intelligence page sends a real test request through the backend to the selected provider, so only use it when provider access is intended and approved.
 
 ## Local security notes
 

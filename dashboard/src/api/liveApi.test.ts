@@ -20,6 +20,82 @@ const assistantMessage: Message = {
   updated_at: '2026-12-17T10:00:02.000Z',
 };
 
+const modelHealth = {
+  model_key: 'test-smart',
+  status: 'unknown',
+  quota: 'unknown',
+  last_result: null,
+  last_latency_ms: null,
+  last_success_at: null,
+  last_failure_at: null,
+  last_error_code: null,
+  consecutive_failures: 0,
+  cooldown_until: null,
+};
+
+const intelligence = {
+  registry: {
+    version: 1,
+    providers: [
+      {
+        id: 'test-provider',
+        label: 'Test Provider',
+        adapter: 'openai_compatible',
+        base_url: 'https://provider.example.invalid/v1',
+        enabled: true,
+        configured: true,
+        data_policy: 'Synthetic provider policy.',
+        warnings: [],
+      },
+    ],
+    models: [
+      {
+        key: 'test-smart',
+        provider: 'test-provider',
+        model_id: 'synthetic/smart',
+        label: 'Test Smart',
+        description: 'Synthetic model for tests.',
+        enabled: true,
+        billing: 'free',
+        priority: 20,
+        timeout_seconds: 30,
+        capabilities: ['text', 'streaming', 'tool_calling'],
+        tasks: ['everyday_conversation', 'coding'],
+        warnings: [],
+        configured: true,
+        available: true,
+        availability_reason: null,
+        health: modelHealth,
+      },
+    ],
+  },
+  mode: {
+    mode: 'auto',
+    manual_model_key: null,
+    updated_at: '2026-12-17T10:00:00.000Z',
+  },
+  task_categories: ['everyday_conversation', 'coding'],
+  task_routes: {
+    everyday_conversation: {
+      task_category: 'everyday_conversation',
+      model_keys: ['test-smart'],
+      custom_model_keys: null,
+      available_model_keys: ['test-smart'],
+    },
+    coding: {
+      task_category: 'coding',
+      model_keys: ['test-smart'],
+      custom_model_keys: null,
+      available_model_keys: ['test-smart'],
+    },
+  },
+  routing: {
+    max_attempts: 3,
+    cooldown_seconds: 60,
+    quota: 'unknown',
+  },
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -316,5 +392,305 @@ describe('LiveAthenaApi', () => {
       'http://127.0.0.1:8000/conversations/conv-1/messages',
     );
     expect(result).toEqual({ conversation, messages: [assistantMessage] });
+  });
+
+  it('loads and validates the model registry from GET /intelligence', async () => {
+    const { fetchImpl, calls } = createFetch(async () => jsonResponse(intelligence));
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const result = await api.getIntelligence();
+
+    expect(calls[0].url).toBe('http://127.0.0.1:8000/intelligence');
+    expect(calls[0].init.method).toBe('GET');
+    expect(calls[0].init.credentials).toBe('include');
+    expect(result).toEqual(intelligence);
+  });
+
+  it('rejects intelligence payloads with malformed model health', async () => {
+    const malformed = {
+      ...intelligence,
+      registry: {
+        ...intelligence.registry,
+        models: [
+          {
+            ...intelligence.registry.models[0],
+            health: { ...modelHealth, consecutive_failures: 'zero' },
+          },
+        ],
+      },
+    };
+    const { fetchImpl } = createFetch(async () => jsonResponse(malformed));
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    await expect(api.getIntelligence()).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
+  it('updates and clears a conversation override with PUT', async () => {
+    const { fetchImpl, calls } = createFetch(async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as { model_key: string | null };
+      return jsonResponse({
+        conversation: { ...conversation, override_model_key: body.model_key },
+      });
+    });
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const updated = await api.setConversationOverride('conv/1', 'test-smart');
+    const cleared = await api.setConversationOverride('conv/1', null);
+
+    expect(calls[0].url).toBe(
+      'http://127.0.0.1:8000/conversations/conv%2F1/override',
+    );
+    expect(calls[0].init.method).toBe('PUT');
+    expect(calls[0].init.credentials).toBe('include');
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      model_key: 'test-smart',
+    });
+    expect(updated.override_model_key).toBe('test-smart');
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      model_key: null,
+    });
+    expect(cleared.override_model_key).toBeNull();
+  });
+
+  it('updates routing mode with explicit auto and manual payloads', async () => {
+    const { fetchImpl, calls } = createFetch(async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as {
+        mode: 'auto' | 'manual';
+        manual_model_key: string | null;
+      };
+      return jsonResponse({
+        mode: {
+          mode: body.mode,
+          manual_model_key: body.manual_model_key,
+          updated_at: '2026-12-17T10:00:00.000Z',
+        },
+      });
+    });
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const manual = await api.setRoutingMode('manual', 'test-smart');
+    const auto = await api.setRoutingMode('auto', 'test-smart');
+
+    expect(calls[0].url).toBe('http://127.0.0.1:8000/intelligence/mode');
+    expect(calls[0].init.method).toBe('PUT');
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      mode: 'manual',
+      manual_model_key: 'test-smart',
+    });
+    expect(manual).toMatchObject({
+      mode: 'manual',
+      manual_model_key: 'test-smart',
+    });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      mode: 'auto',
+      manual_model_key: null,
+    });
+    expect(auto).toMatchObject({ mode: 'auto', manual_model_key: null });
+  });
+
+  it('updates a task route through the encoded category path', async () => {
+    const taskRoute = {
+      task_category: 'research/analysis',
+      model_keys: ['test-lite', 'test-smart'],
+      custom_model_keys: ['test-lite', 'test-smart'],
+      available_model_keys: ['test-lite', 'test-smart'],
+    };
+    const { fetchImpl, calls } = createFetch(async () =>
+      jsonResponse({ task_route: taskRoute }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const result = await api.setTaskRoute('research/analysis', [
+      'test-lite',
+      'test-smart',
+    ]);
+
+    expect(calls[0].url).toBe(
+      'http://127.0.0.1:8000/intelligence/tasks/research%2Fanalysis',
+    );
+    expect(calls[0].init.method).toBe('PUT');
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      model_keys: ['test-lite', 'test-smart'],
+    });
+    expect(result).toEqual(taskRoute);
+  });
+
+  it('runs a model test through the protected POST endpoint', async () => {
+    const resultPayload = {
+      model_key: 'test/smart',
+      ok: false,
+      code: 'provider_rate_limited',
+      message: 'The provider rate limit was reached.',
+      latency_ms: 200,
+      sample: '',
+      quota: 'unknown',
+      health: {
+        ...modelHealth,
+        model_key: 'test/smart',
+        status: 'degraded',
+        last_result: 'error',
+        last_latency_ms: 200,
+        last_failure_at: '2026-12-17T10:00:00.000Z',
+        last_error_code: 'provider_rate_limited',
+        consecutive_failures: 1,
+        cooldown_until: '2026-12-17T10:01:00.000Z',
+      },
+    };
+    const { fetchImpl, calls } = createFetch(async () =>
+      jsonResponse(resultPayload),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const result = await api.testModel('test/smart');
+
+    expect(calls[0].url).toBe(
+      'http://127.0.0.1:8000/intelligence/models/test%2Fsmart/test',
+    );
+    expect(calls[0].init.method).toBe('POST');
+    expect(calls[0].init.body).toBeUndefined();
+    expect(result).toEqual(resultPayload);
+  });
+
+  it('sends task category and temporary model key only when supplied', async () => {
+    const makeStream = () => {
+      const encoder = new TextEncoder();
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `event: start\ndata: ${JSON.stringify({
+                conversation_id: 'conv-1',
+                user_message_id: 'msg-user',
+                assistant_message_id: 'msg-assistant',
+              })}\n\n` +
+                `event: done\ndata: ${JSON.stringify({
+                  conversation_id: 'conv-1',
+                  user_message_id: 'msg-user',
+                  assistant_message: assistantMessage,
+                })}\n\n`,
+            ),
+          );
+          controller.close();
+        },
+      });
+    };
+    const { fetchImpl, calls } = createFetch(async () =>
+      new Response(makeStream(), {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    await api.streamMessage('conv-1', 'First prompt', {
+      onEvent: () => undefined,
+      taskCategory: 'coding',
+      temporaryModelKey: 'test-lite',
+    });
+    await api.streamMessage('conv-1', 'Second prompt', {
+      onEvent: () => undefined,
+      taskCategory: 'everyday_conversation',
+      temporaryModelKey: null,
+    });
+
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      content: 'First prompt',
+      stream: true,
+      task_category: 'coding',
+      temporary_model_key: 'test-lite',
+    });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      content: 'Second prompt',
+      stream: true,
+      task_category: 'everyday_conversation',
+    });
+  });
+
+  it('preserves optional message routing attribution and rejects malformed attribution', async () => {
+    const attributed = {
+      ...assistantMessage,
+      model_key: 'test-smart',
+      provider_id: 'test-provider',
+      model_id: 'synthetic/smart',
+      route_mode: 'auto',
+      task_category: 'coding',
+      fallback_used: true,
+    };
+    const { fetchImpl } = createFetch(async () =>
+      jsonResponse({ conversation, messages: [attributed] }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const result = await api.getMessages('conv-1');
+    expect(result.messages[0]).toEqual(attributed);
+
+    const malformedApi = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl: async () =>
+        jsonResponse({
+          conversation,
+          messages: [{ ...assistantMessage, fallback_used: 'yes' }],
+        }),
+    });
+    await expect(malformedApi.getMessages('conv-1')).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
+  it('surfaces model_unavailable errors from the streaming message endpoint', async () => {
+    const { fetchImpl } = createFetch(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: 'model_unavailable',
+            message: 'Selected model is unavailable.',
+          },
+        },
+        409,
+      ),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    await expect(
+      api.streamMessage('conv-1', 'Hi', {
+        onEvent: () => undefined,
+        temporaryModelKey: 'test-disabled',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'model_unavailable',
+      message: 'Selected model is unavailable.',
+    });
   });
 });

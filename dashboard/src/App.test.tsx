@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -9,7 +9,10 @@ import {
   FakeAthenaApi,
   fakeAssistantMessage,
   fakeConversation,
+  makeIntelligence,
+  makeModelHealth,
   makeReadiness,
+  NOW_ISO,
 } from './test/fakes';
 
 describe('App demo mode', () => {
@@ -378,5 +381,563 @@ describe('App live mode', () => {
     ).toHaveTextContent('Earlier answer');
     expect(api.getMessages).toHaveBeenCalledWith('conv-1');
     expect(screen.getByRole('heading', { name: 'Saved thread' })).toBeInTheDocument();
+  });
+});
+
+describe('App model routing and Intelligence page', () => {
+  it('navigates to Intelligence and shows registry, providers, health and unknown quota', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    render(<App api={api} />);
+
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Intelligence' },
+      ),
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Intelligence' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Model registry' }),
+    ).toBeInTheDocument();
+
+    const smartCard = await screen.findByRole('article', {
+      name: 'Test Smart model',
+    });
+    expect(
+      within(smartCard).getByText(/test-provider \/ synthetic\/smart/),
+    ).toBeInTheDocument();
+    const quotaFact = within(smartCard).getByText('Quota').closest('div');
+    expect(quotaFact).not.toBeNull();
+    expect(quotaFact).toHaveTextContent('unknown');
+    expect(within(smartCard).getByText('Capabilities')).toBeInTheDocument();
+
+    const disabledCard = screen.getByRole('article', {
+      name: 'Test Disabled model',
+    });
+    expect(within(disabledCard).getByText('Unavailable')).toBeInTheDocument();
+    expect(
+      within(disabledCard).getByText(/Model is disabled in the registry/),
+    ).toBeInTheDocument();
+    expect(
+      within(disabledCard).getByRole('button', { name: 'Test model' }),
+    ).toBeDisabled();
+
+    const providerCard = await screen.findByRole('article', {
+      name: 'Test Provider provider',
+    });
+    expect(within(providerCard).getByText('Configured')).toBeInTheDocument();
+    expect(
+      within(providerCard).getByText(/Synthetic test provider policy/),
+    ).toBeInTheDocument();
+    const optionalProvider = screen.getByRole('article', {
+      name: 'Test Optional Provider provider',
+    });
+    expect(
+      within(optionalProvider).getByText('Not configured'),
+    ).toBeInTheDocument();
+
+    const policy = screen.getByText('Max attempts').closest('.policy-grid');
+    expect(policy).not.toBeNull();
+    expect(within(policy as HTMLElement).getByText('unknown')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Auto routing active' }),
+    ).toBeDisabled();
+    expect(api.getIntelligence).toHaveBeenCalled();
+  });
+
+  it('changes routing mode, reorders and resets task routes, and runs model tests', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    const current = makeIntelligence();
+    const defaultOrder = [...current.task_routes.everyday_conversation.model_keys];
+    const cloneCurrent = () => JSON.parse(JSON.stringify(current)) as typeof current;
+    api.getIntelligence.mockImplementation(async () => cloneCurrent());
+    api.setRoutingMode.mockImplementation(async (mode, manualModelKey) => {
+      current.mode = {
+        mode,
+        manual_model_key: mode === 'manual' ? manualModelKey : null,
+        updated_at: NOW_ISO,
+      };
+      return current.mode;
+    });
+    api.setTaskRoute.mockImplementation(async (taskCategory, modelKeys) => {
+      const updated = {
+        task_category: taskCategory,
+        model_keys: modelKeys.length > 0 ? [...modelKeys] : [...defaultOrder],
+        custom_model_keys: modelKeys.length > 0 ? [...modelKeys] : null,
+        available_model_keys:
+          modelKeys.length > 0 ? [...modelKeys] : [...defaultOrder],
+      };
+      current.task_routes[taskCategory] = updated;
+      return updated;
+    });
+    api.testModel.mockImplementation(async (modelKey) => {
+      const health = makeModelHealth(modelKey, {
+        status: 'healthy',
+        last_result: 'success',
+        last_latency_ms: 25,
+        last_success_at: NOW_ISO,
+      });
+      const model = current.registry.models.find((item) => item.key === modelKey);
+      if (model) {
+        model.health = health;
+      }
+      return {
+        model_key: modelKey,
+        ok: true,
+        code: null,
+        message: 'Model test succeeded.',
+        latency_ms: 25,
+        sample: 'OK',
+        quota: 'unknown',
+        health,
+      };
+    });
+
+    render(<App api={api} />);
+
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Intelligence' },
+      ),
+    );
+    await screen.findByRole('article', { name: 'Test Smart model' });
+
+    await user.selectOptions(screen.getByLabelText('Manual model'), 'test-lite');
+    await user.click(screen.getByRole('button', { name: 'Use manual routing' }));
+    await waitFor(() =>
+      expect(api.setRoutingMode).toHaveBeenCalledWith('manual', 'test-lite'),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Manual routing active' }),
+    ).toBeDisabled();
+    expect(await screen.findByText('Manual: Test Lite')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Use Auto routing' }));
+    await waitFor(() =>
+      expect(api.setRoutingMode).toHaveBeenCalledWith('auto', null),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Auto routing active' }),
+    ).toBeDisabled();
+
+    const everydayCard = screen.getByRole('article', {
+      name: 'Everyday conversation task route',
+    });
+    await user.click(
+      within(everydayCard).getByRole('button', {
+        name: 'Move Test Lite up in Everyday conversation',
+      }),
+    );
+    await waitFor(() =>
+      expect(api.setTaskRoute).toHaveBeenCalledWith('everyday_conversation', [
+        'test-lite',
+        'test-smart',
+      ]),
+    );
+    expect(
+      await within(
+        screen.getByRole('article', {
+          name: 'Everyday conversation task route',
+        }),
+      ).findByText('Custom order'),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(
+        screen.getByRole('article', {
+          name: 'Everyday conversation task route',
+        }),
+      ).getByRole('button', {
+        name: 'Reset Everyday conversation route to defaults',
+      }),
+    );
+    await waitFor(() =>
+      expect(api.setTaskRoute).toHaveBeenLastCalledWith(
+        'everyday_conversation',
+        [],
+      ),
+    );
+    expect(
+      await within(
+        screen.getByRole('article', {
+          name: 'Everyday conversation task route',
+        }),
+      ).findByText('Registry default order'),
+    ).toBeInTheDocument();
+
+    const smartCard = screen.getByRole('article', { name: 'Test Smart model' });
+    await user.click(
+      within(smartCard).getByRole('button', { name: 'Test model' }),
+    );
+    await waitFor(() => expect(api.testModel).toHaveBeenCalledWith('test-smart'));
+    expect(await within(smartCard).findByText('Test passed')).toBeInTheDocument();
+    expect(
+      within(smartCard).getByText('Model test succeeded.'),
+    ).toBeInTheDocument();
+    expect(
+      within(smartCard).getByText(/25 ms · quota unknown/),
+    ).toBeInTheDocument();
+
+    const liteCard = screen.getByRole('article', { name: 'Test Lite model' });
+    api.testModel.mockResolvedValueOnce({
+      model_key: 'test-lite',
+      ok: false,
+      code: 'provider_timeout',
+      message: 'The provider timed out.',
+      latency_ms: 30000,
+      sample: '',
+      quota: 'unknown',
+      health: makeModelHealth('test-lite', {
+        status: 'degraded',
+        last_result: 'error',
+        last_latency_ms: 30000,
+        last_failure_at: NOW_ISO,
+        last_error_code: 'provider_timeout',
+        consecutive_failures: 1,
+        cooldown_until: '2026-12-17T10:01:00.000Z',
+      }),
+    });
+    await user.click(within(liteCard).getByRole('button', { name: 'Test model' }));
+    await waitFor(() => expect(api.testModel).toHaveBeenCalledWith('test-lite'));
+    expect(await within(liteCard).findByText('Test failed')).toBeInTheDocument();
+    expect(
+      within(liteCard).getByText('The provider timed out.'),
+    ).toBeInTheDocument();
+    expect(
+      within(liteCard).getByText(/30000 ms · quota unknown · provider_timeout/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows a routing action error and allows dismissing it', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.setRoutingMode.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'model_unavailable',
+        message: 'Selected model is unavailable.',
+      }),
+    );
+    render(<App api={api} />);
+
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Intelligence' },
+      ),
+    );
+    await screen.findByRole('article', { name: 'Test Smart model' });
+
+    await user.selectOptions(screen.getByLabelText('Manual model'), 'test-lite');
+    await user.click(screen.getByRole('button', { name: 'Use manual routing' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Selected model is unavailable.',
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Dismiss routing error' }),
+    );
+    expect(
+      screen.queryByText('Selected model is unavailable.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('explains an invalid model registry and recovers on retry', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.getIntelligence.mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: 'model_registry_invalid',
+        message: 'The model registry is unavailable or invalid.',
+      }),
+    );
+    render(<App api={api} />);
+
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Intelligence' },
+      ),
+    );
+
+    expect(
+      await screen.findByText('Invalid model registry configuration'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Check config\/models.yaml/)).toBeInTheDocument();
+    expect(
+      screen.getByText('Could not load model registry'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('The model registry is unavailable or invalid.'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(
+      await screen.findByRole('article', { name: 'Test Smart model' }),
+    ).toBeInTheDocument();
+    expect(api.getIntelligence).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows a tailored registry-invalid readiness banner and disables chat', async () => {
+    const api = new FakeAthenaApi('live');
+    api.getReadiness.mockResolvedValue(
+      makeReadiness({ configured: false, reason: 'invalid_model_registry' }),
+    );
+    render(<App api={api} />);
+
+    expect(
+      await screen.findByText('Model registry invalid'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Fix config\/models.yaml and restart the backend/).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText(/model registry is invalid/i).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByLabelText('Message ATHENA')).toBeDisabled();
+  });
+
+  it('sends task and one-message override options and clears the temporary override', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.streamMessage.mockImplementation(async (conversationId, _content, options) => {
+      options.onEvent({
+        type: 'start',
+        conversation_id: conversationId,
+        user_message_id: 'user-1',
+        assistant_message_id: 'assistant-1',
+      });
+      options.onEvent({ type: 'delta', text: 'Routing reply' });
+      options.onEvent({
+        type: 'done',
+        conversation_id: conversationId,
+        user_message_id: 'user-1',
+        assistant_message: {
+          id: 'assistant-1',
+          conversation_id: conversationId,
+          role: 'assistant',
+          content: 'Routing reply',
+          status: 'complete',
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+          model_key: 'test-lite',
+          provider_id: 'test-provider',
+          model_id: 'synthetic/lite',
+          route_mode: 'temporary_override',
+          task_category: 'coding',
+          fallback_used: false,
+        },
+      });
+    });
+
+    render(<App api={api} />);
+
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await screen.findByRole('option', { name: 'Coding' });
+    await user.selectOptions(screen.getByLabelText('Task type'), 'coding');
+    await user.selectOptions(
+      screen.getByLabelText('This message only'),
+      'test-lite',
+    );
+    expect(
+      await screen.findByText(/This message only: Test Lite/),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('This message: Test Lite')).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText('Message ATHENA'),
+      'Route this request',
+    );
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await waitFor(() =>
+      expect(api.streamMessage).toHaveBeenCalledWith(
+        'conv-1',
+        'Route this request',
+        expect.objectContaining({
+          taskCategory: 'coding',
+          temporaryModelKey: 'test-lite',
+        }),
+      ),
+    );
+
+    const assistant = await screen.findByRole('article', {
+      name: 'ATHENA message',
+    });
+    await waitFor(() => expect(assistant).toHaveTextContent('Routing reply'));
+    expect(
+      within(assistant).getByText('test-provider / synthetic/lite'),
+    ).toBeInTheDocument();
+    expect(
+      within(assistant).getByText('One-message override'),
+    ).toBeInTheDocument();
+    expect(within(assistant).getByText('Coding')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('This message only')).toHaveValue('');
+    });
+    expect(
+      screen.queryByText(/This message only: Test Lite/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('This message: Test Lite')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Task type')).toHaveValue('coding');
+  });
+
+  it('sets a conversation override and displays message attribution and fallback details', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    const saved = { ...fakeConversation, title: 'Saved thread' };
+    api.listConversations.mockResolvedValue([saved]);
+    api.getMessages.mockResolvedValue({
+      conversation: saved,
+      messages: [
+        {
+          id: 'user-1',
+          conversation_id: 'conv-1',
+          role: 'user',
+          content: 'Earlier question',
+          status: 'complete',
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        },
+        {
+          ...fakeAssistantMessage,
+          content: 'Earlier answer',
+          model_key: 'test-smart',
+          provider_id: 'test-provider',
+          model_id: 'synthetic/smart',
+          route_mode: 'auto',
+          task_category: 'coding',
+          fallback_used: true,
+        },
+      ],
+    });
+    api.setConversationOverride.mockImplementation(
+      async (_conversationId, modelKey) => ({
+        ...saved,
+        override_model_key: modelKey,
+      }),
+    );
+
+    render(<App api={api} />);
+
+    await user.click(
+      await screen.findByRole('button', { name: /Saved thread/ }),
+    );
+    const assistant = await screen.findByRole('article', {
+      name: 'ATHENA message',
+    });
+    await waitFor(() => expect(assistant).toHaveTextContent('Earlier answer'));
+    expect(
+      within(assistant).getByText('test-provider / synthetic/smart'),
+    ).toBeInTheDocument();
+    expect(within(assistant).getByText('Auto')).toBeInTheDocument();
+    expect(within(assistant).getByText('Coding')).toBeInTheDocument();
+    expect(within(assistant).getByText('Fallback used')).toBeInTheDocument();
+
+    await screen.findByRole('option', { name: 'Coding' });
+    await user.selectOptions(
+      screen.getByLabelText('This conversation'),
+      'test-lite',
+    );
+    await waitFor(() =>
+      expect(api.setConversationOverride).toHaveBeenCalledWith(
+        'conv-1',
+        'test-lite',
+      ),
+    );
+    expect(
+      await screen.findByText('Conversation: Test Lite'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('This conversation')).toHaveValue('test-lite');
+    expect(
+      screen.getByText(/This conversation: Test Lite/),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('This conversation'), '');
+    await waitFor(() =>
+      expect(api.setConversationOverride).toHaveBeenLastCalledWith(
+        'conv-1',
+        null,
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Conversation: Test Lite'),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it('shows synthetic demo intelligence data and runs a synthetic model test without fetching', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Demo mode must not contact the network'));
+    const api = new MockAthenaApi({
+      latencyMs: 0,
+      chunkDelayMs: 0,
+      now: () => new Date('2026-12-17T10:00:00.000Z'),
+    });
+
+    render(<App api={api} />);
+
+    expect(await screen.findByText('Demo mode')).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Intelligence' },
+      ),
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Intelligence' }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole('article', { name: 'Demo Balanced model' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('article', { name: 'Demo Optional (disabled) model' }),
+    ).toBeInTheDocument();
+    const providerCard = screen.getByRole('article', {
+      name: 'Demo provider provider',
+    });
+    expect(
+      within(providerCard).getByText(/Synthetic demo provider/),
+    ).toBeInTheDocument();
+    const policy = screen.getByText('Max attempts').closest('.policy-grid');
+    expect(policy).not.toBeNull();
+    expect(within(policy as HTMLElement).getByText('unknown')).toBeInTheDocument();
+
+    const balancedCard = screen.getByRole('article', {
+      name: 'Demo Balanced model',
+    });
+    await user.click(
+      within(balancedCard).getByRole('button', { name: 'Test model' }),
+    );
+    const refreshedCard = await screen.findByRole('article', {
+      name: 'Demo Balanced model',
+    });
+    expect(
+      await within(refreshedCard).findByText('Test passed'),
+    ).toBeInTheDocument();
+    expect(
+      within(refreshedCard).getByText(
+        'Model test succeeded (synthetic demo result).',
+      ),
+    ).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });

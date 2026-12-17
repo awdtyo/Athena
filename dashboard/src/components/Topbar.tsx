@@ -1,8 +1,18 @@
-import type { DashboardMode, ReadyResponse } from '../api/types';
+import type {
+  Conversation,
+  DashboardMode,
+  IntelligenceResponse,
+  ReadyResponse,
+} from '../api/types';
 import type { ConnectionStatus } from '../hooks/useAthenaApp';
 import type { Theme } from '../hooks/useTheme';
 import { MenuIcon } from './Icons';
-import { ProviderBadge, StatusPill, ThemeToggle } from './Status';
+import {
+  ProviderBadge,
+  RoutingBadge,
+  StatusPill,
+  ThemeToggle,
+} from './Status';
 
 interface TopbarProps {
   title: string;
@@ -11,6 +21,9 @@ interface TopbarProps {
   mode: DashboardMode;
   connectionStatus: ConnectionStatus;
   readiness: ReadyResponse | null;
+  intelligence: IntelligenceResponse | null;
+  activeConversation: Conversation | null;
+  temporaryModelKey: string | null;
   sidebarOpen: boolean;
   theme: Theme;
   onOpenSidebar: () => void;
@@ -24,6 +37,9 @@ export function Topbar({
   mode,
   connectionStatus,
   readiness,
+  intelligence,
+  activeConversation,
+  temporaryModelKey,
   sidebarOpen,
   theme,
   onOpenSidebar,
@@ -57,6 +73,11 @@ export function Topbar({
         </div>
       </div>
       <div className="topbar-meta">
+        <RoutingBadge
+          intelligence={intelligence}
+          activeConversation={activeConversation}
+          temporaryModelKey={temporaryModelKey}
+        />
         <ProviderBadge mode={mode} status={connectionStatus} readiness={readiness} />
         <div className="topbar-actions">
           <StatusPill status={connectionStatus} mode={mode} />

@@ -1,0 +1,101 @@
+# ATHENA model registry (non-secret metadata only).
+# Credentials stay in .env and are referenced by allowlisted name.
+# Verify current official provider documentation before enabling a route.
+version: 1
+
+providers:
+  groq:
+    label: Groq
+    adapter: openai_compatible
+    base_url: https://api.groq.com/openai/v1
+    credential: groq_api_key
+    enabled: true
+    data_policy: >-
+      Groq states inference customer data is not retained by default except
+      temporary logs (up to 30 days) for reliability and abuse monitoring,
+      with optional Zero Data Retention controls. This is not a no-training
+      guarantee; review current terms.
+    warnings:
+      - Verify current free-tier limits in the Groq console; quotas can change.
+  gemini:
+    label: Google Gemini
+    adapter: openai_compatible
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    credential: gemini_api_key
+    enabled: true
+    data_policy: >-
+      Google Gemini free-tier content may be used to improve Google products.
+      The project terms warn against submitting sensitive, confidential or
+      personal information on the free tier.
+    warnings:
+      - Optional route, disabled at the model level by default.
+      - Free-tier data may be used to improve Google products; do not send sensitive personal data without reviewing current terms.
+
+models:
+  - key: groq-gpt-oss-120b
+    provider: groq
+    model_id: openai/gpt-oss-120b
+    label: Groq GPT-OSS 120B
+    description: Highest-priority free Groq route for general text and analysis.
+    enabled: true
+    billing: free
+    priority: 20
+    timeout_seconds: 30
+    capabilities:
+      - text
+      - streaming
+      - tool_calling
+    tasks:
+      - everyday_conversation
+      - reasoning
+      - coding
+      - research_analysis
+      - summarization
+      - tool_action_planning
+    warnings: []
+
+  - key: groq-gpt-oss-20b
+    provider: groq
+    model_id: openai/gpt-oss-20b
+    label: Groq GPT-OSS 20B
+    description: Lower-priority free Groq fallback route.
+    enabled: true
+    billing: free
+    priority: 10
+    timeout_seconds: 30
+    capabilities:
+      - text
+      - streaming
+      - tool_calling
+    tasks:
+      - everyday_conversation
+      - reasoning
+      - coding
+      - research_analysis
+      - summarization
+      - tool_action_planning
+    warnings: []
+
+  - key: gemini-3-5-flash-lite
+    provider: gemini
+    model_id: gemini-3.5-flash-lite
+    label: Gemini 3.5 Flash Lite
+    description: Optional second-provider route, disabled by default.
+    enabled: false
+    billing: free
+    priority: 5
+    timeout_seconds: 30
+    capabilities:
+      - text
+      - streaming
+      - tool_calling
+    tasks:
+      - everyday_conversation
+      - reasoning
+      - coding
+      - research_analysis
+      - summarization
+      - tool_action_planning
+    warnings:
+      - Requires ATHENA_GEMINI_API_KEY and explicit opt-in.
+      - Review the Gemini free-tier data-use terms before enabling.

@@ -40,12 +40,14 @@ def test_redactor_masks_configured_and_pattern_secrets():
     redactor = SecretRedactor(["plain-secret-value"])
     text = redactor.redact(
         "plain-secret-value Bearer tok_123456 gsk_abcdefgh12345678 "
-        "sk-abcdefgh12345678 scrypt$16384$8$1$c2FsdHNhbHQ=$aGFzaGhhc2g="
+        "sk-abcdefgh12345678 AIzaSynthetic1234567890abcdef "
+        "scrypt$16384$8$1$c2FsdHNhbHQ=$aGFzaGhhc2g="
     )
     assert "plain-secret-value" not in text
     assert "tok_123456" not in text
     assert "gsk_abcdefgh12345678" not in text
     assert "sk-abcdefgh12345678" not in text
+    assert "AIzaSynthetic1234567890abcdef" not in text
     assert "cGFs" not in text
     assert "[REDACTED]" in text
 
@@ -97,12 +99,46 @@ def test_origin_validation_rejects_cross_origin_mutation(authed_client):
     )
     assert blocked.status_code == 403
     assert blocked.json()["error"]["code"] == "origin_not_allowed"
+    blocked_put = authed_client.put(
+        "/conversations/synthetic/override",
+        json={"model_key": None},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert blocked_put.status_code == 403
+    assert blocked_put.json()["error"]["code"] == "origin_not_allowed"
     allowed = authed_client.post(
         "/conversations",
         json={"title": "Synthetic"},
         headers={"Origin": "http://testserver"},
     )
     assert allowed.status_code == 201
+
+
+def test_protected_intelligence_and_override_endpoints():
+    cases = [
+        ("GET", "/intelligence", None),
+        ("PUT", "/intelligence/mode", {"mode": "auto"}),
+        (
+            "PUT",
+            "/intelligence/tasks/everyday_conversation",
+            {"model_keys": []},
+        ),
+        ("POST", "/intelligence/models/mock/test", None),
+        ("PUT", "/conversations/synthetic/override", {"model_key": None}),
+    ]
+    from fastapi.testclient import TestClient
+    from backend.app.main import create_app
+    from backend.tests.helpers import make_settings
+    from pathlib import Path
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        app = create_app(settings=make_settings(Path(directory)))
+        with TestClient(app) as client:
+            for method, path, body in cases:
+                response = client.request(method, path, json=body)
+                assert response.status_code == 401
+                assert response.json()["error"]["code"] == "unauthenticated"
 
 
 def test_validation_error_does_not_echo_input(client):

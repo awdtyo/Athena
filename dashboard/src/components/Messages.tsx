@@ -1,6 +1,14 @@
 import type { Message } from '../api/types';
+import { formatRouteMode, formatTaskCategory } from '../lib/routing';
 import { formatMessageTimestamp, fullTimestamp } from '../lib/time';
 import { BrandMark } from './Icons';
+
+function providerModelLabel(message: Message): string | null {
+  if (message.provider_id && message.model_id) {
+    return `${message.provider_id} / ${message.model_id}`;
+  }
+  return message.model_key ?? message.provider_id ?? message.model_id ?? null;
+}
 
 function MessageItem({ message }: { message: Message }) {
   const isUser = message.role === 'user';
@@ -8,6 +16,10 @@ function MessageItem({ message }: { message: Message }) {
   const isCancelled = message.status === 'cancelled';
   const isError = message.status === 'error';
   const time = formatMessageTimestamp(message.created_at);
+  const modelLabel = isUser ? null : providerModelLabel(message);
+  const hasAttribution = Boolean(
+    modelLabel || message.route_mode || message.task_category || message.fallback_used,
+  );
 
   return (
     <article
@@ -64,6 +76,31 @@ function MessageItem({ message }: { message: Message }) {
             </p>
           )}
         </div>
+
+        {hasAttribution && (
+          <footer
+            className="message-attribution"
+            aria-label="Response model routing"
+            title={message.model_key ? `Model key: ${message.model_key}` : undefined}
+          >
+            {modelLabel && <span className="message-model">{modelLabel}</span>}
+            {message.route_mode && (
+              <span className={`attribution-pill attribution-pill--${message.route_mode}`}>
+                {formatRouteMode(message.route_mode)}
+              </span>
+            )}
+            {message.task_category && (
+              <span className="attribution-task">
+                {formatTaskCategory(message.task_category)}
+              </span>
+            )}
+            {message.fallback_used && (
+              <span className="attribution-pill attribution-pill--fallback">
+                Fallback used
+              </span>
+            )}
+          </footer>
+        )}
 
         {isError && message.notice && (
           <p className="message-notice" role="alert">

@@ -13,6 +13,10 @@ function isString(value: unknown): value is string {
   return typeof value === 'string';
 }
 
+function isOptionalNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || isString(value);
+}
+
 export function isMessage(value: unknown): value is Message {
   if (!isRecord(value)) {
     return false;
@@ -26,7 +30,13 @@ export function isMessage(value: unknown): value is Message {
     isString(value.status) &&
     STATUSES.has(value.status as MessageStatus) &&
     isString(value.created_at) &&
-    isString(value.updated_at)
+    isString(value.updated_at) &&
+    isOptionalNullableString(value.model_key) &&
+    isOptionalNullableString(value.provider_id) &&
+    isOptionalNullableString(value.model_id) &&
+    isOptionalNullableString(value.route_mode) &&
+    isOptionalNullableString(value.task_category) &&
+    (value.fallback_used === undefined || typeof value.fallback_used === 'boolean')
   );
 }
 

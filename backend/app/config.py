@@ -15,6 +15,7 @@ from backend.app.passwords import validate_password_hash
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+PROVIDER_CREDENTIAL_FIELDS = frozenset({"groq_api_key", "gemini_api_key"})
 
 
 class Settings(BaseSettings):
@@ -47,12 +48,18 @@ class Settings(BaseSettings):
 
     llm_provider: Literal["groq"] = "groq"
     llm_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     llm_model: str = "openai/gpt-oss-120b"
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
     llm_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     llm_max_output_tokens: int = Field(default=1024, ge=1, le=8192)
     llm_temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+
+    models_config_file: Path = Field(default=Path("config/models.yaml"))
+    routing_max_attempts: int = Field(default=3, ge=1, le=5)
+    routing_cooldown_seconds: int = Field(default=60, ge=1, le=3600)
 
     chat_max_message_chars: int = Field(default=8000, ge=1, le=100000)
     chat_max_history_messages: int = Field(default=40, ge=1, le=200)
@@ -87,7 +94,7 @@ class Settings(BaseSettings):
             return value.strip().upper()
         return value
 
-    @field_validator("data_dir", "log_dir", mode="before")
+    @field_validator("data_dir", "log_dir", "models_config_file", mode="before")
     @classmethod
     def _validate_directory(cls, value: Any) -> Any:
         if isinstance(value, str):
@@ -151,7 +158,7 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value
 
-    @field_validator("llm_api_key", mode="before")
+    @field_validator("llm_api_key", "groq_api_key", "gemini_api_key", mode="before")
     @classmethod
     def _validate_api_key(cls, value: Any) -> Any:
         if value is None:
@@ -159,7 +166,7 @@ class Settings(BaseSettings):
         if isinstance(value, SecretStr):
             value = value.get_secret_value()
         if not isinstance(value, str):
-            raise ValueError("llm_api_key must be a string")
+            raise ValueError("API key must be a string")
         cleaned = value.strip()
         return cleaned or None
 
@@ -212,10 +219,27 @@ class Settings(BaseSettings):
 
     @property
     def provider_api_key(self) -> str | None:
-        if self.llm_api_key is None:
+        for secret in (self.groq_api_key, self.llm_api_key):
+            if secret is not None:
+                value = secret.get_secret_value().strip()
+                if value:
+                    return value
+        return None
+
+    @property
+    def gemini_provider_api_key(self) -> str | None:
+        if self.gemini_api_key is None:
             return None
-        value = self.llm_api_key.get_secret_value().strip()
+        value = self.gemini_api_key.get_secret_value().strip()
         return value or None
+
+    def credential_value(self, credential_name: str) -> str | None:
+        """Resolve an allowlisted provider credential name safely."""
+        mapping = {
+            "groq_api_key": self.provider_api_key,
+            "gemini_api_key": self.gemini_provider_api_key,
+        }
+        return mapping.get(credential_name)
 
     @property
     def provider_configured(self) -> bool:
@@ -228,10 +252,15 @@ class Settings(BaseSettings):
     @property
     def secret_values(self) -> list[str]:
         values: list[str] = []
-        if self.provider_api_key:
-            values.append(self.provider_api_key)
+        for secret in (self.llm_api_key, self.groq_api_key, self.gemini_api_key):
+            if secret is not None:
+                raw = secret.get_secret_value().strip()
+                if raw and raw not in values:
+                    values.append(raw)
         if self.auth_password_hash is not None:
-            values.append(self.auth_password_hash.get_secret_value())
+            hash_value = self.auth_password_hash.get_secret_value()
+            if hash_value and hash_value not in values:
+                values.append(hash_value)
         return values
 
 

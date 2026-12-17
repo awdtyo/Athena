@@ -22,6 +22,12 @@ def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
+    message = dict(row)
+    message["fallback_used"] = bool(message.get("fallback_used"))
+    return message
+
+
 def _derive_title(content: str) -> str:
     compact = " ".join(content.split())
     if not compact:
@@ -53,6 +59,7 @@ class ConversationRepository:
         return {
             "id": conversation_id,
             "title": clean_title,
+            "override_model_key": None,
             "created_at": now,
             "updated_at": now,
         }
@@ -60,7 +67,10 @@ class ConversationRepository:
     def get_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         with self.database.connect() as conn:
             row = conn.execute(
-                "SELECT id, title, created_at, updated_at FROM conversations WHERE id = ?",
+                """
+                SELECT id, title, override_model_key, created_at, updated_at
+                FROM conversations WHERE id = ?
+                """,
                 (conversation_id,),
             ).fetchone()
         return _row_to_dict(row)
@@ -71,7 +81,7 @@ class ConversationRepository:
         with self.database.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, title, created_at, updated_at
+                SELECT id, title, override_model_key, created_at, updated_at
                 FROM conversations
                 ORDER BY updated_at DESC, rowid DESC
                 LIMIT ? OFFSET ?
@@ -80,18 +90,38 @@ class ConversationRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def set_conversation_override(
+        self, conversation_id: str, model_key: str | None
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE conversations
+                    SET override_model_key = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (model_key, now, conversation_id),
+                )
+                if cursor.rowcount == 0:
+                    return None
+        return self.get_conversation(conversation_id)
+
     def get_messages(self, conversation_id: str) -> list[dict[str, Any]]:
         with self.database.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, conversation_id, role, content, status, created_at, updated_at
+                SELECT id, conversation_id, role, content, status, model_key,
+                       provider_id, model_id, route_mode, task_category,
+                       fallback_used, created_at, updated_at
                 FROM messages
                 WHERE conversation_id = ?
                 ORDER BY created_at ASC, rowid ASC
                 """,
                 (conversation_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [_row_to_message(row) for row in rows]
 
     def get_completed_messages(
         self, conversation_id: str, *, limit: int
@@ -99,10 +129,13 @@ class ConversationRepository:
         with self.database.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, conversation_id, role, content, status, created_at, updated_at
+                SELECT id, conversation_id, role, content, status, model_key,
+                       provider_id, model_id, route_mode, task_category,
+                       fallback_used, created_at, updated_at
                 FROM (
                     SELECT rowid AS _rowid, id, conversation_id, role, content,
-                           status, created_at, updated_at
+                           status, model_key, provider_id, model_id, route_mode,
+                           task_category, fallback_used, created_at, updated_at
                     FROM messages
                     WHERE conversation_id = ?
                       AND status = 'complete'
@@ -115,7 +148,7 @@ class ConversationRepository:
                 """,
                 (conversation_id, limit),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [_row_to_message(row) for row in rows]
 
     def add_message(
         self,
@@ -124,6 +157,12 @@ class ConversationRepository:
         role: str,
         content: str,
         status: str = "complete",
+        model_key: str | None = None,
+        provider_id: str | None = None,
+        model_id: str | None = None,
+        route_mode: str | None = None,
+        task_category: str | None = None,
+        fallback_used: bool = False,
     ) -> dict[str, Any]:
         message_id = str(uuid4())
         now = utc_now_iso()
@@ -137,10 +176,26 @@ class ConversationRepository:
                 conn.execute(
                     """
                     INSERT INTO messages
-                        (id, conversation_id, role, content, status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (id, conversation_id, role, content, status, model_key,
+                         provider_id, model_id, route_mode, task_category,
+                         fallback_used, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (message_id, conversation_id, role, content, status, now, now),
+                    (
+                        message_id,
+                        conversation_id,
+                        role,
+                        content,
+                        status,
+                        model_key,
+                        provider_id,
+                        model_id,
+                        route_mode,
+                        task_category,
+                        int(fallback_used),
+                        now,
+                        now,
+                    ),
                 )
                 conn.execute(
                     "UPDATE conversations SET updated_at = ? WHERE id = ?",
@@ -152,6 +207,12 @@ class ConversationRepository:
             "role": role,
             "content": content,
             "status": status,
+            "model_key": model_key,
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "route_mode": route_mode,
+            "task_category": task_category,
+            "fallback_used": bool(fallback_used),
             "created_at": now,
             "updated_at": now,
         }
@@ -193,6 +254,14 @@ class ConversationRepository:
                     "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
                     (title, now, conversation_id),
                 )
+        base = {
+            "model_key": None,
+            "provider_id": None,
+            "model_id": None,
+            "route_mode": None,
+            "task_category": None,
+            "fallback_used": False,
+        }
         return (
             {
                 "id": user_id,
@@ -200,6 +269,7 @@ class ConversationRepository:
                 "role": "user",
                 "content": content,
                 "status": "complete",
+                **base,
                 "created_at": now,
                 "updated_at": now,
             },
@@ -209,6 +279,7 @@ class ConversationRepository:
                 "role": "assistant",
                 "content": "",
                 "status": "streaming",
+                **base,
                 "created_at": now,
                 "updated_at": now,
             },
@@ -220,6 +291,12 @@ class ConversationRepository:
         *,
         content: str,
         status: str,
+        model_key: str | None = None,
+        provider_id: str | None = None,
+        model_id: str | None = None,
+        route_mode: str | None = None,
+        task_category: str | None = None,
+        fallback_used: bool = False,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.database.connect() as conn:
@@ -227,16 +304,31 @@ class ConversationRepository:
                 cursor = conn.execute(
                     """
                     UPDATE messages
-                    SET content = ?, status = ?, updated_at = ?
+                    SET content = ?, status = ?, model_key = ?, provider_id = ?,
+                        model_id = ?, route_mode = ?, task_category = ?,
+                        fallback_used = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (content, status, now, message_id),
+                    (
+                        content,
+                        status,
+                        model_key,
+                        provider_id,
+                        model_id,
+                        route_mode,
+                        task_category,
+                        int(fallback_used),
+                        now,
+                        message_id,
+                    ),
                 )
                 if cursor.rowcount == 0:
                     raise MessageNotFoundError(message_id)
                 row = conn.execute(
                     """
-                    SELECT id, conversation_id, role, content, status, created_at, updated_at
+                    SELECT id, conversation_id, role, content, status, model_key,
+                           provider_id, model_id, route_mode, task_category,
+                           fallback_used, created_at, updated_at
                     FROM messages WHERE id = ?
                     """,
                     (message_id,),
@@ -246,7 +338,8 @@ class ConversationRepository:
                         "UPDATE conversations SET updated_at = ? WHERE id = ?",
                         (now, row["conversation_id"]),
                     )
-        return dict(row)
+        assert row is not None
+        return _row_to_message(row)
 
     def recover_interrupted_messages(self) -> int:
         """Mark stale in-progress streaming messages from a previous run as error."""

@@ -3,19 +3,27 @@ import type {
   ChatStreamEvent,
   Conversation,
   HealthResponse,
+  IntelligenceResponse,
   LogoutResponse,
   Message,
+  ModelHealth,
+  ModelInfo,
+  ModelTestResult,
+  ProviderInfo,
   ReadyResponse,
   RequestOptions,
+  RoutingMode,
+  RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
+  TaskRouteInfo,
 } from './types';
 import { ApiError, createAbortError, isAbortError, toApiError } from './errors';
 import { parseChatStreamEvent, isMessage } from './streamEvents';
 import { SseParser } from '../lib/sse';
 
 interface FetchOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PUT';
   body?: unknown;
   signal?: AbortSignal;
   accept?: string;
@@ -29,13 +37,141 @@ function isString(value: unknown): value is string {
   return typeof value === 'string';
 }
 
+function isNullableString(value: unknown): value is string | null {
+  return value === null || isString(value);
+}
+
 function isConversation(value: unknown): value is Conversation {
   return (
     isRecord(value) &&
     isString(value.id) &&
     isString(value.title) &&
     isString(value.created_at) &&
-    isString(value.updated_at)
+    isString(value.updated_at) &&
+    (value.override_model_key === undefined ||
+      isNullableString(value.override_model_key))
+  );
+}
+
+function isModelHealth(value: unknown): value is ModelHealth {
+  return (
+    isRecord(value) &&
+    isString(value.model_key) &&
+    isString(value.status) &&
+    isString(value.quota) &&
+    (value.last_result === null ||
+      value.last_result === 'success' ||
+      value.last_result === 'error') &&
+    (value.last_latency_ms === null ||
+      (typeof value.last_latency_ms === 'number' &&
+        Number.isFinite(value.last_latency_ms))) &&
+    isNullableString(value.last_success_at) &&
+    isNullableString(value.last_failure_at) &&
+    isNullableString(value.last_error_code) &&
+    typeof value.consecutive_failures === 'number' &&
+    isNullableString(value.cooldown_until)
+  );
+}
+
+function isProviderInfo(value: unknown): value is ProviderInfo {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.label) &&
+    isString(value.adapter) &&
+    isString(value.base_url) &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.configured === 'boolean' &&
+    isString(value.data_policy) &&
+    Array.isArray(value.warnings) &&
+    value.warnings.every(isString)
+  );
+}
+
+function isModelInfo(value: unknown): value is ModelInfo {
+  return (
+    isRecord(value) &&
+    isString(value.key) &&
+    isString(value.provider) &&
+    isString(value.model_id) &&
+    isString(value.label) &&
+    isString(value.description) &&
+    typeof value.enabled === 'boolean' &&
+    isString(value.billing) &&
+    typeof value.priority === 'number' &&
+    typeof value.timeout_seconds === 'number' &&
+    Array.isArray(value.capabilities) &&
+    value.capabilities.every(isString) &&
+    Array.isArray(value.tasks) &&
+    value.tasks.every(isString) &&
+    Array.isArray(value.warnings) &&
+    value.warnings.every(isString) &&
+    typeof value.configured === 'boolean' &&
+    typeof value.available === 'boolean' &&
+    isNullableString(value.availability_reason) &&
+    isModelHealth(value.health)
+  );
+}
+
+function isRoutingModeState(value: unknown): value is RoutingModeState {
+  return (
+    isRecord(value) &&
+    (value.mode === 'auto' || value.mode === 'manual') &&
+    isNullableString(value.manual_model_key) &&
+    isNullableString(value.updated_at)
+  );
+}
+
+function isTaskRouteInfo(value: unknown): value is TaskRouteInfo {
+  return (
+    isRecord(value) &&
+    isString(value.task_category) &&
+    Array.isArray(value.model_keys) &&
+    value.model_keys.every(isString) &&
+    (value.custom_model_keys === null ||
+      (Array.isArray(value.custom_model_keys) &&
+        value.custom_model_keys.every(isString))) &&
+    Array.isArray(value.available_model_keys) &&
+    value.available_model_keys.every(isString)
+  );
+}
+
+function isTaskRouteMap(value: unknown): value is Record<string, TaskRouteInfo> {
+  return isRecord(value) && Object.values(value).every(isTaskRouteInfo);
+}
+
+function isIntelligenceResponse(value: unknown): value is IntelligenceResponse {
+  if (!isRecord(value) || !isRecord(value.registry) || !isRecord(value.routing)) {
+    return false;
+  }
+  const { registry, mode, task_categories: categories, task_routes: routes, routing } = value;
+  return (
+    typeof registry.version === 'number' &&
+    Array.isArray(registry.providers) &&
+    registry.providers.every(isProviderInfo) &&
+    Array.isArray(registry.models) &&
+    registry.models.every(isModelInfo) &&
+    isRoutingModeState(mode) &&
+    Array.isArray(categories) &&
+    categories.every(isString) &&
+    isTaskRouteMap(routes) &&
+    typeof routing.max_attempts === 'number' &&
+    typeof routing.cooldown_seconds === 'number' &&
+    isString(routing.quota)
+  );
+}
+
+function isModelTestResult(value: unknown): value is ModelTestResult {
+  return (
+    isRecord(value) &&
+    isString(value.model_key) &&
+    typeof value.ok === 'boolean' &&
+    isNullableString(value.code) &&
+    isString(value.message) &&
+    typeof value.latency_ms === 'number' &&
+    isString(value.sample) &&
+    isString(value.quota) &&
+    isModelHealth(value.health)
   );
 }
 
@@ -326,16 +462,125 @@ export class LiveAthenaApi implements AthenaApi {
     return { conversation: payload.conversation, messages: payload.messages };
   }
 
+  async setConversationOverride(
+    conversationId: string,
+    modelKey: string | null,
+    options: RequestOptions = {},
+  ): Promise<Conversation> {
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/override`,
+      {
+        method: 'PUT',
+        body: { model_key: modelKey },
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isConversation(payload.conversation)) {
+      throw invalidResponse();
+    }
+    return payload.conversation;
+  }
+
+  async getIntelligence(options: RequestOptions = {}): Promise<IntelligenceResponse> {
+    const response = await this.fetchRaw('/intelligence', { signal: options.signal });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isIntelligenceResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async setRoutingMode(
+    mode: RoutingMode,
+    manualModelKey: string | null,
+    options: RequestOptions = {},
+  ): Promise<RoutingModeState> {
+    const response = await this.fetchRaw('/intelligence/mode', {
+      method: 'PUT',
+      body: {
+        mode,
+        manual_model_key: mode === 'manual' ? manualModelKey : null,
+      },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isRoutingModeState(payload.mode)) {
+      throw invalidResponse();
+    }
+    return payload.mode;
+  }
+
+  async setTaskRoute(
+    taskCategory: string,
+    modelKeys: string[],
+    options: RequestOptions = {},
+  ): Promise<TaskRouteInfo> {
+    const response = await this.fetchRaw(
+      `/intelligence/tasks/${encodeURIComponent(taskCategory)}`,
+      {
+        method: 'PUT',
+        body: { model_keys: modelKeys },
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isTaskRouteInfo(payload.task_route)) {
+      throw invalidResponse();
+    }
+    return payload.task_route;
+  }
+
+  async testModel(
+    modelKey: string,
+    options: RequestOptions = {},
+  ): Promise<ModelTestResult> {
+    const response = await this.fetchRaw(
+      `/intelligence/models/${encodeURIComponent(modelKey)}/test`,
+      {
+        method: 'POST',
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isModelTestResult(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
   async streamMessage(
     conversationId: string,
     content: string,
     options: StreamMessageOptions,
   ): Promise<void> {
+    const body: Record<string, unknown> = { content, stream: true };
+    if (options.taskCategory) {
+      body.task_category = options.taskCategory;
+    }
+    if (options.temporaryModelKey) {
+      body.temporary_model_key = options.temporaryModelKey;
+    }
     const response = await this.fetchRaw(
       `/conversations/${encodeURIComponent(conversationId)}/messages`,
       {
         method: 'POST',
-        body: { content, stream: true },
+        body,
         signal: options.signal,
         accept: 'text/event-stream',
       },

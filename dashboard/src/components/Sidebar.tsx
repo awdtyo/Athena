@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import type { DashboardMode, Conversation, ReadyResponse } from '../api/types';
-import type { ConnectionStatus, LoadStatus } from '../hooks/useAthenaApp';
+import type {
+  ConnectionStatus,
+  DashboardView,
+  LoadStatus,
+} from '../hooks/useAthenaApp';
 import { formatRelativeDate, fullTimestamp } from '../lib/time';
 import { Brand } from './Brand';
 import { InlineEmpty, InlineError } from './Feedback';
@@ -9,6 +13,7 @@ import {
   ConversationIcon,
   LogOutIcon,
   PlusIcon,
+  SparkIcon,
 } from './Icons';
 
 interface SidebarProps {
@@ -19,11 +24,14 @@ interface SidebarProps {
   conversations: Conversation[];
   status: LoadStatus;
   error: string | null;
+  activeView: DashboardView;
   activeConversationId: string | null;
   isLoggingOut: boolean;
   logoutError: string | null;
   onSelect: (conversationId: string) => void;
   onNew: () => void;
+  onShowChat: () => void;
+  onShowIntelligence: () => void;
   onRetry: () => void;
   onClose: () => void;
   onLogout: () => void;
@@ -90,11 +98,14 @@ export function Sidebar({
   conversations,
   status,
   error,
+  activeView,
   activeConversationId,
   isLoggingOut,
   logoutError,
   onSelect,
   onNew,
+  onShowChat,
+  onShowIntelligence,
   onRetry,
   onClose,
   onLogout,
@@ -131,6 +142,27 @@ export function Sidebar({
           <CloseIcon size={19} />
         </button>
       </div>
+
+      <nav className="sidebar-nav" aria-label="Workspace">
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'chat' ? 'is-active' : ''}`}
+          onClick={onShowChat}
+          aria-current={activeView === 'chat' ? 'page' : undefined}
+        >
+          <ConversationIcon size={16} />
+          <span>Chat</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'intelligence' ? 'is-active' : ''}`}
+          onClick={onShowIntelligence}
+          aria-current={activeView === 'intelligence' ? 'page' : undefined}
+        >
+          <SparkIcon size={16} />
+          <span>Intelligence</span>
+        </button>
+      </nav>
 
       <button type="button" className="new-chat-button" onClick={onNew}>
         <PlusIcon size={17} />

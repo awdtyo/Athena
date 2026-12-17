@@ -3,8 +3,12 @@ import type {
   AthenaApi,
   ChatStreamEvent,
   Conversation,
+  IntelligenceResponse,
   Message,
+  ModelTestResult,
   ReadyResponse,
+  RoutingMode,
+  TaskCategory,
 } from '../api/types';
 import {
   ApiError,
@@ -17,6 +21,13 @@ import {
 export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'error';
 export type ConnectionStatus = 'checking' | 'online' | 'offline';
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+export type DashboardView = 'chat' | 'intelligence';
+
+export interface ModelTestState {
+  status: 'testing' | 'success' | 'error';
+  result?: ModelTestResult;
+  error?: string;
+}
 
 export interface ChatErrorState {
   message: string;
@@ -77,6 +88,22 @@ export function useAthenaApp(api: AthenaApi) {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [focusComposerNonce, setFocusComposerNonce] = useState(0);
+  const [activeView, setActiveView] = useState<DashboardView>('chat');
+
+  const [intelligence, setIntelligence] = useState<IntelligenceResponse | null>(null);
+  const [intelligenceStatus, setIntelligenceStatus] = useState<LoadStatus>('idle');
+  const [intelligenceError, setIntelligenceError] = useState<string | null>(null);
+  const [intelligenceErrorCode, setIntelligenceErrorCode] = useState<string | null>(null);
+  const [intelligenceActionError, setIntelligenceActionError] = useState<string | null>(null);
+  const [selectedTaskCategory, setSelectedTaskCategory] =
+    useState<TaskCategory>('everyday_conversation');
+  const [temporaryModelKey, setTemporaryModelKey] = useState<string | null>(null);
+  const [isUpdatingMode, setIsUpdatingMode] = useState(false);
+  const [isUpdatingTaskRoute, setIsUpdatingTaskRoute] = useState(false);
+  const [isUpdatingConversationOverride, setIsUpdatingConversationOverride] =
+    useState(false);
+  const [modelTestStates, setModelTestStates] = useState<Record<string, ModelTestState>>({});
+  const [overrideError, setOverrideError] = useState<string | null>(null);
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -87,6 +114,7 @@ export function useAthenaApp(api: AthenaApi) {
   const streamAbortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const messagesRequestRef = useRef(0);
+  const intelligenceRequestRef = useRef(0);
 
   const resetWorkspace = useCallback(() => {
     operationRef.current += 1;
@@ -94,6 +122,7 @@ export function useAthenaApp(api: AthenaApi) {
     streamAbortRef.current = null;
     busyRef.current = false;
     messagesRequestRef.current += 1;
+    intelligenceRequestRef.current += 1;
     activeConversationRef.current = null;
     setActiveConversationId(null);
     setMessages([]);
@@ -108,6 +137,19 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
     setLogoutError(null);
     setFocusComposerNonce(0);
+    setActiveView('chat');
+    setIntelligence(null);
+    setIntelligenceStatus('idle');
+    setIntelligenceError(null);
+    setIntelligenceErrorCode(null);
+    setIntelligenceActionError(null);
+    setSelectedTaskCategory('everyday_conversation');
+    setTemporaryModelKey(null);
+    setIsUpdatingMode(false);
+    setIsUpdatingTaskRoute(false);
+    setIsUpdatingConversationOverride(false);
+    setModelTestStates({});
+    setOverrideError(null);
   }, []);
 
   const handleAccessError = useCallback(
@@ -328,6 +370,233 @@ export function useAthenaApp(api: AthenaApi) {
     void loadConversations();
   }, [loadConversations]);
 
+  const loadIntelligence = useCallback(
+    async (options: { silent?: boolean; signal?: AbortSignal } = {}): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++intelligenceRequestRef.current;
+      if (!silent) {
+        setIntelligenceStatus('loading');
+        setIntelligenceError(null);
+        setIntelligenceErrorCode(null);
+      }
+      try {
+        const payload = await api.getIntelligence({ signal });
+        if (requestId !== intelligenceRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setIntelligence(payload);
+        setIntelligenceStatus('ready');
+        setIntelligenceError(null);
+        setIntelligenceErrorCode(null);
+        setTemporaryModelKey((current) => {
+          if (!current) {
+            return null;
+          }
+          return payload.registry.models.some((model) => model.key === current)
+            ? current
+            : null;
+        });
+      } catch (error) {
+        if (requestId !== intelligenceRequestRef.current || signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setIntelligenceError(errorMessage(error));
+          setIntelligenceErrorCode(error instanceof ApiError ? error.code : null);
+          setIntelligenceStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadIntelligence({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadIntelligence]);
+
+  const retryIntelligence = useCallback(() => {
+    setIntelligenceActionError(null);
+    void loadIntelligence();
+  }, [loadIntelligence]);
+
+  const updateRoutingMode = useCallback(
+    async (mode: RoutingMode, manualModelKey: string | null): Promise<boolean> => {
+      setIsUpdatingMode(true);
+      setIntelligenceActionError(null);
+      try {
+        const updated = await api.setRoutingMode(mode, manualModelKey);
+        setIntelligence((previous) =>
+          previous ? { ...previous, mode: updated } : previous,
+        );
+        setAnnouncement(
+          mode === 'manual'
+            ? 'Routing mode set to manual.'
+            : 'Routing mode set to auto.',
+        );
+        await loadIntelligence({ silent: true });
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setIntelligenceActionError(errorMessage(error));
+        return false;
+      } finally {
+        setIsUpdatingMode(false);
+      }
+    },
+    [api, handleAccessError, loadIntelligence],
+  );
+
+  const updateTaskRoute = useCallback(
+    async (taskCategory: string, modelKeys: string[]): Promise<boolean> => {
+      setIsUpdatingTaskRoute(true);
+      setIntelligenceActionError(null);
+      try {
+        const updated = await api.setTaskRoute(taskCategory, modelKeys);
+        setIntelligence((previous) =>
+          previous
+            ? {
+                ...previous,
+                task_routes: {
+                  ...previous.task_routes,
+                  [taskCategory]: updated,
+                },
+              }
+            : previous,
+        );
+        setAnnouncement('Task fallback order updated.');
+        await loadIntelligence({ silent: true });
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setIntelligenceActionError(errorMessage(error));
+        return false;
+      } finally {
+        setIsUpdatingTaskRoute(false);
+      }
+    },
+    [api, handleAccessError, loadIntelligence],
+  );
+
+  const runModelTest = useCallback(
+    async (modelKey: string): Promise<void> => {
+      setIntelligenceActionError(null);
+      setModelTestStates((previous) => ({
+        ...previous,
+        [modelKey]: { status: 'testing' },
+      }));
+      try {
+        const result = await api.testModel(modelKey);
+        setModelTestStates((previous) => ({
+          ...previous,
+          [modelKey]: {
+            status: result.ok ? 'success' : 'error',
+            result,
+          },
+        }));
+        setAnnouncement(
+          result.ok
+            ? 'Model test succeeded.'
+            : `Model test failed: ${result.message}`,
+        );
+        await loadIntelligence({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          setModelTestStates((previous) => {
+            const next = { ...previous };
+            delete next[modelKey];
+            return next;
+          });
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setModelTestStates((previous) => ({
+          ...previous,
+          [modelKey]: { status: 'error', error: errorMessage(error) },
+        }));
+      }
+    },
+    [api, handleAccessError, loadIntelligence],
+  );
+
+  const updateConversationOverride = useCallback(
+    async (modelKey: string | null): Promise<void> => {
+      const conversationId = activeConversationRef.current;
+      if (!conversationId) {
+        return;
+      }
+      setIsUpdatingConversationOverride(true);
+      setOverrideError(null);
+      try {
+        const updated = await api.setConversationOverride(conversationId, modelKey);
+        if (activeConversationRef.current !== conversationId) {
+          return;
+        }
+        setConversations((previous) =>
+          sortConversations(
+            previous.map((conversation) =>
+              conversation.id === conversationId ? updated : conversation,
+            ),
+          ),
+        );
+        setAnnouncement(
+          modelKey
+            ? 'Conversation model override updated.'
+            : 'Conversation model override cleared.',
+        );
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setOverrideError(errorMessage(error));
+      } finally {
+        setIsUpdatingConversationOverride(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const selectTemporaryModel = useCallback((modelKey: string | null) => {
+    setTemporaryModelKey(modelKey);
+  }, []);
+
+  const showChat = useCallback(() => {
+    setActiveView('chat');
+    setSidebarOpen(false);
+  }, []);
+
+  const showIntelligence = useCallback(() => {
+    setActiveView('intelligence');
+    setSidebarOpen(false);
+  }, []);
+
+  const clearIntelligenceActionError = useCallback(
+    () => setIntelligenceActionError(null),
+    [],
+  );
+
   const loadMessages = useCallback(
     async (conversationId: string, showLoading = true): Promise<void> => {
       const requestId = ++messagesRequestRef.current;
@@ -380,6 +649,7 @@ export function useAthenaApp(api: AthenaApi) {
     busyRef.current = false;
     setIsStreaming(false);
     setIsStarting(false);
+    setTemporaryModelKey(null);
   }, []);
 
   useEffect(() => {
@@ -391,6 +661,7 @@ export function useAthenaApp(api: AthenaApi) {
   const selectConversation = useCallback(
     (conversationId: string) => {
       setSidebarOpen(false);
+      setActiveView('chat');
       if (activeConversationRef.current === conversationId) {
         return;
       }
@@ -424,7 +695,9 @@ export function useAthenaApp(api: AthenaApi) {
     setMessagesStatus('idle');
     setMessagesError(null);
     setChatError(null);
+    setOverrideError(null);
     setSidebarOpen(false);
+    setActiveView('chat');
     setFocusComposerNonce((nonce) => nonce + 1);
   }, [abortActiveStream]);
 
@@ -526,6 +799,7 @@ export function useAthenaApp(api: AthenaApi) {
   const databaseReady = readiness?.checks.database.ok === true;
   const authConfigured =
     readiness === null ? null : readiness.checks.auth.configured;
+  const providerReason = readiness?.checks.llm_provider.reason ?? null;
   const canChat =
     api.mode === 'demo' ||
     (connectionStatus === 'online' && providerReady && databaseReady);
@@ -539,8 +813,19 @@ export function useAthenaApp(api: AthenaApi) {
     } else if (!databaseReady) {
       chatUnavailableReason = 'Backend storage is unavailable. Retry shortly.';
     } else if (!providerReady) {
-      chatUnavailableReason =
-        'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
+      if (providerReason === 'invalid_model_registry') {
+        chatUnavailableReason =
+          'The backend model registry is invalid. Fix config/models.yaml and restart the backend to chat.';
+      } else if (providerReason === 'no_enabled_model') {
+        chatUnavailableReason =
+          'No enabled model is available in the backend registry. Enable a model and restart the backend to chat.';
+      } else if (providerReason === 'missing_provider_credentials') {
+        chatUnavailableReason =
+          'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
+      } else {
+        chatUnavailableReason =
+          'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
+      }
     } else {
       chatUnavailableReason = 'Chat is unavailable right now.';
     }
@@ -555,6 +840,8 @@ export function useAthenaApp(api: AthenaApi) {
 
       busyRef.current = true;
       const operation = ++operationRef.current;
+      const taskCategory = selectedTaskCategory;
+      const temporaryOverride = temporaryModelKey;
       setChatError(null);
       setLogoutError(null);
 
@@ -716,6 +1003,8 @@ export function useAthenaApp(api: AthenaApi) {
         await api.streamMessage(targetConversationId, content, {
           signal: controller.signal,
           onEvent: handleEvent,
+          taskCategory,
+          temporaryModelKey: temporaryOverride,
         });
         if (operationRef.current !== operation) {
           return;
@@ -796,6 +1085,7 @@ export function useAthenaApp(api: AthenaApi) {
           busyRef.current = false;
           setIsStreaming(false);
           setIsStarting(false);
+          setTemporaryModelKey(null);
           if (completed) {
             const doneAt = new Date().toISOString();
             setConversations((previous) =>
@@ -808,10 +1098,19 @@ export function useAthenaApp(api: AthenaApi) {
               ),
             );
           }
+          void loadIntelligence({ silent: true });
         }
       }
     },
-    [api, canChat, handleAccessError, updateConversationAfterSend],
+    [
+      api,
+      canChat,
+      handleAccessError,
+      loadIntelligence,
+      selectedTaskCategory,
+      temporaryModelKey,
+      updateConversationAfterSend,
+    ],
   );
 
   const stopGeneration = useCallback(() => {
@@ -836,8 +1135,9 @@ export function useAthenaApp(api: AthenaApi) {
     void refreshStatus({ silent: false });
     if (authStatus === 'authenticated') {
       void loadConversations();
+      void loadIntelligence();
     }
-  }, [authStatus, loadConversations, refreshStatus]);
+  }, [authStatus, loadConversations, loadIntelligence, refreshStatus]);
 
   const activeConversation =
     conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
@@ -865,6 +1165,19 @@ export function useAthenaApp(api: AthenaApi) {
     announcement,
     sidebarOpen,
     focusComposerNonce,
+    activeView,
+    intelligence,
+    intelligenceStatus,
+    intelligenceError,
+    intelligenceErrorCode,
+    intelligenceActionError,
+    selectedTaskCategory,
+    temporaryModelKey,
+    isUpdatingMode,
+    isUpdatingTaskRoute,
+    isUpdatingConversationOverride,
+    modelTestStates,
+    overrideError,
     providerReady,
     databaseReady,
     authConfigured,
@@ -880,11 +1193,21 @@ export function useAthenaApp(api: AthenaApi) {
     retrySessionCheck,
     retryStatus,
     retryConversations,
+    retryIntelligence,
     reloadActiveConversation,
     selectConversation,
     startNewConversation,
     openSidebar,
     closeSidebar,
+    showChat,
+    showIntelligence,
+    setSelectedTaskCategory,
+    selectTemporaryModel,
+    updateRoutingMode,
+    updateTaskRoute,
+    runModelTest,
+    updateConversationOverride,
+    clearIntelligenceActionError,
     sendMessage,
     stopGeneration,
     dismissChatError,

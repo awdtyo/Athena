@@ -24,6 +24,11 @@ def test_defaults_are_safe(monkeypatch):
     assert settings.port == 8000
     assert settings.timezone == "Asia/Kolkata"
     assert settings.data_dir.as_posix() == "data"
+    assert settings.models_config_file.as_posix() == "config/models.yaml"
+    assert settings.routing_max_attempts == 3
+    assert settings.routing_cooldown_seconds == 60
+    assert settings.groq_api_key is None
+    assert settings.gemini_api_key is None
     assert settings.llm_provider == "groq"
     assert settings.llm_model == "openai/gpt-oss-120b"
     assert settings.llm_base_url == "https://api.groq.com/openai/v1"
@@ -48,6 +53,11 @@ def test_invalid_llm_base_url_and_model_rejected():
         Settings(_env_file=None, llm_base_url="https://user:pass@example.com/v1")
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_model="bad model")
+
+
+def test_invalid_models_config_file_rejected():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, models_config_file="   ")
 
 
 def test_invalid_provider_rejected():
@@ -87,6 +97,42 @@ def test_env_file_loading_and_secret_masking(tmp_path, monkeypatch):
     assert "gsk_env_secret_987654321" not in repr(settings)
     assert password_hash not in repr(settings)
     assert settings.secret_values
+
+
+def test_provider_credentials_precedence_and_redaction_inputs(tmp_path, monkeypatch):
+    _clear_athena_env(monkeypatch)
+    env_file = tmp_path / ".env.keys"
+    env_file.write_text(
+        "\n".join(
+            [
+                "ATHENA_LLM_API_KEY=gsk_legacy_synthetic_123456",
+                "ATHENA_GROQ_API_KEY=gsk_primary_synthetic_123456",
+                "ATHENA_GEMINI_API_KEY=AIzaSyntheticKey_1234567890abcd",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    settings = Settings(_env_file=env_file)
+    assert settings.provider_api_key == "gsk_primary_synthetic_123456"
+    assert (
+        settings.gemini_provider_api_key
+        == "AIzaSyntheticKey_1234567890abcd"
+    )
+    assert settings.credential_value("groq_api_key") == settings.provider_api_key
+    assert (
+        settings.credential_value("gemini_api_key")
+        == settings.gemini_provider_api_key
+    )
+    # Arbitrary settings names are rejected by the allowlist.
+    assert settings.credential_value("auth_password_hash") is None
+    assert settings.credential_value("unknown") is None
+    for secret in (
+        "gsk_legacy_synthetic_123456",
+        "gsk_primary_synthetic_123456",
+        "AIzaSyntheticKey_1234567890abcd",
+    ):
+        assert secret in settings.secret_values
+        assert secret not in repr(settings)
 
 
 def test_provider_not_configured_without_key():

@@ -21,11 +21,20 @@ def health(request: Request) -> dict[str, Any]:
 def ready(request: Request, response: Response) -> dict[str, Any]:
     settings = request.app.state.settings
     database = request.app.state.db
-    provider = getattr(request.app.state, "provider", None)
+    model_router = getattr(request.app.state, "model_router", None)
 
     database_ok = bool(database and database.ping())
     auth_ok = bool(settings.auth_configured)
-    provider_ok = bool(provider is not None and provider.is_configured)
+    if model_router is not None:
+        info = model_router.ready_status()
+    else:
+        info = {
+            "configured": False,
+            "provider": settings.llm_provider,
+            "model": settings.llm_model,
+            "reason": "invalid_model_registry",
+        }
+    provider_ok = bool(info["configured"])
 
     reasons: list[str] = []
     if not database_ok:
@@ -49,11 +58,9 @@ def ready(request: Request, response: Response) -> dict[str, Any]:
             },
             "llm_provider": {
                 "configured": provider_ok,
-                "provider": settings.llm_provider,
-                "model": settings.llm_model,
-                "reason": (
-                    None if provider_ok else "missing_provider_credentials"
-                ),
+                "provider": info["provider"],
+                "model": info["model"],
+                "reason": info["reason"],
             },
         },
     }

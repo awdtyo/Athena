@@ -12,6 +12,8 @@ from pydantic import SecretStr
 from backend.app.config import Settings
 from backend.app.passwords import hash_password
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 DEFAULT_PASSWORD = "test-password-123"
 DEFAULT_API_KEY = "gsk_testkey_1234567890"
 
@@ -23,6 +25,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "data_dir": tmp_path / "data",
         "log_dir": tmp_path / "logs",
         "auth_password_hash": hash_password(DEFAULT_PASSWORD),
+        "models_config_file": REPO_ROOT / "config" / "models.yaml",
         "llm_provider": "groq",
         "llm_api_key": SecretStr(DEFAULT_API_KEY),
         "llm_model": "openai/gpt-oss-120b",
@@ -51,11 +54,15 @@ class MockProvider:
         delay: float = 0.0,
         error: Exception | None = None,
         configured: bool = True,
+        name: str = "mock",
+        model: str = "mock-model",
     ) -> None:
         self.chunks = list(chunks) if chunks is not None else ["Hello", " world"]
         self.delay = delay
         self.error = error
         self.configured = configured
+        self.name = name
+        self.model = model
         self.calls: list[dict[str, Any]] = []
 
     @property
@@ -103,6 +110,44 @@ class PartialThenHangProvider(MockProvider):
         )
         yield "partial"
         await asyncio.sleep(5)
+
+
+class PartialThenFailProvider(MockProvider):
+    """Yield configured chunks, then raise a provider error."""
+
+    def __init__(
+        self,
+        error: Exception,
+        *,
+        chunks: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            chunks=chunks if chunks is not None else ["partial"],
+            error=None,
+            **kwargs,
+        )
+        self.fail_error = error
+
+    async def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_output_tokens: int,
+        temperature: float,
+    ):
+        self.calls.append(
+            {
+                "messages": [dict(message) for message in messages],
+                "max_output_tokens": max_output_tokens,
+                "temperature": temperature,
+            }
+        )
+        for chunk in self.chunks:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield chunk
+        raise self.fail_error
 
 
 def login(

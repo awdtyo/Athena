@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -14,12 +15,18 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.app.auth import get_current_session
 from backend.app.errors import APIError
-from backend.app.schemas import ConversationCreateRequest, MessageCreateRequest
-from backend.llm.base import (
-    ProviderError,
-    ProviderNotConfiguredError,
-    ProviderTimeoutError,
+from backend.app.routing import (
+    RoutePlan,
+    RouteTarget,
+    classify_failure,
+    provider_error_status,
 )
+from backend.app.schemas import (
+    ConversationCreateRequest,
+    ConversationOverrideRequest,
+    MessageCreateRequest,
+)
+from backend.llm.base import ProviderNotConfiguredError
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 logger = logging.getLogger("athena")
@@ -40,30 +47,29 @@ def _load_system_prompt(settings: Any) -> str | None:
     return text or None
 
 
-def _provider_error_details(exc: ProviderError) -> tuple[int, str, str]:
-    code = getattr(exc, "code", "provider_error")
-    message = getattr(exc, "public_message", "The provider request failed.")
-    if isinstance(exc, ProviderNotConfiguredError):
-        return 503, code, message
-    if isinstance(exc, ProviderTimeoutError):
-        return 504, code, message
-    if code == "provider_rate_limited":
-        return 503, code, message
-    return 502, code, message
-
-
-def _log_provider_failure(provider: Any, code: str, *, stream: bool) -> None:
-    logger.warning(
-        "provider_request_failed",
-        extra={
-            "fields": {
-                "provider": getattr(provider, "name", "unknown"),
-                "model": getattr(provider, "model", "unknown"),
-                "error_code": code,
-                "stream": stream,
-            }
-        },
-    )
+def _attribution(
+    plan: RoutePlan,
+    target: RouteTarget | None,
+    *,
+    fallback_used: bool,
+) -> dict[str, Any]:
+    if target is None:
+        return {
+            "model_key": None,
+            "provider_id": None,
+            "model_id": None,
+            "route_mode": plan.mode,
+            "task_category": plan.task_category,
+            "fallback_used": fallback_used,
+        }
+    return {
+        "model_key": target.model_key,
+        "provider_id": target.provider_def.id,
+        "model_id": target.model.model_id,
+        "route_mode": plan.mode,
+        "task_category": plan.task_category,
+        "fallback_used": fallback_used,
+    }
 
 
 @router.get("")
@@ -117,6 +123,28 @@ def get_messages(
     }
 
 
+@router.put("/{conversation_id}/override")
+def set_conversation_override(
+    conversation_id: str,
+    payload: ConversationOverrideRequest,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    repository = request.app.state.conversations
+    conversation = repository.get_conversation(conversation_id)
+    if conversation is None:
+        raise APIError(404, "conversation_not_found", "Conversation not found.")
+    model_router = request.app.state.model_router
+    model_key = payload.model_key
+    if model_key is not None:
+        model = model_router._validate_explicit_model(model_key)
+        model_key = model.key
+    updated = repository.set_conversation_override(conversation_id, model_key)
+    if updated is None:
+        raise APIError(404, "conversation_not_found", "Conversation not found.")
+    return {"conversation": updated}
+
+
 @router.post("/{conversation_id}/messages")
 async def send_message(
     conversation_id: str,
@@ -126,22 +154,25 @@ async def send_message(
 ) -> Any:
     settings = request.app.state.settings
     repository = request.app.state.conversations
-    provider = request.app.state.provider
+    model_router = request.app.state.model_router
 
     if not payload.content.strip():
         raise APIError(422, "invalid_message", "Message must not be empty.")
     if len(payload.content) > settings.chat_max_message_chars:
         raise APIError(422, "message_too_long", "Message is too long.")
-    if provider is None or not provider.is_configured:
-        raise APIError(
-            503, "provider_not_configured", "No LLM provider is configured."
-        )
 
     conversation = await run_in_threadpool(
         repository.get_conversation, conversation_id
     )
     if conversation is None:
         raise APIError(404, "conversation_not_found", "Conversation not found.")
+
+    plan = await run_in_threadpool(
+        model_router.plan_request,
+        task_category=payload.task_category,
+        temporary_model_key=payload.temporary_model_key,
+        conversation_override_key=conversation.get("override_model_key"),
+    )
 
     history = await run_in_threadpool(
         repository.get_completed_messages,
@@ -165,81 +196,108 @@ async def send_message(
         payload.content,
     )
     assistant_id = assistant_placeholder["id"]
+    max_attempts = settings.routing_max_attempts
 
     if not payload.stream:
         chunks: list[str] = []
-        try:
-            async with asyncio.timeout(settings.llm_timeout_seconds):
-                async for delta in provider.stream_chat(
-                    llm_messages,
-                    max_output_tokens=settings.llm_max_output_tokens,
-                    temperature=settings.llm_temperature,
-                ):
-                    chunks.append(delta)
-        except asyncio.CancelledError:
-            await run_in_threadpool(
-                repository.update_message,
-                assistant_id,
-                content="".join(chunks),
-                status="cancelled",
-            )
-            raise
-        except TimeoutError:
-            await run_in_threadpool(
-                repository.update_message,
-                assistant_id,
-                content="".join(chunks),
-                status="error",
-            )
-            _log_provider_failure(provider, "provider_timeout", stream=False)
-            raise APIError(
-                504, "provider_timeout", ProviderTimeoutError.public_message
-            ) from None
-        except ProviderError as exc:
-            status_code, code, message = _provider_error_details(exc)
-            await run_in_threadpool(
-                repository.update_message,
-                assistant_id,
-                content="".join(chunks),
-                status="error",
-            )
-            _log_provider_failure(provider, code, stream=False)
-            raise APIError(status_code, code, message) from None
-        except Exception as exc:
-            await run_in_threadpool(
-                repository.update_message,
-                assistant_id,
-                content="".join(chunks),
-                status="error",
-            )
-            logger.error(
-                "provider_unexpected_error",
-                extra={
-                    "fields": {
-                        "provider": getattr(provider, "name", "unknown"),
-                        "model": getattr(provider, "model", "unknown"),
-                        "error_type": type(exc).__name__,
-                    }
-                },
-            )
-            raise APIError(500, "internal_error", "Internal server error.") from None
+        attempts = 0
+        attempt_index = 0
+        skipped_providers: set[str] = set()
+        last_failure: tuple[Any, RouteTarget | None] = (None, None)
+        for target in plan.targets:
+            if attempts >= max_attempts:
+                break
+            if target.provider_def.id in skipped_providers:
+                continue
+            attempts += 1
+            attempt_index += 1
+            chunks = []
+            started = time.perf_counter()
+            try:
+                async with asyncio.timeout(target.model.timeout_seconds):
+                    async for delta in target.provider.stream_chat(
+                        llm_messages,
+                        max_output_tokens=settings.llm_max_output_tokens,
+                        temperature=settings.llm_temperature,
+                    ):
+                        chunks.append(delta)
+            except asyncio.CancelledError:
+                attribution = _attribution(
+                    plan, target, fallback_used=attempt_index > 1
+                )
+                await run_in_threadpool(
+                    repository.update_message,
+                    assistant_id,
+                    content="".join(chunks),
+                    status="cancelled",
+                    **attribution,
+                )
+                raise
+            except Exception as exc:
+                info = classify_failure(exc)
+                await run_in_threadpool(
+                    model_router.record_target_failure,
+                    target,
+                    info,
+                    stream=False,
+                )
+                last_failure = (info, target)
+                if info.internal:
+                    break
+                if not info.retryable:
+                    skipped_providers.add(target.provider_def.id)
+                continue
+            else:
+                latency_ms = round((time.perf_counter() - started) * 1000)
+                await run_in_threadpool(
+                    model_router.record_target_success, target, latency_ms
+                )
+                attribution = _attribution(
+                    plan, target, fallback_used=attempt_index > 1
+                )
+                assistant = await run_in_threadpool(
+                    repository.update_message,
+                    assistant_id,
+                    content="".join(chunks),
+                    status="complete",
+                    **attribution,
+                )
+                return {
+                    "conversation_id": conversation_id,
+                    "user_message": user_message,
+                    "assistant_message": assistant,
+                }
 
-        assistant = await run_in_threadpool(
+        info, last_target = last_failure
+        if info is None:
+            info = classify_failure(
+                ProviderNotConfiguredError()
+            )
+        attribution = _attribution(
+            plan,
+            last_target,
+            fallback_used=attempt_index > 1,
+        )
+        await run_in_threadpool(
             repository.update_message,
             assistant_id,
-            content="".join(chunks),
-            status="complete",
+            content="",
+            status="error",
+            **attribution,
         )
-        return {
-            "conversation_id": conversation_id,
-            "user_message": user_message,
-            "assistant_message": assistant,
-        }
+        status_code = provider_error_status(info.code)
+        raise APIError(status_code, info.code, info.message)
 
     async def event_stream() -> AsyncIterator[str]:
         chunks: list[str] = []
         final_status = "streaming"
         finalized = False
+        current_target: RouteTarget | None = None
+        attempts = 0
+        attempt_index = 0
+        emitted = False
+        skipped_providers: set[str] = set()
+        last_failure: tuple[Any, RouteTarget | None] = (None, None)
         try:
             yield _sse(
                 "start",
@@ -249,73 +307,98 @@ async def send_message(
                     "assistant_message_id": assistant_id,
                 },
             )
-            try:
-                async with asyncio.timeout(settings.llm_timeout_seconds):
-                    async for delta in provider.stream_chat(
-                        llm_messages,
-                        max_output_tokens=settings.llm_max_output_tokens,
-                        temperature=settings.llm_temperature,
-                    ):
-                        chunks.append(delta)
-                        yield _sse("delta", {"text": delta})
-            except TimeoutError:
-                final_status = "error"
-                code = "provider_timeout"
-                message = ProviderTimeoutError.public_message
-                _log_provider_failure(provider, code, stream=True)
-            except ProviderError as exc:
-                final_status = "error"
-                code, message = (
-                    getattr(exc, "code", "provider_error"),
-                    getattr(exc, "public_message", "The provider request failed."),
-                )
-                _log_provider_failure(provider, code, stream=True)
-            except Exception as exc:
-                final_status = "error"
-                code = "internal_error"
-                message = "Internal server error."
-                logger.error(
-                    "provider_unexpected_error",
-                    extra={
-                        "fields": {
-                            "provider": getattr(provider, "name", "unknown"),
-                            "model": getattr(provider, "model", "unknown"),
-                            "error_type": type(exc).__name__,
-                        }
-                    },
-                )
-            else:
-                assistant = run_in_threadpool(
-                    repository.update_message,
-                    assistant_id,
-                    content="".join(chunks),
-                    status="complete",
-                )
-                assistant = await assistant
-                finalized = True
-                final_status = "complete"
-                yield _sse(
-                    "done",
-                    {
-                        "conversation_id": conversation_id,
-                        "user_message_id": user_message["id"],
-                        "assistant_message": assistant,
-                    },
-                )
-                return
+            for target in plan.targets:
+                if attempts >= max_attempts:
+                    break
+                if target.provider_def.id in skipped_providers:
+                    continue
+                attempts += 1
+                attempt_index += 1
+                current_target = target
+                started = time.perf_counter()
+                try:
+                    async with asyncio.timeout(target.model.timeout_seconds):
+                        async for delta in target.provider.stream_chat(
+                            llm_messages,
+                            max_output_tokens=settings.llm_max_output_tokens,
+                            temperature=settings.llm_temperature,
+                        ):
+                            chunks.append(delta)
+                            emitted = True
+                            yield _sse("delta", {"text": delta})
+                except (asyncio.CancelledError, GeneratorExit):
+                    raise
+                except Exception as exc:
+                    info = classify_failure(exc)
+                    await run_in_threadpool(
+                        model_router.record_target_failure,
+                        target,
+                        info,
+                        stream=True,
+                    )
+                    last_failure = (info, target)
+                    if info.internal:
+                        break
+                    if not info.retryable:
+                        skipped_providers.add(target.provider_def.id)
+                    if emitted:
+                        break
+                    chunks = []
+                    continue
+                else:
+                    latency_ms = round(
+                        (time.perf_counter() - started) * 1000
+                    )
+                    await run_in_threadpool(
+                        model_router.record_target_success,
+                        target,
+                        latency_ms,
+                    )
+                    attribution = _attribution(
+                        plan, target, fallback_used=attempt_index > 1
+                    )
+                    assistant = await run_in_threadpool(
+                        repository.update_message,
+                        assistant_id,
+                        content="".join(chunks),
+                        status="complete",
+                        **attribution,
+                    )
+                    finalized = True
+                    final_status = "complete"
+                    yield _sse(
+                        "done",
+                        {
+                            "conversation_id": conversation_id,
+                            "user_message_id": user_message["id"],
+                            "assistant_message": assistant,
+                        },
+                    )
+                    return
 
+            info, last_target = last_failure
+            if info is None:
+                info = classify_failure(ProviderNotConfiguredError())
+            current_target = last_target or current_target
+            attribution = _attribution(
+                plan,
+                current_target,
+                fallback_used=attempt_index > 1,
+            )
             assistant = await run_in_threadpool(
                 repository.update_message,
                 assistant_id,
                 content="".join(chunks),
                 status="error",
+                **attribution,
             )
             finalized = True
+            final_status = "error"
             yield _sse(
                 "error",
                 {
-                    "code": code,
-                    "message": message,
+                    "code": info.code,
+                    "message": info.message,
                     "conversation_id": conversation_id,
                     "assistant_message_id": assistant_id,
                     "assistant_message": assistant,
@@ -332,10 +415,16 @@ async def send_message(
                         if final_status in {"streaming", "cancelled"}
                         else "error"
                     )
+                    attribution = _attribution(
+                        plan,
+                        current_target,
+                        fallback_used=attempt_index > 1,
+                    )
                     repository.update_message(
                         assistant_id,
                         content="".join(chunks),
                         status=status,
+                        **attribution,
                     )
                 except Exception as exc:
                     logger.error(

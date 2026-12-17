@@ -5,6 +5,8 @@ import { ChatErrorBanner, InlineError } from './Feedback';
 import { BrandMark } from './Icons';
 import { Composer } from './Composer';
 import { MessageList, MessageSkeleton } from './Messages';
+import { RoutingControls } from './RoutingControls';
+import type { RoutingControlsProps } from './RoutingControls';
 
 interface ChatViewProps {
   messages: Message[];
@@ -15,6 +17,7 @@ interface ChatViewProps {
   canChat: boolean;
   unavailableReason: string | null;
   chatError: ChatErrorState | null;
+  routing: RoutingControlsProps;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryMessages: () => void;
@@ -32,6 +35,7 @@ export function ChatView({
   canChat,
   unavailableReason,
   chatError,
+  routing,
   onSend,
   onStop,
   onRetryMessages,
@@ -106,6 +110,7 @@ export function ChatView({
               onDismiss={onDismissChatError}
             />
           )}
+          <RoutingControls variant="thread" {...routing} />
           <Composer
             variant="thread"
             value={draft}

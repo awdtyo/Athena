@@ -4,6 +4,8 @@ import type { ChatErrorState } from '../hooks/useAthenaApp';
 import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
+import { RoutingControls } from './RoutingControls';
+import type { RoutingControlsProps } from './RoutingControls';
 
 const STARTERS = [
   {
@@ -27,6 +29,7 @@ interface ChatLandingProps {
   isStreaming: boolean;
   isStarting: boolean;
   chatError: ChatErrorState | null;
+  routing: RoutingControlsProps;
   focusSignal: number;
   onSend: (content: string) => void;
   onStop: () => void;
@@ -42,6 +45,7 @@ export function ChatLanding({
   isStreaming,
   isStarting,
   chatError,
+  routing,
   focusSignal,
   onSend,
   onStop,
@@ -97,6 +101,7 @@ export function ChatLanding({
             autoFocus
             focusSignal={focusSignal + starterFocus}
           />
+          <RoutingControls variant="landing" {...routing} />
         </div>
 
         <div className="starter-section">

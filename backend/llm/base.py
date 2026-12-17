@@ -11,6 +11,7 @@ class ProviderError(Exception):
 
     code = "provider_error"
     public_message = "The provider request failed."
+    retryable = False
 
 
 class ProviderNotConfiguredError(ProviderError):
@@ -32,6 +33,7 @@ class ProviderRateLimitError(ProviderError):
 
     code = "provider_rate_limited"
     public_message = "The provider rate limit was reached. Try again later."
+    retryable = True
 
 
 class ProviderTimeoutError(ProviderError):
@@ -39,6 +41,29 @@ class ProviderTimeoutError(ProviderError):
 
     code = "provider_timeout"
     public_message = "The provider timed out."
+    retryable = True
+
+
+class ProviderTemporaryError(ProviderError):
+    """Raised for retryable temporary upstream or network failures."""
+
+    code = "provider_unavailable"
+    public_message = "The provider is temporarily unavailable. Try again later."
+    retryable = True
+
+
+class ProviderRequestError(ProviderError):
+    """Raised when the provider rejects a request as invalid."""
+
+    code = "provider_request_error"
+    public_message = "The provider rejected the request."
+
+
+class ProviderResponseError(ProviderError):
+    """Raised when the provider returns a malformed response."""
+
+    code = "provider_response_error"
+    public_message = "The provider returned an invalid response."
 
 
 @runtime_checkable

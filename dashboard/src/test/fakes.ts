@@ -4,20 +4,37 @@ import type {
   Conversation,
   DashboardMode,
   HealthResponse,
+  IntelligenceResponse,
   LogoutResponse,
   Message,
+  ModelHealth,
+  ModelInfo,
+  ModelTestResult,
   ReadyResponse,
   RequestOptions,
+  RoutingMode,
+  RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
+  TaskRouteInfo,
 } from '../api/types';
 
 export const NOW_ISO = '2026-12-17T10:00:00.000Z';
 export const EXPIRES_ISO = '2026-12-24T10:00:00.000Z';
 
+export const TEST_TASK_CATEGORIES = [
+  'everyday_conversation',
+  'reasoning',
+  'coding',
+  'research_analysis',
+  'summarization',
+  'tool_action_planning',
+];
+
 export const fakeConversation: Conversation = {
   id: 'conv-1',
   title: 'Synthetic test conversation',
+  override_model_key: null,
   created_at: NOW_ISO,
   updated_at: NOW_ISO,
 };
@@ -31,6 +48,128 @@ export const fakeAssistantMessage: Message = {
   created_at: NOW_ISO,
   updated_at: NOW_ISO,
 };
+
+export function makeModelHealth(
+  modelKey: string,
+  overrides: Partial<ModelHealth> = {},
+): ModelHealth {
+  return {
+    model_key: modelKey,
+    status: 'unknown',
+    quota: 'unknown',
+    last_result: null,
+    last_latency_ms: null,
+    last_success_at: null,
+    last_failure_at: null,
+    last_error_code: null,
+    consecutive_failures: 0,
+    cooldown_until: null,
+    ...overrides,
+  };
+}
+
+export function makeModelInfo(
+  key: string,
+  overrides: Partial<ModelInfo> = {},
+): ModelInfo {
+  return {
+    key,
+    provider: 'test-provider',
+    model_id: `synthetic/${key}`,
+    label: `Test ${key}`,
+    description: 'Synthetic test model.',
+    enabled: true,
+    billing: 'free',
+    priority: 10,
+    timeout_seconds: 30,
+    capabilities: ['text', 'streaming', 'tool_calling'],
+    tasks: [...TEST_TASK_CATEGORIES],
+    warnings: [],
+    configured: true,
+    available: true,
+    availability_reason: null,
+    health: makeModelHealth(key),
+    ...overrides,
+  };
+}
+
+function makeTaskRoutes(modelKeys: string[]): Record<string, TaskRouteInfo> {
+  const routes: Record<string, TaskRouteInfo> = {};
+  for (const category of TEST_TASK_CATEGORIES) {
+    routes[category] = {
+      task_category: category,
+      model_keys: [...modelKeys],
+      custom_model_keys: null,
+      available_model_keys: [...modelKeys],
+    };
+  }
+  return routes;
+}
+
+export function makeIntelligence(): IntelligenceResponse {
+  const models = [
+    makeModelInfo('test-smart', {
+      priority: 20,
+      label: 'Test Smart',
+      model_id: 'synthetic/smart',
+    }),
+    makeModelInfo('test-lite', {
+      priority: 10,
+      label: 'Test Lite',
+      model_id: 'synthetic/lite',
+    }),
+    makeModelInfo('test-disabled', {
+      priority: 5,
+      label: 'Test Disabled',
+      model_id: 'synthetic/disabled',
+      enabled: false,
+      configured: false,
+      available: false,
+      availability_reason: 'model_disabled',
+      warnings: ['Synthetic warning for disabled model.'],
+    }),
+  ];
+  return {
+    registry: {
+      version: 1,
+      providers: [
+        {
+          id: 'test-provider',
+          label: 'Test Provider',
+          adapter: 'openai_compatible',
+          base_url: 'https://provider.example.invalid/v1',
+          enabled: true,
+          configured: true,
+          data_policy: 'Synthetic test provider policy.',
+          warnings: [],
+        },
+        {
+          id: 'test-optional',
+          label: 'Test Optional Provider',
+          adapter: 'openai_compatible',
+          base_url: 'https://optional.example.invalid/v1',
+          enabled: false,
+          configured: false,
+          data_policy: 'Synthetic disabled provider policy.',
+          warnings: ['Synthetic provider warning.'],
+        },
+      ],
+      models,
+    },
+    mode: {
+      mode: 'auto',
+      manual_model_key: null,
+      updated_at: NOW_ISO,
+    },
+    task_categories: [...TEST_TASK_CATEGORIES],
+    task_routes: makeTaskRoutes(['test-smart', 'test-lite']),
+    routing: {
+      max_attempts: 3,
+      cooldown_seconds: 60,
+      quota: 'unknown',
+    },
+  };
+}
 
 export function makeReadiness(
   overrides: {
@@ -116,12 +255,76 @@ export class FakeAthenaApi implements AthenaApi {
     }),
   );
 
+  setConversationOverride = vi.fn(
+    async (
+      conversationId: string,
+      modelKey: string | null,
+      _options?: RequestOptions,
+    ): Promise<Conversation> => ({
+      ...fakeConversation,
+      id: conversationId,
+      override_model_key: modelKey,
+    }),
+  );
+
   streamMessage = vi.fn(
     async (
       _conversationId: string,
       _content: string,
       _options: StreamMessageOptions,
     ): Promise<void> => undefined,
+  );
+
+  getIntelligence = vi.fn(
+    async (_options?: RequestOptions): Promise<IntelligenceResponse> =>
+      makeIntelligence(),
+  );
+
+  setRoutingMode = vi.fn(
+    async (
+      mode: RoutingMode,
+      manualModelKey: string | null,
+      _options?: RequestOptions,
+    ): Promise<RoutingModeState> => ({
+      mode,
+      manual_model_key: mode === 'manual' ? manualModelKey : null,
+      updated_at: NOW_ISO,
+    }),
+  );
+
+  setTaskRoute = vi.fn(
+    async (
+      taskCategory: string,
+      modelKeys: string[],
+      _options?: RequestOptions,
+    ): Promise<TaskRouteInfo> => {
+      const fallback = makeTaskRoutes(['test-smart', 'test-lite'])[taskCategory];
+      return {
+        task_category: taskCategory,
+        model_keys: modelKeys.length > 0 ? [...modelKeys] : fallback.model_keys,
+        custom_model_keys: modelKeys.length > 0 ? [...modelKeys] : null,
+        available_model_keys:
+          modelKeys.length > 0 ? [...modelKeys] : fallback.available_model_keys,
+      };
+    },
+  );
+
+  testModel = vi.fn(
+    async (modelKey: string, _options?: RequestOptions): Promise<ModelTestResult> => ({
+      model_key: modelKey,
+      ok: true,
+      code: null,
+      message: 'Model test succeeded.',
+      latency_ms: 25,
+      sample: 'OK',
+      quota: 'unknown',
+      health: makeModelHealth(modelKey, {
+        status: 'healthy',
+        last_result: 'success',
+        last_latency_ms: 25,
+        last_success_at: NOW_ISO,
+      }),
+    }),
   );
 
   constructor(mode: DashboardMode = 'live') {

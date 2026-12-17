@@ -9,6 +9,7 @@ import {
   NoticeBanner,
 } from './components/Feedback';
 import { SparkIcon } from './components/Icons';
+import { IntelligencePage } from './components/IntelligencePage';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
@@ -62,16 +63,55 @@ export function App({ api }: AppProps) {
   }
 
   const provider = app.readiness?.checks.llm_provider;
+  const isIntelligence = app.activeView === 'intelligence';
   const isConversation = app.activeConversationId !== null;
-  const title = isConversation
-    ? (app.activeConversation?.title ?? 'Conversation')
-    : 'New conversation';
-  const eyebrow = isConversation ? 'Conversation' : 'Chat';
+  const title = isIntelligence
+    ? 'Intelligence'
+    : isConversation
+      ? (app.activeConversation?.title ?? 'Conversation')
+      : 'New conversation';
+  const eyebrow = isIntelligence
+    ? 'Model routing'
+    : isConversation
+      ? 'Conversation'
+      : 'Chat';
+  const providerReason = provider?.reason ?? null;
+  const providerBannerTitle =
+    providerReason === 'invalid_model_registry'
+      ? 'Model registry invalid'
+      : providerReason === 'no_enabled_model'
+        ? 'No enabled model'
+        : 'LLM provider not configured';
+  const providerBannerMessage =
+    providerReason === 'invalid_model_registry'
+      ? 'The backend model registry is invalid. Fix config/models.yaml and restart the backend to enable routing.'
+      : providerReason === 'no_enabled_model'
+        ? 'The backend reports no enabled model. Enable a model in config/models.yaml and restart the backend to enable chat.'
+        : provider
+          ? `The backend reports ${provider.provider} / ${provider.model}, but it has no provider credentials. Add a provider key to the backend environment and restart it to enable chat.`
+          : '';
+  const routingProps = {
+    intelligence: app.intelligence,
+    intelligenceStatus: app.intelligenceStatus,
+    intelligenceError: app.intelligenceError,
+    selectedTaskCategory: app.selectedTaskCategory,
+    onSelectTaskCategory: app.setSelectedTaskCategory,
+    temporaryModelKey: app.temporaryModelKey,
+    onSelectTemporaryModel: app.selectTemporaryModel,
+    activeConversation: app.activeConversation,
+    isUpdatingConversationOverride: app.isUpdatingConversationOverride,
+    overrideError: app.overrideError,
+    onSetConversationOverride: (modelKey: string | null) => {
+      void app.updateConversationOverride(modelKey);
+    },
+    onOpenIntelligence: app.showIntelligence,
+    isBusy: app.isStreaming || app.isStarting,
+  };
 
   return (
     <div className={`app-shell ${app.sidebarOpen ? 'sidebar-open' : ''}`}>
       <a className="skip-link" href="#main-content">
-        Skip to chat
+        Skip to main content
       </a>
 
       <Sidebar
@@ -82,11 +122,14 @@ export function App({ api }: AppProps) {
         conversations={app.conversations}
         status={app.conversationsStatus}
         error={app.conversationsError}
+        activeView={app.activeView}
         activeConversationId={app.activeConversationId}
         isLoggingOut={app.isLoggingOut}
         logoutError={app.logoutError}
         onSelect={app.selectConversation}
         onNew={app.startNewConversation}
+        onShowChat={app.showChat}
+        onShowIntelligence={app.showIntelligence}
         onRetry={app.retryConversations}
         onClose={app.closeSidebar}
         onLogout={() => {
@@ -106,10 +149,13 @@ export function App({ api }: AppProps) {
         <Topbar
           title={title}
           eyebrow={eyebrow}
-          isConversation={isConversation}
+          isConversation={!isIntelligence && isConversation}
           mode={app.mode}
           connectionStatus={app.connectionStatus}
           readiness={app.readiness}
+          intelligence={app.intelligence}
+          activeConversation={app.activeConversation}
+          temporaryModelKey={app.temporaryModelKey}
           sidebarOpen={app.sidebarOpen}
           theme={theme}
           onOpenSidebar={app.openSidebar}
@@ -154,8 +200,8 @@ export function App({ api }: AppProps) {
             !provider.configured && (
               <NoticeBanner
                 tone="warning"
-                title="LLM provider not configured"
-                message={`The backend reports ${provider.provider} / ${provider.model}, but it has no provider credentials. Add a provider key to the backend environment and restart it to enable chat.`}
+                title={providerBannerTitle}
+                message={providerBannerMessage}
                 actionLabel="Recheck"
                 onAction={app.retryStatus}
                 icon={<SparkIcon size={18} />}
@@ -170,6 +216,24 @@ export function App({ api }: AppProps) {
               message={app.accessError.message}
               onRetry={app.dismissAccessErrorAndRetry}
             />
+          ) : isIntelligence ? (
+            <IntelligencePage
+              intelligence={app.intelligence}
+              status={app.intelligenceStatus}
+              error={app.intelligenceError}
+              errorCode={app.intelligenceErrorCode}
+              actionError={app.intelligenceActionError}
+              isUpdatingMode={app.isUpdatingMode}
+              isUpdatingTaskRoute={app.isUpdatingTaskRoute}
+              modelTestStates={app.modelTestStates}
+              onRefresh={app.retryIntelligence}
+              onSetMode={app.updateRoutingMode}
+              onSetTaskRoute={app.updateTaskRoute}
+              onTestModel={(modelKey) => {
+                void app.runModelTest(modelKey);
+              }}
+              onClearActionError={app.clearIntelligenceActionError}
+            />
           ) : app.activeConversationId ? (
             <ChatView
               key={app.activeConversationId}
@@ -181,6 +245,7 @@ export function App({ api }: AppProps) {
               canChat={app.canChat}
               unavailableReason={app.chatUnavailableReason}
               chatError={app.chatError}
+              routing={routingProps}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -198,6 +263,7 @@ export function App({ api }: AppProps) {
               isStreaming={app.isStreaming}
               isStarting={app.isStarting}
               chatError={app.chatError}
+              routing={routingProps}
               focusSignal={app.focusComposerNonce}
               onSend={(content) => {
                 void app.sendMessage(content);

@@ -70,6 +70,49 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=2,
+        name="model_routing_and_attribution",
+        statements=(
+            "ALTER TABLE conversations ADD COLUMN override_model_key TEXT",
+            "ALTER TABLE messages ADD COLUMN model_key TEXT",
+            "ALTER TABLE messages ADD COLUMN provider_id TEXT",
+            "ALTER TABLE messages ADD COLUMN model_id TEXT",
+            "ALTER TABLE messages ADD COLUMN route_mode TEXT",
+            "ALTER TABLE messages ADD COLUMN task_category TEXT",
+            (
+                "ALTER TABLE messages "
+                "ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0"
+            ),
+            """
+            CREATE TABLE routing_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL CHECK (mode IN ('auto', 'manual')),
+                manual_model_key TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE task_routes (
+                task_category TEXT PRIMARY KEY,
+                model_keys TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE model_health (
+                model_key TEXT PRIMARY KEY,
+                last_result TEXT,
+                last_latency_ms INTEGER,
+                last_success_at TEXT,
+                last_failure_at TEXT,
+                last_error_code TEXT,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                cooldown_until TEXT
+            )
+            """,
+        ),
+    ),
 )
 
 

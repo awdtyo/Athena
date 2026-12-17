@@ -14,10 +14,14 @@ from backend.llm.base import (
     ProviderError,
     ProviderNotConfiguredError,
     ProviderRateLimitError,
+    ProviderRequestError,
+    ProviderResponseError,
+    ProviderTemporaryError,
     ProviderTimeoutError,
 )
 from backend.llm.factory import build_provider
 from backend.llm.groq import GroqProvider
+from backend.llm.openai_compatible import OpenAICompatibleProvider
 
 SSE_BODY = (
     b'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n'
@@ -101,8 +105,9 @@ def test_unconfigured_provider_does_not_call_network():
         (401, ProviderAuthenticationError),
         (403, ProviderAuthenticationError),
         (429, ProviderRateLimitError),
-        (500, ProviderError),
-        (400, ProviderError),
+        (500, ProviderTemporaryError),
+        (503, ProviderTemporaryError),
+        (400, ProviderRequestError),
     ],
 )
 def test_http_error_mapping_does_not_leak_upstream_body(status, error_type):
@@ -129,7 +134,7 @@ def test_malformed_sse_raises_provider_error():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"data: {not-json}\n\n")
 
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderResponseError):
         _collect(httpx.MockTransport(handler))
 
 
@@ -142,3 +147,56 @@ def test_factory_builds_configured_groq_provider():
     assert provider.is_configured is True
     unconfigured = build_provider(Settings(_env_file=None, llm_api_key=""))
     assert unconfigured.is_configured is False
+
+
+def test_factory_uses_new_groq_key_setting():
+    settings = Settings(
+        _env_file=None,
+        llm_api_key="",
+        groq_api_key="gsk_factory_new_123456",
+    )
+    provider = build_provider(settings)
+    assert provider.is_configured is True
+
+
+def test_openai_compatible_adapter_supports_second_provider():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers["authorization"]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=SSE_BODY,
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as http_client:
+            provider = OpenAICompatibleProvider(
+                name="gemini",
+                api_key="AIza_mock_key_1234567890",
+                model="gemini-test",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                timeout_seconds=5.0,
+                connect_timeout_seconds=2.0,
+                max_output_tokens=256,
+                temperature=0.3,
+                http_client=http_client,
+            )
+            return [
+                chunk
+                async for chunk in provider.stream_chat(
+                    [{"role": "user", "content": "synthetic hello"}],
+                    max_output_tokens=64,
+                    temperature=0.2,
+                )
+            ]
+
+    assert asyncio.run(run()) == ["Hel", "lo"]
+    assert captured["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+    assert captured["authorization"] == "Bearer AIza_mock_key_1234567890"
