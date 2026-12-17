@@ -5,6 +5,17 @@ import type {
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
+  Memory,
+  MemoryCategory,
+  MemoryCreateInput,
+  MemoryDetailResponse,
+  MemoryExport,
+  MemoryHistoryEntry,
+  MemoryListOptions,
+  MemoryListResponse,
+  MemorySource,
+  MemoryStatus,
+  MemoryUpdateInput,
   Message,
   ModelHealth,
   ModelInfo,
@@ -23,11 +34,27 @@ import { parseChatStreamEvent, isMessage } from './streamEvents';
 import { SseParser } from '../lib/sse';
 
 interface FetchOptions {
-  method?: 'GET' | 'POST' | 'PUT';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
   accept?: string;
 }
+
+const MEMORY_CATEGORIES: readonly MemoryCategory[] = [
+  'user_fact',
+  'user_preference',
+  'project_goal',
+  'episodic_summary',
+  'active_context',
+  'procedural_preference',
+];
+const MEMORY_SOURCES: readonly MemorySource[] = [
+  'user_explicit',
+  'chat_explicit',
+  'conversation_summary',
+  'memory_correction',
+];
+const MEMORY_STATUSES: readonly MemoryStatus[] = ['active', 'superseded'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -172,6 +199,83 @@ function isModelTestResult(value: unknown): value is ModelTestResult {
     isString(value.sample) &&
     isString(value.quota) &&
     isModelHealth(value.health)
+  );
+}
+
+function isMemoryCategory(value: unknown): value is MemoryCategory {
+  return isString(value) && (MEMORY_CATEGORIES as readonly string[]).includes(value);
+}
+
+function isMemorySource(value: unknown): value is MemorySource {
+  return isString(value) && (MEMORY_SOURCES as readonly string[]).includes(value);
+}
+
+function isMemoryStatus(value: unknown): value is MemoryStatus {
+  return isString(value) && (MEMORY_STATUSES as readonly string[]).includes(value);
+}
+
+function isMemory(value: unknown): value is Memory {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isMemoryCategory(value.category) &&
+    isString(value.content) &&
+    isNullableString(value.subject) &&
+    isMemorySource(value.source) &&
+    isNullableString(value.source_ref) &&
+    typeof value.confidence === 'number' &&
+    Number.isFinite(value.confidence) &&
+    isMemoryStatus(value.status) &&
+    isNullableString(value.supersedes_id) &&
+    isNullableString(value.superseded_by) &&
+    isNullableString(value.conversation_id) &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
+function isMemoryHistoryEntry(value: unknown): value is MemoryHistoryEntry {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    isString(value.memory_id) &&
+    isString(value.action) &&
+    isNullableString(value.previous_content) &&
+    isString(value.new_content) &&
+    isString(value.actor) &&
+    isString(value.created_at)
+  );
+}
+
+function isMemoryListResponse(value: unknown): value is MemoryListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.memories) &&
+    value.memories.every(isMemory) &&
+    typeof value.total === 'number' &&
+    typeof value.limit === 'number' &&
+    typeof value.offset === 'number'
+  );
+}
+
+function isMemoryDetailResponse(value: unknown): value is MemoryDetailResponse {
+  return (
+    isRecord(value) &&
+    isMemory(value.memory) &&
+    Array.isArray(value.history) &&
+    value.history.every(isMemoryHistoryEntry)
+  );
+}
+
+function isMemoryExport(value: unknown): value is MemoryExport {
+  return (
+    isRecord(value) &&
+    typeof value.version === 'number' &&
+    isString(value.exported_at) &&
+    Array.isArray(value.memories) &&
+    value.memories.every(isMemory) &&
+    Array.isArray(value.history) &&
+    value.history.every(isMemoryHistoryEntry)
   );
 }
 
@@ -559,6 +663,138 @@ export class LiveAthenaApi implements AthenaApi {
     }
     const payload = await this.readJson(response);
     if (!isModelTestResult(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async listMemories(
+    options: MemoryListOptions = {},
+  ): Promise<MemoryListResponse> {
+    const params = new URLSearchParams();
+    if (options.query?.trim()) {
+      params.set('query', options.query.trim());
+    }
+    if (options.category) {
+      params.set('category', options.category);
+    }
+    if (options.source) {
+      params.set('source', options.source);
+    }
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/memories${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isMemoryListResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getMemory(
+    memoryId: string,
+    options: RequestOptions = {},
+  ): Promise<MemoryDetailResponse> {
+    const response = await this.fetchRaw(
+      `/memories/${encodeURIComponent(memoryId)}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isMemoryDetailResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async createMemory(
+    input: MemoryCreateInput,
+    options: RequestOptions = {},
+  ): Promise<Memory> {
+    const response = await this.fetchRaw('/memories', {
+      method: 'POST',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isMemory(payload.memory)) {
+      throw invalidResponse();
+    }
+    return payload.memory;
+  }
+
+  async updateMemory(
+    memoryId: string,
+    input: MemoryUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<Memory> {
+    const response = await this.fetchRaw(
+      `/memories/${encodeURIComponent(memoryId)}`,
+      {
+        method: 'PUT',
+        body: input,
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isMemory(payload.memory)) {
+      throw invalidResponse();
+    }
+    return payload.memory;
+  }
+
+  async deleteMemory(
+    memoryId: string,
+    options: RequestOptions = {},
+  ): Promise<{ deleted: true; id: string }> {
+    const response = await this.fetchRaw(
+      `/memories/${encodeURIComponent(memoryId)}`,
+      {
+        method: 'DELETE',
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || payload.deleted !== true || !isString(payload.id)) {
+      throw invalidResponse();
+    }
+    return { deleted: true, id: payload.id };
+  }
+
+  async exportMemories(options: RequestOptions = {}): Promise<MemoryExport> {
+    const response = await this.fetchRaw('/memories/export', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isMemoryExport(payload)) {
       throw invalidResponse();
     }
     return payload;

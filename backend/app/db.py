@@ -113,6 +113,81 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=3,
+        name="identity_memory_and_summaries",
+        statements=(
+            """
+            CREATE TABLE memories (
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL CHECK (category IN (
+                    'user_fact',
+                    'user_preference',
+                    'project_goal',
+                    'episodic_summary',
+                    'active_context',
+                    'procedural_preference'
+                )),
+                content TEXT NOT NULL,
+                subject TEXT,
+                source TEXT NOT NULL CHECK (source IN (
+                    'user_explicit',
+                    'chat_explicit',
+                    'conversation_summary',
+                    'memory_correction'
+                )),
+                source_ref TEXT,
+                confidence REAL NOT NULL DEFAULT 1.0
+                    CHECK (confidence >= 0.0 AND confidence <= 1.0),
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'superseded')),
+                supersedes_id TEXT REFERENCES memories(id) ON DELETE SET NULL,
+                superseded_by TEXT REFERENCES memories(id) ON DELETE SET NULL,
+                conversation_id TEXT REFERENCES conversations(id)
+                    ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX memories_status_category_idx
+                ON memories (status, category, updated_at)
+            """,
+            """
+            CREATE INDEX memories_source_idx ON memories (source)
+            """,
+            """
+            CREATE INDEX memories_subject_idx
+                ON memories (category, subject, status)
+            """,
+            """
+            CREATE TABLE memory_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id TEXT NOT NULL
+                    REFERENCES memories(id) ON DELETE CASCADE,
+                action TEXT NOT NULL CHECK (action IN (
+                    'created', 'updated', 'corrected', 'superseded'
+                )),
+                previous_content TEXT,
+                new_content TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX memory_history_memory_idx
+                ON memory_history (memory_id, created_at)
+            """,
+            """
+            CREATE VIRTUAL TABLE memories_fts USING fts5(
+                memory_id UNINDEXED,
+                content,
+                subject,
+                tokenize = 'porter unicode61'
+            )
+            """,
+        ),
+    ),
 )
 
 

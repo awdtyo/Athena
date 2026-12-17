@@ -335,6 +335,133 @@ describe('MockAthenaApi', () => {
     });
   });
 
+  it('seeds synthetic memories that can be searched and filtered', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const all = await api.listMemories();
+    expect(all.total).toBe(3);
+    expect(all.memories.every((memory) => memory.content.startsWith('Demo') || memory.content.startsWith('Compact summary'))).toBe(true);
+
+    const searched = await api.listMemories({ query: 'concise' });
+    expect(searched.total).toBe(1);
+    expect(searched.memories[0]).toMatchObject({
+      id: 'demo-memory-1',
+      category: 'user_preference',
+      source: 'user_explicit',
+    });
+
+    const goals = await api.listMemories({ category: 'project_goal' });
+    expect(goals.memories.map((memory) => memory.id)).toEqual(['demo-memory-2']);
+
+    const summaries = await api.listMemories({ source: 'conversation_summary' });
+    expect(summaries.memories.map((memory) => memory.id)).toEqual([
+      'demo-memory-3',
+    ]);
+
+    const superseded = await api.listMemories({ status: 'superseded' });
+    expect(superseded.total).toBe(0);
+  });
+
+  it('creates, corrects, supersedes, deletes and exports demo memories without secrets', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const created = await api.createMemory({
+      category: 'user_preference',
+      content: 'Synthetic preference: include short diagrams.',
+      subject: 'diagram_style',
+      confidence: 0.8,
+    });
+    expect(created).toMatchObject({
+      category: 'user_preference',
+      content: 'Synthetic preference: include short diagrams.',
+      subject: 'diagram_style',
+      source: 'user_explicit',
+      confidence: 0.8,
+      status: 'active',
+    });
+
+    const duplicate = await api.createMemory({
+      category: 'user_preference',
+      content: 'Synthetic preference: include short diagrams.',
+      subject: 'diagram_style',
+      confidence: 0.8,
+    });
+    expect(duplicate.id).toBe(created.id);
+    // Matching category and subject with new content supersedes the old row.
+
+    const conflicting = await api.createMemory({
+      category: 'user_preference',
+      content: 'Synthetic preference: include detailed diagrams.',
+      subject: 'diagram_style',
+      confidence: 0.9,
+    });
+    expect(conflicting.id).not.toBe(created.id);
+    expect(conflicting.supersedes_id).toBe(created.id);
+    const oldDetail = await api.getMemory(created.id);
+    expect(oldDetail.memory.status).toBe('superseded');
+    expect(oldDetail.memory.superseded_by).toBe(conflicting.id);
+    expect(oldDetail.history.map((entry) => entry.action)).toContain('superseded');
+
+    const corrected = await api.updateMemory(conflicting.id, {
+      content: 'Synthetic preference: include labeled diagrams.',
+    });
+    expect(corrected.source).toBe('memory_correction');
+    const correctedDetail = await api.getMemory(conflicting.id);
+    expect(correctedDetail.history.map((entry) => entry.action)).toEqual([
+      'corrected',
+      'corrected',
+    ]);
+    expect(correctedDetail.history.at(-1)).toMatchObject({
+      previous_content: 'Synthetic preference: include detailed diagrams.',
+      new_content: 'Synthetic preference: include labeled diagrams.',
+      actor: 'user',
+    });
+
+    await expect(
+      api.createMemory({
+        category: 'user_fact',
+        content: 'Synthetic secret: gsk_abcdefghijklmnop',
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'sensitive_memory_rejected',
+    });
+    await expect(
+      api.updateMemory(conflicting.id, {
+        content: 'Synthetic secret: password=hunter2',
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'sensitive_memory_rejected',
+    });
+
+    const exported = await api.exportMemories();
+    expect(exported.version).toBe(1);
+    expect(exported.exported_at).toBe('2026-12-17T10:00:00.000Z');
+    expect(exported.memories.map((memory) => memory.id)).toContain(conflicting.id);
+    expect(exported.history.some((entry) => entry.memory_id === conflicting.id)).toBe(true);
+
+    await expect(api.deleteMemory(conflicting.id)).resolves.toEqual({
+      deleted: true,
+      id: conflicting.id,
+    });
+    await expect(api.getMemory(conflicting.id)).rejects.toMatchObject({
+      status: 404,
+      code: 'memory_not_found',
+    });
+    const afterDelete = await api.listMemories();
+    expect(afterDelete.memories.map((memory) => memory.id)).not.toContain(
+      conflicting.id,
+    );
+    const afterExport = await api.exportMemories();
+    expect(afterExport.memories.map((memory) => memory.id)).not.toContain(
+      conflicting.id,
+    );
+    expect(
+      afterExport.history.some((entry) => entry.memory_id === corrected.id),
+    ).toBe(false);
+  });
+
   it('runs a synthetic model test and records healthy status', async () => {
     const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
 

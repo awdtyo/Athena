@@ -2,7 +2,7 @@
 
 The canonical web interface for ATHENA: an independent React 19 + TypeScript + Vite single-page app that talks to the Phase 1 FastAPI backend over its documented HTTP/SSE API. It does not import backend code, call an LLM provider directly, or hold provider/Google/speech credentials.
 
-The dashboard covers authenticated streaming text chat (Phase 2) and the Phase 3 model registry and routing controls, including the Intelligence page. Onboarding, profile/memory/project/task management, Telegram, Google, GitHub, speech and computer-control interfaces belong to later phases and are not implemented here.
+The dashboard covers authenticated streaming text chat (Phase 2), the Phase 3 model registry and routing controls on the Intelligence page, and the Phase 4 Memory page for inspecting and managing long-term memory. ATHENA's identity itself is backend-owned in `config/identity.yaml`; the dashboard does not edit identity or provider credentials. Onboarding, full profile/settings, project/task management, Telegram, Google, GitHub, speech and computer-control interfaces belong to later phases and are not implemented here.
 
 ## Requirements
 
@@ -75,7 +75,7 @@ Or copy `.env.example` to `.env.local` (gitignored) and set `VITE_ATHENA_DEMO_MO
 Demo mode:
 
 - Uses the in-memory `MockAthenaApi` adapter only. It never contacts the backend or an LLM provider.
-- Contains synthetic conversations, routing state, model registry entries, health and model-test results that reset on page reload.
+- Contains synthetic conversations, long-term memories, routing state, model registry entries, health and model-test results that reset on page reload.
 - Is clearly marked with a `Demo mode` banner, a `Demo` status pill, a sidebar notice and synthetic reply text.
 - Does not provide a real login, provider status, or persistent chat. It is not a fallback for live mode.
 
@@ -125,12 +125,18 @@ The dashboard calls only the documented local backend endpoints:
 | `PUT /intelligence/mode` | Save `auto` or `manual` routing mode with `manual_model_key` when manual is selected. |
 | `PUT /intelligence/tasks/{category}` | Save an ordered fallback list for one task category, or reset it with an empty list. |
 | `POST /intelligence/models/{key}/test` | Run a small synthetic test prompt through the backend for one model. The backend returns `200` with `ok: false` for provider failures, `409` for unavailable models and `404` for unknown keys. |
+| `GET /memories` | List and search stored memories with optional `query`, `category`, `source`, `status`, `limit` and `offset` filters. |
+| `GET /memories/{id}` | Load one memory with its provenance and correction/change history. |
+| `POST /memories` | Create a stored memory directly; the backend validates the input and rejects secret-like content. |
+| `PUT /memories/{id}` | Edit or correct a stored memory. Content changes are recorded as corrections with history. |
+| `DELETE /memories/{id}` | Permanently delete a stored memory and its history after UI confirmation. |
+| `GET /memories/export` | Download a versioned JSON export of stored memories and history. |
 
-The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness, registry, routing state, health and model-test results come from the backend (or are explicitly marked as synthetic in demo mode); nothing is fabricated in live mode.
+The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness, registry, routing state, health, memory, identity-backed replies and model-test results come from the backend (or are explicitly marked as synthetic in demo mode); nothing is fabricated in live mode.
 
 ### Model routing and the Intelligence page
 
-- The sidebar switches between **Chat** and **Intelligence**.
+- The sidebar switches between **Chat**, **Memory** and **Intelligence**.
 - Chat landing and thread views include routing controls: choose a **Task type** (`everyday_conversation`, `reasoning`, `coding`, `research_analysis`, `summarization`, `tool_action_planning`) and an optional **This message only** model override. An active conversation also exposes a **This conversation** override. **Manage models** opens the Intelligence page.
 - Routing precedence is one-message override, then conversation override, then global mode. A temporary override is sent as `temporary_model_key`, explains that it reverts after sending, clears after the request finishes or is stopped, and is never persisted as a conversation or global setting.
 - **Auto** routing lets the backend choose an eligible enabled, configured model by task category, required capabilities, priority, health and cooldown, with ordered per-task fallback. **Manual** routing pins requests to one selected model and fails clearly if that model is unavailable instead of silently falling back.
@@ -139,6 +145,15 @@ The client validates response payloads and SSE frames before updating the UI, no
 - Quota is displayed as `unknown` unless the backend reports a reliable quota value; Phase 3 always reports `unknown`. The page does not guess provider limits.
 - Invalid registry configuration (`model_registry_invalid`), unavailable models (`model_unavailable`), invalid selections and offline/backend errors are shown explicitly with retry paths where appropriate. When readiness reports `invalid_model_registry` or `no_enabled_model`, chat is disabled with a tailored banner and composer hint.
 - The dashboard contains no hardcoded live model IDs in UI components; labels and model keys come from `GET /intelligence`. Demo mode uses clearly synthetic demo model keys and values.
+
+### Memory page
+
+- **Memory** in the sidebar opens the persistent memory view. Stored memories are kept distinct from conversation history: the page explains that editing or deleting a memory does not remove chats or messages from **Recent conversations**.
+- Memories can be searched (SQLite FTS5-backed on the backend) and filtered by category, provenance source and status. Each card shows category, source, status, confidence, optional subject and update timestamp.
+- **Inspect** opens a detail panel with full content, provenance fields, conversation/supersession links, timestamps and the correction/change history. **Edit** opens the memory form; saving a content change is recorded as a correction. **Delete** requires explicit confirmation before calling the delete endpoint.
+- **Add memory** saves a category, content, optional subject and confidence directly to local memory without sending it to an LLM. Secret-like content is rejected with a visible safe error; the UI also reminds users not to store secrets.
+- **Export memories** downloads a versioned JSON file of stored memories and their history through the backend endpoint. The page includes loading, empty, error, retry and action-error states.
+- Live mode reads and writes the backend's SQLite memory through authenticated endpoints. Demo mode shows clearly synthetic seeded memories and supports the same search, create, correction, supersession, delete and export flows in memory only.
 
 ### Stop / cancel
 
@@ -151,8 +166,8 @@ Stop is supported by the existing backend: aborting the streaming request closes
 - Messages are rendered as plain text (no raw HTML injection), with timestamps, streaming dots/cursor, cancelled/failed status, safe error notices and routing attribution. Replies are sent to the configured backend provider only; the browser never contacts the provider directly.
 - Light and dark themes follow the OS preference until the user toggles the theme; the explicit choice is stored under `athena.theme` in `localStorage`.
 - Semantic landmarks and buttons, a skip link, visible focus rings, labelled controls, live-region announcements, keyboard-friendly composer (`Enter` sends, `Shift+Enter` inserts a newline), Escape-to-close mobile navigation and reduced-motion support are included.
-- Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer, routing controls, message stream and Intelligence page adapt to small viewports.
-- Message text is plain text with preserved line breaks. Markdown rendering, attachments, voice input, editing conversations, settings/profile screens and onboarding are not part of Phases 2–3. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser.
+- Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer, routing controls, message stream, Memory page and Intelligence page adapt to small viewports.
+- Message text is plain text with preserved line breaks. Markdown rendering, attachments, voice input, editing conversations, settings/profile screens and onboarding are not part of Phases 2–4. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser. The Memory page edits stored memories only; it does not edit `config/identity.yaml` or conversation history.
 
 ## Tests and offline validation
 
@@ -170,8 +185,9 @@ The Vitest suite runs entirely offline with mocked network calls and synthetic d
 - Configuration validation and live-vs-demo selection.
 - Live API request shape, credentials, readiness `503`, error normalization, SSE streaming, abort cancellation and incomplete streams.
 - Live Phase 3 API client: `GET /intelligence` parsing/validation, conversation override set/clear, auto/manual mode payloads, encoded task-route updates, model-test POST, conditional `task_category`/`temporary_model_key` stream fields, assistant attribution validation and `model_unavailable` errors.
-- Demo adapter streaming, cancellation, synthetic-data labelling, synthetic registry/unknown quota, manual/auto routing, task route reorder/reset, conversation and temporary override precedence, rejected unavailable overrides with no saved turn, model-test health updates and cancellation preservation.
-- App flows with an injected fake API: demo streaming and Stop, demo Intelligence data and synthetic model test with no network access, live sign-in/session check, bad credentials, offline/login retry, boot retry, provider-not-configured gating, invalid-registry readiness gating, permission denied recovery, pre-stream failure retry, session expiry, conversation loading, Intelligence navigation and model/provider/quota display, mode changes, task-route reorder and reset, model test success/failure results, routing action errors and dismissal, invalid-registry explanation with retry, task/temporary override send options with temporary override revert, conversation override set/clear and assistant attribution/fallback rendering.
+- Live Phase 4 API client: memory list query filters, detail loading, create/update/delete request methods and bodies, export parsing and malformed payload rejection.
+- Demo adapter streaming, cancellation, synthetic-data labelling, synthetic registry/unknown quota, manual/auto routing, task route reorder/reset, conversation and temporary override precedence, rejected unavailable overrides with no saved turn, model-test health updates, synthetic seeded memories, memory search/filter, create/correction/supersession/history, delete/export and secret rejection.
+- App flows with an injected fake API: demo streaming and Stop, demo Intelligence data and synthetic model test with no network access, live sign-in/session check, bad credentials, offline/login retry, boot retry, provider-not-configured gating, invalid-registry readiness gating, permission denied recovery, pre-stream failure retry, session expiry, conversation loading, Intelligence navigation and model/provider/quota display, mode changes, task-route reorder and reset, model test success/failure results, routing action errors and dismissal, invalid-registry explanation with retry, task/temporary override send options with temporary override revert, conversation override set/clear and assistant attribution/fallback rendering, Memory navigation with stored-vs-conversation distinction, live memory loading/filtering/detail history, and demo memory search, create, inspect/correct, delete confirmation and export.
 
 No test calls the real backend or a live LLM provider. Live backend checks are manual and must be done separately with the backend running and the dashboard origin allowed. In live mode, the **Test model** button on the Intelligence page sends a real test request through the backend to the selected provider, so only use it when provider access is intended and approved.
 

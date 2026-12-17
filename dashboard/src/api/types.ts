@@ -202,6 +202,92 @@ export interface StreamMessageOptions extends RequestOptions {
   onEvent: (event: ChatStreamEvent) => void;
 }
 
+export type MemoryCategory =
+  | 'user_fact'
+  | 'user_preference'
+  | 'project_goal'
+  | 'episodic_summary'
+  | 'active_context'
+  | 'procedural_preference';
+
+export type MemorySource =
+  | 'user_explicit'
+  | 'chat_explicit'
+  | 'conversation_summary'
+  | 'memory_correction';
+
+export type MemoryStatus = 'active' | 'superseded';
+
+export interface Memory {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  subject: string | null;
+  source: MemorySource;
+  source_ref: string | null;
+  confidence: number;
+  status: MemoryStatus;
+  supersedes_id: string | null;
+  superseded_by: string | null;
+  conversation_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryHistoryEntry {
+  id: number;
+  memory_id: string;
+  action: string;
+  previous_content: string | null;
+  new_content: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface MemoryListResponse {
+  memories: Memory[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface MemoryDetailResponse {
+  memory: Memory;
+  history: MemoryHistoryEntry[];
+}
+
+export interface MemoryExport {
+  version: number;
+  exported_at: string;
+  memories: Memory[];
+  history: MemoryHistoryEntry[];
+}
+
+export interface MemoryListOptions extends RequestOptions {
+  query?: string;
+  category?: MemoryCategory | '';
+  source?: MemorySource | '';
+  status?: MemoryStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export interface MemoryCreateInput {
+  category: MemoryCategory;
+  content: string;
+  subject?: string | null;
+  confidence?: number;
+  source?: MemorySource;
+}
+
+export interface MemoryUpdateInput {
+  category?: MemoryCategory;
+  content?: string;
+  subject?: string | null;
+  confidence?: number;
+  source?: MemorySource;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
@@ -237,4 +323,17 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<TaskRouteInfo>;
   testModel(modelKey: string, options?: RequestOptions): Promise<ModelTestResult>;
+  listMemories(options?: MemoryListOptions): Promise<MemoryListResponse>;
+  getMemory(memoryId: string, options?: RequestOptions): Promise<MemoryDetailResponse>;
+  createMemory(input: MemoryCreateInput, options?: RequestOptions): Promise<Memory>;
+  updateMemory(
+    memoryId: string,
+    input: MemoryUpdateInput,
+    options?: RequestOptions,
+  ): Promise<Memory>;
+  deleteMemory(
+    memoryId: string,
+    options?: RequestOptions,
+  ): Promise<{ deleted: true; id: string }>;
+  exportMemories(options?: RequestOptions): Promise<MemoryExport>;
 }

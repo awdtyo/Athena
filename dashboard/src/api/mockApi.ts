@@ -4,6 +4,16 @@ import type {
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
+  Memory,
+  MemoryCategory,
+  MemoryCreateInput,
+  MemoryDetailResponse,
+  MemoryExport,
+  MemoryHistoryEntry,
+  MemoryListOptions,
+  MemoryListResponse,
+  MemorySource,
+  MemoryUpdateInput,
   Message,
   ModelHealth,
   ModelInfo,
@@ -59,6 +69,25 @@ function cloneConversation(conversation: Conversation): Conversation {
 
 function cloneMessage(message: Message): Message {
   return { ...message };
+}
+
+function cloneMemory(memory: Memory): Memory {
+  return { ...memory };
+}
+
+function cloneMemoryHistory(entry: MemoryHistoryEntry): MemoryHistoryEntry {
+  return { ...entry };
+}
+
+function containsSensitiveDemoText(content: string): boolean {
+  return (
+    /\bgsk_[A-Za-z0-9_-]{8,}/.test(content) ||
+    /\bsk-[A-Za-z0-9_-]{12,}/.test(content) ||
+    /\bBearer\s+[A-Za-z0-9._-]{12,}/i.test(content) ||
+    /\b(?:password|passwd|api[\s_-]?key|secret|access[\s_-]?token|oauth[\s_-]?token)\b\s*(?:is|are|=|:|to)?\s*['"]?[A-Za-z0-9_\-./+=]{4,}/i.test(
+      content,
+    )
+  );
 }
 
 function deriveTitle(content: string): string {
@@ -120,12 +149,16 @@ export class MockAthenaApi implements AthenaApi {
   private readonly now: () => Date;
   private readonly conversations = new Map<string, Conversation>();
   private readonly messages = new Map<string, Message[]>();
+  private readonly memories = new Map<string, Memory>();
+  private readonly memoryHistory = new Map<string, MemoryHistoryEntry[]>();
   private readonly modelHealth = new Map<string, ModelHealth>();
   private readonly customTaskRoutes = new Map<string, string[]>();
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
   private routingUpdatedAt: string | null = null;
   private sequence = 0;
+  private memorySequence = 0;
+  private historySequence = 0;
 
   constructor(options: MockAthenaApiOptions = {}) {
     this.latencyMs = options.latencyMs ?? 140;
@@ -395,6 +428,153 @@ export class MockAthenaApi implements AthenaApi {
     this.conversations.set(decisionId, decisionConversation);
     this.messages.set(studyId, studyMessages);
     this.messages.set(decisionId, decisionMessages);
+
+    this.seedDemoMemories(iso);
+  }
+
+  private seedDemoMemories(iso: (offsetMs: number) => string): void {
+    const seeded: Array<{
+      id: string;
+      category: MemoryCategory;
+      content: string;
+      subject: string | null;
+      source: MemorySource;
+      sourceRef: string | null;
+      confidence: number;
+      conversationId: string | null;
+      offsetMs: number;
+    }> = [
+      {
+        id: 'demo-memory-1',
+        category: 'user_preference',
+        content:
+          'Demo preference: keep replies concise and include practical examples.',
+        subject: 'demo_response_style',
+        source: 'user_explicit',
+        sourceRef: null,
+        confidence: 0.95,
+        conversationId: null,
+        offsetMs: -30 * 60_000,
+      },
+      {
+        id: 'demo-memory-2',
+        category: 'project_goal',
+        content:
+          'Demo goal: explore how ATHENA stores, corrects and deletes long-term memories.',
+        subject: 'demo_goal',
+        source: 'chat_explicit',
+        sourceRef: 'demo-message-1',
+        confidence: 0.9,
+        conversationId: 'demo-study-week',
+        offsetMs: -25 * 60_000,
+      },
+      {
+        id: 'demo-memory-3',
+        category: 'episodic_summary',
+        content:
+          'Compact summary of 2 earlier completed message(s): synthetic demo conversation about exploring the workspace.',
+        subject: 'conversation_summary:demo-study-week',
+        source: 'conversation_summary',
+        sourceRef: 'demo-study-week',
+        confidence: 0.8,
+        conversationId: 'demo-study-week',
+        offsetMs: -20 * 60_000,
+      },
+    ];
+    for (const item of seeded) {
+      const timestamp = iso(item.offsetMs);
+      const memory: Memory = {
+        id: item.id,
+        category: item.category,
+        content: item.content,
+        subject: item.subject,
+        source: item.source,
+        source_ref: item.sourceRef,
+        confidence: item.confidence,
+        status: 'active',
+        supersedes_id: null,
+        superseded_by: null,
+        conversation_id: item.conversationId,
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+      this.memories.set(memory.id, memory);
+      this.recordMemoryHistory(memory.id, {
+        action: 'created',
+        previousContent: null,
+        newContent: memory.content,
+        actor: 'user',
+        createdAt: timestamp,
+      });
+    }
+  }
+
+  private recordMemoryHistory(
+    memoryId: string,
+    entry: {
+      action: string;
+      previousContent: string | null;
+      newContent: string;
+      actor: string;
+      createdAt: string;
+    },
+  ): void {
+    this.historySequence += 1;
+    const history = this.memoryHistory.get(memoryId) ?? [];
+    history.push({
+      id: this.historySequence,
+      memory_id: memoryId,
+      action: entry.action,
+      previous_content: entry.previousContent,
+      new_content: entry.newContent,
+      actor: entry.actor,
+      created_at: entry.createdAt,
+    });
+    this.memoryHistory.set(memoryId, history);
+  }
+
+  private validateDemoMemoryContent(content: string): string {
+    const cleaned = content.trim();
+    if (!cleaned) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_memory',
+        message: 'Memory content must not be empty.',
+      });
+    }
+    if (cleaned.length > 4000) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_memory',
+        message: 'Memory content must be 4000 characters or fewer.',
+      });
+    }
+    if (containsSensitiveDemoText(cleaned)) {
+      throw new ApiError({
+        status: 422,
+        code: 'sensitive_memory_rejected',
+        message: 'Memory content appears to contain a secret and was not stored.',
+      });
+    }
+    return cleaned;
+  }
+
+  private normalizeDemoSubject(subject: string | null | undefined): string | null {
+    if (!subject) {
+      return null;
+    }
+    const cleaned = subject.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!cleaned) {
+      return null;
+    }
+    if (cleaned.length > 120) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_memory',
+        message: 'Memory subject must be 120 characters or fewer.',
+      });
+    }
+    return cleaned;
   }
 
   async getHealth(options: RequestOptions = {}): Promise<HealthResponse> {
@@ -631,6 +811,239 @@ export class MockAthenaApi implements AthenaApi {
       sample: 'OK',
       quota: 'unknown',
       health: { ...health },
+    };
+  }
+
+  async listMemories(
+    options: MemoryListOptions = {},
+  ): Promise<MemoryListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const status = options.status ?? 'active';
+    const tokens = (options.query ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((token) => token.length >= 2);
+    const filtered = [...this.memories.values()]
+      .filter((memory) => {
+        if (memory.status !== status) {
+          return false;
+        }
+        if (options.category && memory.category !== options.category) {
+          return false;
+        }
+        if (options.source && memory.source !== options.source) {
+          return false;
+        }
+        if (tokens.length > 0) {
+          const haystack = `${memory.content} ${memory.subject ?? ''}`.toLowerCase();
+          if (!tokens.some((token) => haystack.includes(token))) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+    const offset = options.offset ?? 0;
+    const limit = options.limit ?? 50;
+    return {
+      memories: filtered.slice(offset, offset + limit).map(cloneMemory),
+      total: filtered.length,
+      limit,
+      offset,
+    };
+  }
+
+  async getMemory(
+    memoryId: string,
+    options: RequestOptions = {},
+  ): Promise<MemoryDetailResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const memory = this.memories.get(memoryId);
+    if (!memory) {
+      throw new ApiError({
+        status: 404,
+        code: 'memory_not_found',
+        message: 'Memory not found.',
+      });
+    }
+    return {
+      memory: cloneMemory(memory),
+      history: (this.memoryHistory.get(memoryId) ?? []).map(cloneMemoryHistory),
+    };
+  }
+
+  async createMemory(
+    input: MemoryCreateInput,
+    options: RequestOptions = {},
+  ): Promise<Memory> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const content = this.validateDemoMemoryContent(input.content);
+    const subject = this.normalizeDemoSubject(input.subject);
+    const confidence = input.confidence ?? 1;
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_memory',
+        message: 'Memory confidence must be between 0 and 1.',
+      });
+    }
+    const existing = [...this.memories.values()].find(
+      (memory) =>
+        memory.status === 'active' &&
+        memory.category === input.category &&
+        (memory.content === content ||
+          (subject !== null &&
+            memory.subject === subject)),
+    );
+    if (existing && existing.content === content) {
+      return cloneMemory(existing);
+    }
+    const timestamp = this.now().toISOString();
+    this.memorySequence += 1;
+    const memory: Memory = {
+      id: `demo-memory-new-${this.memorySequence}`,
+      category: input.category,
+      content,
+      subject,
+      source: input.source ?? 'user_explicit',
+      source_ref: null,
+      confidence: Math.round(confidence * 10000) / 10000,
+      status: 'active',
+      supersedes_id: existing ? existing.id : null,
+      superseded_by: null,
+      conversation_id: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.memories.set(memory.id, memory);
+    this.recordMemoryHistory(memory.id, {
+      action: existing ? 'corrected' : 'created',
+      previousContent: null,
+      newContent: content,
+      actor: 'user',
+      createdAt: timestamp,
+    });
+    if (existing) {
+      existing.status = 'superseded';
+      existing.superseded_by = memory.id;
+      existing.updated_at = timestamp;
+      this.recordMemoryHistory(existing.id, {
+        action: 'superseded',
+        previousContent: existing.content,
+        newContent: content,
+        actor: 'user',
+        createdAt: timestamp,
+      });
+    }
+    return cloneMemory(memory);
+  }
+
+  async updateMemory(
+    memoryId: string,
+    input: MemoryUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<Memory> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const memory = this.memories.get(memoryId);
+    if (!memory) {
+      throw new ApiError({
+        status: 404,
+        code: 'memory_not_found',
+        message: 'Memory not found.',
+      });
+    }
+    const previousContent = memory.content;
+    const content =
+      input.content !== undefined
+        ? this.validateDemoMemoryContent(input.content)
+        : memory.content;
+    const category = input.category ?? memory.category;
+    const subject =
+      input.subject !== undefined
+        ? this.normalizeDemoSubject(input.subject)
+        : memory.subject;
+    const confidence = input.confidence ?? memory.confidence;
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_memory',
+        message: 'Memory confidence must be between 0 and 1.',
+      });
+    }
+    const timestamp = this.now().toISOString();
+    if (subject) {
+      const conflicting = [...this.memories.values()].find(
+        (item) =>
+          item.id !== memoryId &&
+          item.status === 'active' &&
+          item.category === category &&
+          item.subject === subject,
+      );
+      if (conflicting) {
+        conflicting.status = 'superseded';
+        conflicting.superseded_by = memoryId;
+        conflicting.updated_at = timestamp;
+        this.recordMemoryHistory(conflicting.id, {
+          action: 'superseded',
+          previousContent: conflicting.content,
+          newContent: content,
+          actor: 'user',
+          createdAt: timestamp,
+        });
+      }
+    }
+    const contentChanged = content !== previousContent;
+    memory.content = content;
+    memory.category = category;
+    memory.subject = subject;
+    memory.confidence = Math.round(confidence * 10000) / 10000;
+    memory.source =
+      input.source ?? (contentChanged ? 'memory_correction' : memory.source);
+    memory.updated_at = timestamp;
+    this.recordMemoryHistory(memory.id, {
+      action: contentChanged ? 'corrected' : 'updated',
+      previousContent,
+      newContent: content,
+      actor: 'user',
+      createdAt: timestamp,
+    });
+    return cloneMemory(memory);
+  }
+
+  async deleteMemory(
+    memoryId: string,
+    options: RequestOptions = {},
+  ): Promise<{ deleted: true; id: string }> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.memories.has(memoryId)) {
+      throw new ApiError({
+        status: 404,
+        code: 'memory_not_found',
+        message: 'Memory not found.',
+      });
+    }
+    this.memories.delete(memoryId);
+    this.memoryHistory.delete(memoryId);
+    return { deleted: true, id: memoryId };
+  }
+
+  async exportMemories(options: RequestOptions = {}): Promise<MemoryExport> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const memories = [...this.memories.values()]
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map(cloneMemory);
+    const history = [...this.memoryHistory.values()]
+      .flat()
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map(cloneMemoryHistory);
+    return {
+      version: 1,
+      exported_at: this.now().toISOString(),
+      memories,
+      history,
     };
   }
 

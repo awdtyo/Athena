@@ -665,6 +665,179 @@ describe('LiveAthenaApi', () => {
     });
   });
 
+  it('lists memories with query filters and parses the paginated response', async () => {
+    const memory = {
+      id: 'memory-1',
+      category: 'user_preference',
+      content: 'Synthetic preference: concise answers.',
+      subject: 'response_style',
+      source: 'user_explicit',
+      source_ref: null,
+      confidence: 0.9,
+      status: 'active',
+      supersedes_id: null,
+      superseded_by: null,
+      conversation_id: null,
+      created_at: '2026-12-17T10:00:00.000Z',
+      updated_at: '2026-12-17T10:00:00.000Z',
+    };
+    const { fetchImpl, calls } = createFetch(async () =>
+      jsonResponse({ memories: [memory], total: 1, limit: 10, offset: 2 }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const result = await api.listMemories({
+      query: '  concise ',
+      category: 'user_preference',
+      source: 'user_explicit',
+      status: 'active',
+      limit: 10,
+      offset: 2,
+    });
+    await api.listMemories();
+
+    expect(calls[0].url).toBe(
+      'http://127.0.0.1:8000/memories?query=concise&category=user_preference&source=user_explicit&status=active&limit=10&offset=2',
+    );
+    expect(calls[0].init.method).toBe('GET');
+    expect(calls[0].init.credentials).toBe('include');
+    expect(calls[1].url).toBe('http://127.0.0.1:8000/memories');
+    expect(result).toEqual({
+      memories: [memory],
+      total: 1,
+      limit: 10,
+      offset: 2,
+    });
+  });
+
+  it('reads, creates, updates, deletes and exports memories through protected endpoints', async () => {
+    const memory = {
+      id: 'memory/1',
+      category: 'project_goal',
+      content: 'Synthetic goal: finish the memory dashboard.',
+      subject: 'memory_goal',
+      source: 'user_explicit',
+      source_ref: null,
+      confidence: 0.85,
+      status: 'active',
+      supersedes_id: null,
+      superseded_by: null,
+      conversation_id: null,
+      created_at: '2026-12-17T10:00:00.000Z',
+      updated_at: '2026-12-17T10:00:00.000Z',
+    };
+    const history = {
+      id: 1,
+      memory_id: memory.id,
+      action: 'created',
+      previous_content: null,
+      new_content: memory.content,
+      actor: 'user',
+      created_at: '2026-12-17T10:00:00.000Z',
+    };
+    const { fetchImpl, calls } = createFetch(async (url, init) => {
+      const method = init.method ?? 'GET';
+      if (url.endsWith('/memories/export')) {
+        return jsonResponse({
+          version: 1,
+          exported_at: '2026-12-17T10:00:00.000Z',
+          memories: [memory],
+          history: [history],
+        });
+      }
+      if (url.endsWith('/memories/memory%2F1')) {
+        if (method === 'DELETE') {
+          return jsonResponse({ deleted: true, id: 'memory/1' });
+        }
+        if (method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as { content?: string };
+          return jsonResponse({
+            memory: { ...memory, content: body.content ?? memory.content },
+          });
+        }
+        return jsonResponse({ memory, history: [history] });
+      }
+      if (url.endsWith('/memories') && method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { content: string };
+        return jsonResponse({
+          memory: { ...memory, id: 'memory-2', content: body.content },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const detail = await api.getMemory('memory/1');
+    const created = await api.createMemory({
+      category: 'project_goal',
+      content: 'Synthetic new goal.',
+      confidence: 0.85,
+    });
+    const updated = await api.updateMemory('memory/1', {
+      content: 'Synthetic corrected goal.',
+    });
+    const deleted = await api.deleteMemory('memory/1');
+    const exported = await api.exportMemories();
+
+    expect(calls[0].url).toBe('http://127.0.0.1:8000/memories/memory%2F1');
+    expect(calls[0].init.method).toBe('GET');
+    expect(detail).toEqual({ memory, history: [history] });
+
+    expect(calls[1].url).toBe('http://127.0.0.1:8000/memories');
+    expect(calls[1].init.method).toBe('POST');
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      category: 'project_goal',
+      content: 'Synthetic new goal.',
+      confidence: 0.85,
+    });
+    expect(created.id).toBe('memory-2');
+
+    expect(calls[2].url).toBe('http://127.0.0.1:8000/memories/memory%2F1');
+    expect(calls[2].init.method).toBe('PUT');
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({
+      content: 'Synthetic corrected goal.',
+    });
+    expect(updated.content).toBe('Synthetic corrected goal.');
+
+    expect(calls[3].url).toBe('http://127.0.0.1:8000/memories/memory%2F1');
+    expect(calls[3].init.method).toBe('DELETE');
+    expect(deleted).toEqual({ deleted: true, id: 'memory/1' });
+
+    expect(calls[4].url).toBe('http://127.0.0.1:8000/memories/export');
+    expect(calls[4].init.method).toBe('GET');
+    expect(exported).toMatchObject({
+      version: 1,
+      memories: [memory],
+      history: [history],
+    });
+  });
+
+  it('rejects malformed memory payloads with a safe invalid_response error', async () => {
+    const { fetchImpl } = createFetch(async () =>
+      jsonResponse({
+        memories: [{ id: 'memory-1', category: 'unknown_category' }],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    await expect(api.listMemories()).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
   it('surfaces model_unavailable errors from the streaming message endpoint', async () => {
     const { fetchImpl } = createFetch(async () =>
       jsonResponse(

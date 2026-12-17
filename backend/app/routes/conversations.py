@@ -15,6 +15,8 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.app.auth import get_current_session
 from backend.app.errors import APIError
+from backend.app.memory import summarize_messages
+from backend.app.prompt import build_llm_messages
 from backend.app.routing import (
     RoutePlan,
     RouteTarget,
@@ -174,21 +176,58 @@ async def send_message(
         conversation_override_key=conversation.get("override_model_key"),
     )
 
-    history = await run_in_threadpool(
-        repository.get_completed_messages,
+    memory_service = request.app.state.memory_service
+    recent_history, older_history, older_count = await run_in_threadpool(
+        repository.get_completed_history_window,
         conversation_id,
-        limit=settings.chat_max_history_messages,
+        recent_limit=settings.chat_max_history_messages,
+        older_limit=40,
     )
-    llm_messages: list[dict[str, str]] = []
-    system_prompt = _load_system_prompt(settings)
-    if system_prompt:
-        llm_messages.append({"role": "system", "content": system_prompt})
-    for message in history:
-        if message["role"] in {"user", "assistant"} and message["content"]:
-            llm_messages.append(
-                {"role": message["role"], "content": message["content"]}
+
+    conversation_summary: str | None = None
+    if older_count > 0 and older_history:
+        summary_text = summarize_messages(
+            older_history,
+            total_older_count=older_count,
+            max_chars=min(1400, settings.memory_max_prompt_chars),
+        )
+        if summary_text:
+            conversation_summary = summary_text
+            try:
+                await run_in_threadpool(
+                    memory_service.upsert_conversation_summary,
+                    conversation_id,
+                    summary_text,
+                )
+            except Exception as exc:
+                logger.error(
+                    "conversation_summary_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+
+    memory_context: str | None = None
+    try:
+        relevant = await run_in_threadpool(
+            lambda: memory_service.retrieve_for_prompt(
+                payload.content,
+                exclude_subjects={f"conversation_summary:{conversation_id}"},
             )
-    llm_messages.append({"role": "user", "content": payload.content})
+        )
+        memory_context = memory_service.build_memory_context(relevant)
+    except Exception as exc:
+        logger.error(
+            "memory_retrieval_failed",
+            extra={"fields": {"error_type": type(exc).__name__}},
+        )
+
+    llm_messages = build_llm_messages(
+        identity_prompt=request.app.state.identity_prompt,
+        behavior_prompt=_load_system_prompt(settings),
+        history=recent_history,
+        current_user_content=payload.content,
+        conversation_summary=conversation_summary,
+        memory_context=memory_context,
+    )
 
     user_message, assistant_placeholder = await run_in_threadpool(
         repository.start_user_and_assistant_turn,
@@ -196,6 +235,18 @@ async def send_message(
         payload.content,
     )
     assistant_id = assistant_placeholder["id"]
+    try:
+        await run_in_threadpool(
+            memory_service.store_explicit_chat_memory,
+            payload.content,
+            conversation_id=conversation_id,
+            message_id=user_message["id"],
+        )
+    except Exception as exc:
+        logger.error(
+            "chat_memory_extraction_failed",
+            extra={"fields": {"error_type": type(exc).__name__}},
+        )
     max_attempts = settings.routing_max_attempts
 
     if not payload.stream:

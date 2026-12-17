@@ -12,6 +12,7 @@ import {
   CloseIcon,
   ConversationIcon,
   LogOutIcon,
+  MemoryIcon,
   PlusIcon,
   SparkIcon,
 } from './Icons';
@@ -32,6 +33,7 @@ interface SidebarProps {
   onNew: () => void;
   onShowChat: () => void;
   onShowIntelligence: () => void;
+  onShowMemory: () => void;
   onRetry: () => void;
   onClose: () => void;
   onLogout: () => void;
@@ -106,6 +108,7 @@ export function Sidebar({
   onNew,
   onShowChat,
   onShowIntelligence,
+  onShowMemory,
   onRetry,
   onClose,
   onLogout,
@@ -152,6 +155,15 @@ export function Sidebar({
         >
           <ConversationIcon size={16} />
           <span>Chat</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'memory' ? 'is-active' : ''}`}
+          onClick={onShowMemory}
+          aria-current={activeView === 'memory' ? 'page' : undefined}
+        >
+          <MemoryIcon size={16} />
+          <span>Memory</span>
         </button>
         <button
           type="button"

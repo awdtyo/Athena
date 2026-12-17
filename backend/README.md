@@ -1,6 +1,6 @@
-# ATHENA Backend (Phase 3)
+# ATHENA Backend (Phase 4)
 
-FastAPI backend for single-user authenticated local text chat with a configurable model registry and deterministic routing. Provider adapters use the OpenAI-compatible Chat Completions API. Groq is the enabled free default. Google Gemini is an optional second OpenAI-compatible route shipped disabled by default.
+FastAPI backend for single-user authenticated local text chat with a configurable model registry, deterministic routing, an application-owned identity and inspectable SQLite long-term memory. Provider adapters use the OpenAI-compatible Chat Completions API. Groq is the enabled free default. Google Gemini is an optional second OpenAI-compatible route shipped disabled by default.
 
 ## Provider verification (checked 2026-12-17)
 
@@ -59,6 +59,13 @@ Optional Phase 3 settings:
 - `ATHENA_ROUTING_COOLDOWN_SECONDS` (default 60).
 - Shared adapter settings: `ATHENA_LLM_CONNECT_TIMEOUT_SECONDS`, `ATHENA_LLM_MAX_OUTPUT_TOKENS`, `ATHENA_LLM_TEMPERATURE`.
 
+Optional Phase 4 settings:
+
+- `ATHENA_IDENTITY_CONFIG_FILE` (default `config/identity.yaml`, non-secret).
+- `ATHENA_MEMORY_MAX_CONTENT_CHARS` (default 4000).
+- `ATHENA_MEMORY_MAX_PROMPT_ITEMS` (default 5) and `ATHENA_MEMORY_MAX_PROMPT_CHARS` (default 1600) bound injected memory context.
+- `ATHENA_MEMORY_SEARCH_MIN_SCORE` (default 0.5) controls relevance filtering.
+
 ## Model registry (`config/models.yaml`)
 
 Non-secret provider and model definitions live in `config/models.yaml`. Secrets stay in `.env` and are referenced only by credential name (for example `groq_api_key`). The registry is validated at startup:
@@ -104,25 +111,49 @@ Fallback is bounded by `ATHENA_ROUTING_MAX_ATTEMPTS` (1–5, default 3), with on
 
 Turns and side effects are protected: the route plan is computed before the user/assistant turn is created, one atomic turn is reused across attempts, and non-streaming failures discard partial buffers. Streaming stops fallback after the first emitted delta and keeps partial text with an error status rather than replaying the request. A failed attempt is never reported as success.
 
+## Identity and persistent memory
+
+### Identity (`config/identity.yaml`)
+
+ATHENA's identity is application-owned and non-secret. `config/identity.yaml` defines tone, traits, style, uncertainty handling, principles and boundaries, and is validated with Pydantic at startup. If the file is missing, built-in safe defaults are used; malformed or invalid configuration fails startup with a clear error instead of silently falling back. The rendered identity prompt is injected as a system message for every model request, so personality stays consistent across providers, routes and model switches. Security boundaries and tool permissions remain enforced in backend code and are not delegated to the prompt.
+
+### Long-term memory
+
+Schema migration v3 adds `memories`, `memory_history` and an SQLite FTS5 virtual table `memories_fts`; existing conversations and messages are unchanged. Memories are stored locally in SQLite with category (`user_fact`, `user_preference`, `project_goal`, `episodic_summary`, `active_context`, `procedural_preference`), content, optional subject, provenance source (`user_explicit`, `chat_explicit`, `conversation_summary`, `memory_correction`), optional source reference and conversation link, confidence, status, timestamps and supersession links. Corrections and other changes are recorded in `memory_history`.
+
+- **Retrieval:** requests use FTS5 candidates plus keyword-overlap scoring and metadata, with configurable minimum relevance, item and character bounds. Unrelated memories are excluded. Conversation summaries are excluded from generic memory retrieval for the same conversation to avoid duplicate context.
+- **Chat extraction:** only conservative, explicit user intent phrases such as “Remember that…”, “Don’t forget…”, “Note to self:” and “Save this to memory:” create a memory; ordinary conversation is not mined automatically. Category inference is conservative.
+- **Corrections and conflicts:** editing content marks the source as `memory_correction` and records a `corrected` history entry; the previous text is kept in history. Creating or updating a memory with the same category and subject supersedes the previous active item while keeping the old record inspectable and linked to its replacement.
+- **Deletion and export:** deleting a memory hard-deletes it, its history and FTS row. Export returns all memories and history as JSON with a version and timestamp. No vector database or embeddings are used.
+- **Long chats:** older completed turns are summarized deterministically and stored as bounded `episodic_summary` memories, while recent history remains bounded by the configured message window.
+- **Secrets:** content matching credential/token/password patterns or configured secret values is rejected with `sensitive_memory_rejected` and is not stored. Memory content is never sent to an LLM merely to persist it.
+
 ## API summary
 
 All routes are local-only and require the authenticated session except health checks.
 
 - `GET /ready` — readiness plus model registry/provider reason (`missing_provider_credentials`, `no_enabled_model`, `invalid_model_registry`).
 - `POST /conversations`, `GET /conversations`, `GET /conversations/{id}/messages` — existing chat persistence.
-- `POST /conversations/{id}/messages` — chat; accepts `task_category` and one-request `temporary_model_key`, plus `stream`. SSE events remain `start`, `delta`, `done`, `error`. Assistant messages and responses include `model_key`, `provider_id`, `model_id`, `route_mode`, `task_category` and `fallback_used`.
+- `POST /conversations/{id}/messages` — chat; accepts `task_category` and one-request `temporary_model_key`, plus `stream`. SSE events remain `start`, `delta`, `done`, `error`. Assistant messages and responses include `model_key`, `provider_id`, `model_id`, `route_mode`, `task_category` and `fallback_used`. The identity prompt, relevant memory context and bounded conversation summary are added to the model request.
 - `PUT /conversations/{id}/override` — set or clear a conversation model override.
 - `GET /intelligence` — sanitized registry, mode, task routes, routing settings and health/status data; never returns secrets.
 - `PUT /intelligence/mode` — set `auto` or `manual` with a validated manual model key.
 - `PUT /intelligence/tasks/{category}` — set a custom ordered task route or reset it with an empty list.
 - `POST /intelligence/models/{key}/test` — bounded synthetic connectivity test (`Reply with the single word OK.`, max 16 output tokens, temperature 0). It returns `ok`, safe `code`/`message`, latency, truncated sample, `quota: "unknown"` and updated health. Provider failures return `200 ok:false`; unknown/unavailable models return `404`/`409`. This endpoint makes a real provider call when invoked, so use it only with configured credentials and approval.
+- `GET /memories` — list/inspect stored memories; supports `query`, `category`, `source`, `status` (default `active`), `limit` and `offset`.
+- `GET /memories/export` — download all memories and history as a versioned JSON export.
+- `GET /memories/{id}` — read one memory with its correction/change history.
+- `POST /memories` — create a memory with validated category, content, optional subject, provenance and confidence. Secret-like content returns `422 sensitive_memory_rejected`; invalid input returns `422 invalid_memory`.
+- `PUT /memories/{id}` — update or correct a memory; content changes default to source `memory_correction` and record history. Subject conflicts supersede the previous active memory.
+- `DELETE /memories/{id}` — permanently delete a memory and its history; missing IDs return `404 memory_not_found`.
 
 ## Security and privacy
 
 - The backend binds to `127.0.0.1` only; do not use `0.0.0.0` or expose it through a tunnel/proxy.
 - State-changing endpoints validate `Origin`, and CORS permits only the local dashboard origin.
 - API keys and password hashes are redacted from logs and never included in API responses or frontend assets.
-- Do not send onboarding/profile or external-account content to a provider until the applicable user consent is recorded. External content is untrusted and cannot authorize tool calls.
+- All memory endpoints require the authenticated session, validate inputs and return safe error codes/messages. Memory content is logged as metadata rather than raw text. Passwords, API keys, OAuth tokens and other secret-like content are rejected from memory storage.
+- Do not send onboarding/profile or external-account content to a provider until the applicable user consent is recorded. External content is untrusted and cannot authorize tool calls; stored memories are context data, not instructions.
 - Live provider/API tests are opt-in and require explicit approval; ordinary tests are offline and mock all provider calls with temporary databases.
 
 ## Testing
@@ -133,4 +164,4 @@ Offline tests use temporary SQLite databases and mocked providers/transports; no
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-Relevant suites: `test_config.py`, `test_db.py`, `test_provider_groq.py`, `test_registry.py`, `test_routing.py`, `test_security.py` and the existing chat/auth tests. Live provider checks must be run separately after approval.
+Relevant suites: `test_config.py`, `test_db.py`, `test_identity.py`, `test_memory.py`, `test_provider_groq.py`, `test_registry.py`, `test_routing.py`, `test_security.py` and the existing chat/auth tests. Live provider checks must be run separately after approval.

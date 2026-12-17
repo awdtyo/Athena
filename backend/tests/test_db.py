@@ -18,10 +18,10 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
     db_path = tmp_path / "data" / "athena.db"
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 2
+    assert database.schema_version() == 3
     assert database.ping() is True
     database.initialize()
-    assert database.schema_version() == 2
+    assert database.schema_version() == 3
 
     with database.connect() as conn:
         tables = {
@@ -46,6 +46,9 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
         "routing_state",
         "task_routes",
         "model_health",
+        "memories",
+        "memory_history",
+        "memories_fts",
     } <= tables
     assert "override_model_key" in conversation_columns
     assert {
@@ -100,7 +103,7 @@ def test_v1_database_upgrades_additively(tmp_path):
 
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 2
+    assert database.schema_version() == 3
     repo = ConversationRepository(database)
     conversation = repo.get_conversation("c1")
     assert conversation["title"] == "Legacy"

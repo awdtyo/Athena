@@ -26,6 +26,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "log_dir": tmp_path / "logs",
         "auth_password_hash": hash_password(DEFAULT_PASSWORD),
         "models_config_file": REPO_ROOT / "config" / "models.yaml",
+        "identity_config_file": REPO_ROOT / "config" / "identity.yaml",
         "llm_provider": "groq",
         "llm_api_key": SecretStr(DEFAULT_API_KEY),
         "llm_model": "openai/gpt-oss-120b",

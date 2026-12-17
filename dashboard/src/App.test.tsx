@@ -9,6 +9,7 @@ import {
   FakeAthenaApi,
   fakeAssistantMessage,
   fakeConversation,
+  fakeMemory,
   makeIntelligence,
   makeModelHealth,
   makeReadiness,
@@ -939,5 +940,201 @@ describe('App model routing and Intelligence page', () => {
     ).toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+});
+
+describe('App memory page', () => {
+  it('navigates to Memory, shows provenance, and searches, creates, corrects and deletes stored memories', async () => {
+    const user = userEvent.setup();
+    const api = new MockAthenaApi({
+      latencyMs: 0,
+      chunkDelayMs: 0,
+      now: () => new Date('2026-12-17T10:00:00.000Z'),
+    });
+    const exportSpy = vi.spyOn(api, 'exportMemories');
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:synthetic-export');
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => undefined);
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    render(<App api={api} />);
+
+    expect(await screen.findByText('Demo mode')).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Memory' },
+      ),
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Memory', level: 1 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', {
+        name: 'Stored memories are separate from conversation history',
+      }),
+    ).toBeInTheDocument();
+    const goalCard = (
+      await screen.findByText(/Demo goal: explore how ATHENA stores/)
+    ).closest('article');
+    expect(goalCard).not.toBeNull();
+    expect(within(goalCard as HTMLElement).getByText('Project or goal')).toBeInTheDocument();
+    expect(
+      within(goalCard as HTMLElement).getByText('Explicit chat request'),
+    ).toBeInTheDocument();
+
+    const search = screen.getByLabelText('Search memories');
+    await user.type(search, 'concise');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(
+      await screen.findByText(/1 memory match the current filters/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Demo goal: explore how ATHENA stores/),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(
+      await screen.findByText(/Demo goal: explore how ATHENA stores/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Add memory' }));
+    await user.selectOptions(screen.getByLabelText('Category'), 'user_preference');
+    await user.type(screen.getByLabelText('Subject (optional)'), 'heading_style');
+    await user.type(
+      screen.getByLabelText('Memory content'),
+      'Synthetic preference: use short headings.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Save memory' }));
+    expect(
+      await screen.findByText('Synthetic preference: use short headings.'),
+    ).toBeInTheDocument();
+
+    const createdCard = screen
+      .getByText('Synthetic preference: use short headings.')
+      .closest('article') as HTMLElement;
+    await user.click(
+      within(createdCard).getByRole('button', { name: 'Inspect' }),
+    );
+    const detail = await screen.findByRole('complementary', {
+      name: 'Selected memory details',
+    });
+    expect(await within(detail).findByText('created')).toBeInTheDocument();
+    expect(within(detail).getByText('User entry')).toBeInTheDocument();
+
+    await user.click(
+      within(detail).getByRole('button', { name: 'Edit memory' }),
+    );
+    const editContent = within(detail).getByLabelText('Memory content');
+    await user.clear(editContent);
+    await user.type(
+      editContent,
+      'Synthetic preference: use short descriptive headings.',
+    );
+    await user.click(
+      within(detail).getByRole('button', { name: 'Save changes' }),
+    );
+    expect(
+      await within(detail).findByText(
+        'Synthetic preference: use short descriptive headings.',
+      ),
+    ).toBeInTheDocument();
+    expect(await within(detail).findByText('Memory correction')).toBeInTheDocument();
+    expect(
+      await within(detail).findByText(
+        /Previous: Synthetic preference: use short headings\./,
+      ),
+    ).toBeInTheDocument();
+
+    const updatedCard = screen.getByRole('article', {
+      name: /Memory: Synthetic preference: use short descriptive headings\./,
+    });
+    await user.click(
+      within(updatedCard).getByRole('button', { name: 'Delete' }),
+    );
+    expect(
+      await within(detail).findByRole('heading', {
+        name: 'Delete this stored memory?',
+      }),
+    ).toBeInTheDocument();
+    await user.click(within(detail).getByRole('button', { name: 'Cancel' }));
+    expect(
+      within(detail).queryByRole('heading', {
+        name: 'Delete this stored memory?',
+      }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      within(updatedCard).getByRole('button', { name: 'Delete' }),
+    );
+    await user.click(
+      await within(detail).findByRole('button', { name: 'Confirm delete' }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'Synthetic preference: use short descriptive headings.',
+        ),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      await screen.findByRole('button', {
+        name: /Demo: Exploring the workspace/,
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Export memories' }));
+    await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1));
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    exportSpy.mockRestore();
+    createObjectUrlSpy.mockRestore();
+    revokeObjectUrlSpy.mockRestore();
+    anchorClickSpy.mockRestore();
+  });
+
+  it('loads, filters and inspects memories through the live API', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    render(<App api={api} />);
+
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
+        'button',
+        { name: 'Memory' },
+      ),
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Memory', level: 1 }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(fakeMemory.content)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(api.listMemories).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'active' }),
+      ),
+    );
+
+    const card = screen
+      .getByText(fakeMemory.content)
+      .closest('article') as HTMLElement;
+    await user.click(within(card).getByRole('button', { name: 'Inspect' }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledWith('memory-1'));
+    const detail = await screen.findByRole('complementary', {
+      name: 'Selected memory details',
+    });
+    expect(await within(detail).findByText('created')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Search memories'), 'concise');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() =>
+      expect(api.listMemories).toHaveBeenLastCalledWith(
+        expect.objectContaining({ query: 'concise', status: 'active' }),
+      ),
+    );
   });
 });

@@ -18,13 +18,20 @@ from backend.app.config import Settings
 from backend.app.db import Database
 from backend.app.errors import APIError, error_payload, error_response
 from backend.app.logging_config import configure_logging, request_id_var
+from backend.app.identity import (
+    IdentityConfigError,
+    load_identity_config,
+    render_identity_prompt,
+)
+from backend.app.memory import MemoryService
+from backend.app.memory_repository import MemoryRepository
 from backend.app.middleware import OriginCheckMiddleware, RequestContextMiddleware
 from backend.app.repositories import (
     AppSettingsRepository,
     ConversationRepository,
     SessionRepository,
 )
-from backend.app.routes import auth, conversations, health, intelligence
+from backend.app.routes import auth, conversations, health, intelligence, memories
 from backend.app.routing import ModelRouter
 from backend.app.routing_repository import RoutingRepository
 from backend.llm import LLMProvider, build_provider
@@ -45,6 +52,17 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> Any:
+        try:
+            identity_config = load_identity_config(settings.identity_config_file)
+        except IdentityConfigError as exc:
+            logger.error(
+                "identity_config_invalid",
+                extra={"fields": {"error_code": "identity_config_invalid"}},
+            )
+            raise RuntimeError(str(exc)) from exc
+        app.state.identity_config = identity_config
+        app.state.identity_prompt = render_identity_prompt(identity_config)
+
         database = Database(settings.database_path)
         database.initialize()
         conversation_repository = ConversationRepository(database)
@@ -52,11 +70,21 @@ def create_app(
         session_repository = SessionRepository(database)
         session_repository.delete_expired_sessions()
         routing_repository = RoutingRepository(database)
+        memory_repository = MemoryRepository(database)
         app.state.db = database
         app.state.conversations = conversation_repository
         app.state.sessions = session_repository
         app.state.app_settings = AppSettingsRepository(database)
         app.state.routing_repo = routing_repository
+        app.state.memory_repository = memory_repository
+        app.state.memory_service = MemoryService(
+            memory_repository,
+            max_content_chars=settings.memory_max_content_chars,
+            max_prompt_items=settings.memory_max_prompt_items,
+            max_prompt_chars=settings.memory_max_prompt_chars,
+            min_score=settings.memory_search_min_score,
+            secret_values=settings.secret_values,
+        )
 
         registry = model_registry
         provider_map = dict(providers) if providers is not None else None
@@ -123,7 +151,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.allowed_origin_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "X-Request-ID"],
         max_age=600,
     )
@@ -192,4 +220,5 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(conversations.router)
     app.include_router(intelligence.router)
+    app.include_router(memories.router)
     return app

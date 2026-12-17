@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     chat_max_message_chars: int = Field(default=8000, ge=1, le=100000)
     chat_max_history_messages: int = Field(default=40, ge=1, le=200)
     system_prompt_file: Path | None = Path("data/system_prompt.md")
+    identity_config_file: Path = Field(default=Path("config/identity.yaml"))
+
+    memory_max_content_chars: int = Field(default=4000, ge=100, le=10000)
+    memory_max_prompt_items: int = Field(default=5, ge=1, le=20)
+    memory_max_prompt_chars: int = Field(default=1600, ge=200, le=8000)
+    memory_search_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
 
     @field_validator("host")
     @classmethod
@@ -94,7 +100,13 @@ class Settings(BaseSettings):
             return value.strip().upper()
         return value
 
-    @field_validator("data_dir", "log_dir", "models_config_file", mode="before")
+    @field_validator(
+        "data_dir",
+        "log_dir",
+        "models_config_file",
+        "identity_config_file",
+        mode="before",
+    )
     @classmethod
     def _validate_directory(cls, value: Any) -> Any:
         if isinstance(value, str):

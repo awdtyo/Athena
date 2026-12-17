@@ -4,7 +4,7 @@ ATHENA is a zero-cost, local-first personal AI assistant. The stack is a React +
 
 ## Status
 
-Phase 2 — the responsive React + TypeScript dashboard is implemented under `dashboard/` and connects to the Phase 1 backend for authenticated streaming text chat. Phase 3 has not started. See `backend/README.md` and `dashboard/README.md` for setup, configuration, API endpoints and test commands.
+Phase 4 — the FastAPI backend provides authenticated streaming chat, deterministic model routing, an application-owned identity (`config/identity.yaml`) and persistent SQLite long-term memory with provenance, corrections, history, search, deletion and export. The React + TypeScript dashboard under `dashboard/` includes the Chat, Intelligence and Memory views. Phase 5 has not started. See `backend/README.md` and `dashboard/README.md` for setup, configuration, API endpoints and test commands.
 
 ## Repository layout
 

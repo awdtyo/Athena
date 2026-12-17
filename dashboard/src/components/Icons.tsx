@@ -179,6 +179,15 @@ export function ShieldIcon(props: IconProps) {
   );
 }
 
+export function MemoryIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M6.5 5.5A2.5 2.5 0 0 1 9 3h6a2.5 2.5 0 0 1 2.5 2.5v13A2.5 2.5 0 0 1 15 21H9a2.5 2.5 0 0 1-2.5-2.5z" />
+      <path d="M9 7.5h6M9 11.5h6M9 15.5h4" />
+    </IconBase>
+  );
+}
+
 export function BrandMark({ size = 34, className }: IconProps) {
   return (
     <svg

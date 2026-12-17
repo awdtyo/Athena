@@ -150,6 +150,79 @@ class ConversationRepository:
             ).fetchall()
         return [_row_to_message(row) for row in rows]
 
+    def get_completed_history_window(
+        self,
+        conversation_id: str,
+        *,
+        recent_limit: int,
+        older_limit: int = 40,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+        """Return recent messages, older messages for summarisation and older count."""
+        with self.database.connect() as conn:
+            recent_rows = conn.execute(
+                """
+                SELECT id, conversation_id, role, content, status, model_key,
+                       provider_id, model_id, route_mode, task_category,
+                       fallback_used, created_at, updated_at
+                FROM (
+                    SELECT rowid AS _rowid, id, conversation_id, role, content,
+                           status, model_key, provider_id, model_id, route_mode,
+                           task_category, fallback_used, created_at, updated_at
+                    FROM messages
+                    WHERE conversation_id = ?
+                      AND status = 'complete'
+                      AND role IN ('user', 'assistant')
+                      AND content <> ''
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                )
+                ORDER BY created_at ASC, _rowid ASC
+                """,
+                (conversation_id, recent_limit),
+            ).fetchall()
+            count_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM messages
+                WHERE conversation_id = ?
+                  AND status = 'complete'
+                  AND role IN ('user', 'assistant')
+                  AND content <> ''
+                """,
+                (conversation_id,),
+            ).fetchone()
+            total = int(count_row["total"]) if count_row else 0
+            older_count = max(0, total - len(recent_rows))
+            older_rows: list[sqlite3.Row] = []
+            if older_count > 0:
+                older_rows = conn.execute(
+                    """
+                    SELECT id, conversation_id, role, content, status, model_key,
+                           provider_id, model_id, route_mode, task_category,
+                           fallback_used, created_at, updated_at
+                    FROM (
+                        SELECT rowid AS _rowid, id, conversation_id, role,
+                               content, status, model_key, provider_id, model_id,
+                               route_mode, task_category, fallback_used,
+                               created_at, updated_at
+                        FROM messages
+                        WHERE conversation_id = ?
+                          AND status = 'complete'
+                          AND role IN ('user', 'assistant')
+                          AND content <> ''
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT ? OFFSET ?
+                    )
+                    ORDER BY created_at ASC, _rowid ASC
+                    """,
+                    (conversation_id, older_limit, len(recent_rows)),
+                ).fetchall()
+        return (
+            [_row_to_message(row) for row in recent_rows],
+            [_row_to_message(row) for row in older_rows],
+            older_count,
+        )
+
     def add_message(
         self,
         conversation_id: str,

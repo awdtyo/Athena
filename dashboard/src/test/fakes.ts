@@ -6,6 +6,14 @@ import type {
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
+  Memory,
+  MemoryCreateInput,
+  MemoryDetailResponse,
+  MemoryExport,
+  MemoryHistoryEntry,
+  MemoryListOptions,
+  MemoryListResponse,
+  MemoryUpdateInput,
   Message,
   ModelHealth,
   ModelInfo,
@@ -47,6 +55,32 @@ export const fakeAssistantMessage: Message = {
   status: 'complete',
   created_at: NOW_ISO,
   updated_at: NOW_ISO,
+};
+
+export const fakeMemory: Memory = {
+  id: 'memory-1',
+  category: 'user_preference',
+  content: 'Synthetic preference: concise answers.',
+  subject: 'response_style',
+  source: 'user_explicit',
+  source_ref: null,
+  confidence: 0.9,
+  status: 'active',
+  supersedes_id: null,
+  superseded_by: null,
+  conversation_id: null,
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+};
+
+export const fakeMemoryHistory: MemoryHistoryEntry = {
+  id: 1,
+  memory_id: 'memory-1',
+  action: 'created',
+  previous_content: null,
+  new_content: fakeMemory.content,
+  actor: 'user',
+  created_at: NOW_ISO,
 };
 
 export function makeModelHealth(
@@ -324,6 +358,75 @@ export class FakeAthenaApi implements AthenaApi {
         last_latency_ms: 25,
         last_success_at: NOW_ISO,
       }),
+    }),
+  );
+
+  listMemories = vi.fn(
+    async (_options?: MemoryListOptions): Promise<MemoryListResponse> => ({
+      memories: [{ ...fakeMemory }],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    }),
+  );
+
+  getMemory = vi.fn(
+    async (
+      memoryId: string,
+      _options?: RequestOptions,
+    ): Promise<MemoryDetailResponse> => ({
+      memory: { ...fakeMemory, id: memoryId },
+      history: [{ ...fakeMemoryHistory, memory_id: memoryId }],
+    }),
+  );
+
+  createMemory = vi.fn(
+    async (
+      input: MemoryCreateInput,
+      _options?: RequestOptions,
+    ): Promise<Memory> => ({
+      ...fakeMemory,
+      id: 'memory-created',
+      category: input.category,
+      content: input.content,
+      subject: input.subject ?? null,
+      confidence: input.confidence ?? 1,
+      source: input.source ?? 'user_explicit',
+    }),
+  );
+
+  updateMemory = vi.fn(
+    async (
+      memoryId: string,
+      input: MemoryUpdateInput,
+      _options?: RequestOptions,
+    ): Promise<Memory> => ({
+      ...fakeMemory,
+      id: memoryId,
+      category: input.category ?? fakeMemory.category,
+      content: input.content ?? fakeMemory.content,
+      subject:
+        input.subject === undefined ? fakeMemory.subject : input.subject,
+      confidence: input.confidence ?? fakeMemory.confidence,
+    }),
+  );
+
+  deleteMemory = vi.fn(
+    async (
+      memoryId: string,
+      _options?: RequestOptions,
+    ): Promise<{ deleted: true; id: string }> => ({
+      deleted: true,
+      id: memoryId,
+    }),
+  );
+
+  exportMemories = vi.fn(
+    async (_options?: RequestOptions): Promise<MemoryExport> => ({
+      version: 1,
+      exported_at: NOW_ISO,
+      memories: [{ ...fakeMemory }],
+      history: [{ ...fakeMemoryHistory }],
     }),
   );
 

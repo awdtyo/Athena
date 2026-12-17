@@ -4,6 +4,14 @@ import type {
   ChatStreamEvent,
   Conversation,
   IntelligenceResponse,
+  Memory,
+  MemoryCategory,
+  MemoryCreateInput,
+  MemoryExport,
+  MemoryHistoryEntry,
+  MemorySource,
+  MemoryStatus,
+  MemoryUpdateInput,
   Message,
   ModelTestResult,
   ReadyResponse,
@@ -21,7 +29,14 @@ import {
 export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'error';
 export type ConnectionStatus = 'checking' | 'online' | 'offline';
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
-export type DashboardView = 'chat' | 'intelligence';
+export type DashboardView = 'chat' | 'intelligence' | 'memory';
+
+export interface MemoryFilters {
+  query: string;
+  category: MemoryCategory | '';
+  source: MemorySource | '';
+  status: MemoryStatus;
+}
 
 export interface ModelTestState {
   status: 'testing' | 'success' | 'error';
@@ -105,6 +120,25 @@ export function useAthenaApp(api: AthenaApi) {
   const [modelTestStates, setModelTestStates] = useState<Record<string, ModelTestState>>({});
   const [overrideError, setOverrideError] = useState<string | null>(null);
 
+  const [memories, setMemories] = useState<Memory[]>([]);
+  const [memoryTotal, setMemoryTotal] = useState(0);
+  const [memoryStatus, setMemoryStatus] = useState<LoadStatus>('idle');
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [memoryFilters, setMemoryFilters] = useState<MemoryFilters>({
+    query: '',
+    category: '',
+    source: '',
+    status: 'active',
+  });
+  const [memoryActionError, setMemoryActionError] = useState<string | null>(null);
+  const [selectedMemory, setSelectedMemory] = useState<Memory | null>(null);
+  const [memoryHistory, setMemoryHistory] = useState<MemoryHistoryEntry[]>([]);
+  const [memoryDetailStatus, setMemoryDetailStatus] = useState<LoadStatus>('idle');
+  const [memoryDetailError, setMemoryDetailError] = useState<string | null>(null);
+  const [isSavingMemory, setIsSavingMemory] = useState(false);
+  const [isDeletingMemoryId, setIsDeletingMemoryId] = useState<string | null>(null);
+  const [isExportingMemory, setIsExportingMemory] = useState(false);
+
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -115,6 +149,9 @@ export function useAthenaApp(api: AthenaApi) {
   const busyRef = useRef(false);
   const messagesRequestRef = useRef(0);
   const intelligenceRequestRef = useRef(0);
+  const memoryRequestRef = useRef(0);
+  const memoryDetailRequestRef = useRef(0);
+  const selectedMemoryIdRef = useRef<string | null>(null);
 
   const resetWorkspace = useCallback(() => {
     operationRef.current += 1;
@@ -123,6 +160,9 @@ export function useAthenaApp(api: AthenaApi) {
     busyRef.current = false;
     messagesRequestRef.current += 1;
     intelligenceRequestRef.current += 1;
+    memoryRequestRef.current += 1;
+    memoryDetailRequestRef.current += 1;
+    selectedMemoryIdRef.current = null;
     activeConversationRef.current = null;
     setActiveConversationId(null);
     setMessages([]);
@@ -150,6 +190,24 @@ export function useAthenaApp(api: AthenaApi) {
     setIsUpdatingConversationOverride(false);
     setModelTestStates({});
     setOverrideError(null);
+    setMemories([]);
+    setMemoryTotal(0);
+    setMemoryStatus('idle');
+    setMemoryError(null);
+    setMemoryFilters({
+      query: '',
+      category: '',
+      source: '',
+      status: 'active',
+    });
+    setMemoryActionError(null);
+    setSelectedMemory(null);
+    setMemoryHistory([]);
+    setMemoryDetailStatus('idle');
+    setMemoryDetailError(null);
+    setIsSavingMemory(false);
+    setIsDeletingMemoryId(null);
+    setIsExportingMemory(false);
   }, []);
 
   const handleAccessError = useCallback(
@@ -592,10 +650,257 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
   }, []);
 
+  const showMemory = useCallback(() => {
+    setActiveView('memory');
+    setSidebarOpen(false);
+  }, []);
+
   const clearIntelligenceActionError = useCallback(
     () => setIntelligenceActionError(null),
     [],
   );
+
+  const loadMemories = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++memoryRequestRef.current;
+      if (!silent) {
+        setMemoryStatus('loading');
+        setMemoryError(null);
+      }
+      try {
+        const payload = await api.listMemories({
+          query: memoryFilters.query || undefined,
+          category: memoryFilters.category || undefined,
+          source: memoryFilters.source || undefined,
+          status: memoryFilters.status,
+          signal,
+        });
+        if (requestId !== memoryRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setMemories(payload.memories);
+        setMemoryTotal(payload.total);
+        setMemoryStatus('ready');
+        setMemoryError(null);
+      } catch (error) {
+        if (requestId !== memoryRequestRef.current || signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setMemoryError(errorMessage(error));
+        setMemoryStatus('error');
+      }
+    },
+    [api, handleAccessError, memoryFilters],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'memory') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadMemories({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, activeView, loadMemories]);
+
+  const updateMemoryFilters = useCallback(
+    (patch: Partial<MemoryFilters>): void => {
+      setMemoryActionError(null);
+      setMemoryFilters((previous) => ({ ...previous, ...patch }));
+    },
+    [],
+  );
+
+  const refreshMemories = useCallback(() => {
+    setMemoryActionError(null);
+    void loadMemories();
+  }, [loadMemories]);
+
+  const clearMemoryActionError = useCallback(
+    () => setMemoryActionError(null),
+    [],
+  );
+
+  const clearSelectedMemory = useCallback(() => {
+    memoryDetailRequestRef.current += 1;
+    selectedMemoryIdRef.current = null;
+    setSelectedMemory(null);
+    setMemoryHistory([]);
+    setMemoryDetailStatus('idle');
+    setMemoryDetailError(null);
+  }, []);
+
+  const selectMemory = useCallback(
+    async (memory: Memory): Promise<void> => {
+      const requestId = ++memoryDetailRequestRef.current;
+      selectedMemoryIdRef.current = memory.id;
+      setSelectedMemory(memory);
+      setMemoryHistory([]);
+      setMemoryDetailStatus('loading');
+      setMemoryDetailError(null);
+      setMemoryActionError(null);
+      try {
+        const detail = await api.getMemory(memory.id);
+        if (
+          requestId !== memoryDetailRequestRef.current ||
+          selectedMemoryIdRef.current !== memory.id
+        ) {
+          return;
+        }
+        setSelectedMemory(detail.memory);
+        setMemoryHistory(detail.history);
+        setMemoryDetailStatus('ready');
+      } catch (error) {
+        if (
+          requestId !== memoryDetailRequestRef.current ||
+          selectedMemoryIdRef.current !== memory.id
+        ) {
+          return;
+        }
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setMemoryDetailError(errorMessage(error));
+        setMemoryDetailStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const createMemory = useCallback(
+    async (input: MemoryCreateInput): Promise<Memory | null> => {
+      setIsSavingMemory(true);
+      setMemoryActionError(null);
+      try {
+        const created = await api.createMemory(input);
+        setAnnouncement('Memory saved.');
+        await loadMemories({ silent: true });
+        return created;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setMemoryActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSavingMemory(false);
+      }
+    },
+    [api, handleAccessError, loadMemories],
+  );
+
+  const updateMemory = useCallback(
+    async (
+      memoryId: string,
+      input: MemoryUpdateInput,
+    ): Promise<Memory | null> => {
+      setIsSavingMemory(true);
+      setMemoryActionError(null);
+      try {
+        const updated = await api.updateMemory(memoryId, input);
+        setMemories((previous) =>
+          previous.map((item) => (item.id === memoryId ? updated : item)),
+        );
+        setAnnouncement('Memory updated.');
+        if (selectedMemoryIdRef.current === memoryId) {
+          selectedMemoryIdRef.current = memoryId;
+          setSelectedMemory(updated);
+          try {
+            const detail = await api.getMemory(memoryId);
+            if (selectedMemoryIdRef.current === memoryId) {
+              setSelectedMemory(detail.memory);
+              setMemoryHistory(detail.history);
+              setMemoryDetailStatus('ready');
+              setMemoryDetailError(null);
+            }
+          } catch {
+            // The list update already succeeded; detail can be refreshed later.
+          }
+        }
+        await loadMemories({ silent: true });
+        return updated;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setMemoryActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSavingMemory(false);
+      }
+    },
+    [api, handleAccessError, loadMemories],
+  );
+
+  const deleteMemory = useCallback(
+    async (memoryId: string): Promise<boolean> => {
+      setIsDeletingMemoryId(memoryId);
+      setMemoryActionError(null);
+      try {
+        await api.deleteMemory(memoryId);
+        if (selectedMemoryIdRef.current === memoryId) {
+          memoryDetailRequestRef.current += 1;
+          selectedMemoryIdRef.current = null;
+          setSelectedMemory(null);
+          setMemoryHistory([]);
+          setMemoryDetailStatus('idle');
+          setMemoryDetailError(null);
+        }
+        setMemories((previous) => previous.filter((item) => item.id !== memoryId));
+        setMemoryTotal((previous) => Math.max(0, previous - 1));
+        setAnnouncement('Stored memory deleted. Conversation history was not changed.');
+        await loadMemories({ silent: true });
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setMemoryActionError(errorMessage(error));
+        return false;
+      } finally {
+        setIsDeletingMemoryId(null);
+      }
+    },
+    [api, handleAccessError, loadMemories],
+  );
+
+  const exportMemories = useCallback(async (): Promise<MemoryExport | null> => {
+    setIsExportingMemory(true);
+    setMemoryActionError(null);
+    try {
+      const payload = await api.exportMemories();
+      setAnnouncement('Stored memories exported.');
+      return payload;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return null;
+      }
+      if (handleAccessError(error)) {
+        return null;
+      }
+      setMemoryActionError(errorMessage(error));
+      return null;
+    } finally {
+      setIsExportingMemory(false);
+    }
+  }, [api, handleAccessError]);
 
   const loadMessages = useCallback(
     async (conversationId: string, showLoading = true): Promise<void> => {
@@ -1178,6 +1483,19 @@ export function useAthenaApp(api: AthenaApi) {
     isUpdatingConversationOverride,
     modelTestStates,
     overrideError,
+    memories,
+    memoryTotal,
+    memoryStatus,
+    memoryError,
+    memoryFilters,
+    memoryActionError,
+    selectedMemory,
+    memoryHistory,
+    memoryDetailStatus,
+    memoryDetailError,
+    isSavingMemory,
+    isDeletingMemoryId,
+    isExportingMemory,
     providerReady,
     databaseReady,
     authConfigured,
@@ -1201,6 +1519,7 @@ export function useAthenaApp(api: AthenaApi) {
     closeSidebar,
     showChat,
     showIntelligence,
+    showMemory,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,
@@ -1208,6 +1527,15 @@ export function useAthenaApp(api: AthenaApi) {
     runModelTest,
     updateConversationOverride,
     clearIntelligenceActionError,
+    updateMemoryFilters,
+    refreshMemories,
+    clearMemoryActionError,
+    selectMemory,
+    clearSelectedMemory,
+    createMemory,
+    updateMemory,
+    deleteMemory,
+    exportMemories,
     sendMessage,
     stopGeneration,
     dismissChatError,

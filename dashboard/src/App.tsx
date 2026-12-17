@@ -11,6 +11,7 @@ import {
 import { SparkIcon } from './components/Icons';
 import { IntelligencePage } from './components/IntelligencePage';
 import { LoginScreen } from './components/LoginScreen';
+import { MemoryPage } from './components/MemoryPage';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { useAthenaApp } from './hooks/useAthenaApp';
@@ -64,17 +65,22 @@ export function App({ api }: AppProps) {
 
   const provider = app.readiness?.checks.llm_provider;
   const isIntelligence = app.activeView === 'intelligence';
+  const isMemory = app.activeView === 'memory';
   const isConversation = app.activeConversationId !== null;
   const title = isIntelligence
     ? 'Intelligence'
-    : isConversation
-      ? (app.activeConversation?.title ?? 'Conversation')
-      : 'New conversation';
+    : isMemory
+      ? 'Memory'
+      : isConversation
+        ? (app.activeConversation?.title ?? 'Conversation')
+        : 'New conversation';
   const eyebrow = isIntelligence
     ? 'Model routing'
-    : isConversation
-      ? 'Conversation'
-      : 'Chat';
+    : isMemory
+      ? 'Long-term memory'
+      : isConversation
+        ? 'Conversation'
+        : 'Chat';
   const providerReason = provider?.reason ?? null;
   const providerBannerTitle =
     providerReason === 'invalid_model_registry'
@@ -130,6 +136,7 @@ export function App({ api }: AppProps) {
         onNew={app.startNewConversation}
         onShowChat={app.showChat}
         onShowIntelligence={app.showIntelligence}
+        onShowMemory={app.showMemory}
         onRetry={app.retryConversations}
         onClose={app.closeSidebar}
         onLogout={() => {
@@ -149,7 +156,7 @@ export function App({ api }: AppProps) {
         <Topbar
           title={title}
           eyebrow={eyebrow}
-          isConversation={!isIntelligence && isConversation}
+          isConversation={!isIntelligence && !isMemory && isConversation}
           mode={app.mode}
           connectionStatus={app.connectionStatus}
           readiness={app.readiness}
@@ -233,6 +240,45 @@ export function App({ api }: AppProps) {
                 void app.runModelTest(modelKey);
               }}
               onClearActionError={app.clearIntelligenceActionError}
+            />
+          ) : isMemory ? (
+            <MemoryPage
+              memories={app.memories}
+              total={app.memoryTotal}
+              filters={app.memoryFilters}
+              status={app.memoryStatus}
+              error={app.memoryError}
+              actionError={app.memoryActionError}
+              selectedMemory={app.selectedMemory}
+              selectedHistory={app.memoryHistory}
+              detailStatus={app.memoryDetailStatus}
+              detailError={app.memoryDetailError}
+              isSaving={app.isSavingMemory}
+              isDeletingMemoryId={app.isDeletingMemoryId}
+              isExporting={app.isExportingMemory}
+              onFiltersChange={app.updateMemoryFilters}
+              onRefresh={app.refreshMemories}
+              onSelectMemory={app.selectMemory}
+              onClearSelection={app.clearSelectedMemory}
+              onCreate={async (values) =>
+                app.createMemory({
+                  category: values.category,
+                  content: values.content,
+                  subject: values.subject,
+                  confidence: values.confidence,
+                })
+              }
+              onUpdate={async (memoryId, values) =>
+                app.updateMemory(memoryId, {
+                  category: values.category,
+                  content: values.content,
+                  subject: values.subject,
+                  confidence: values.confidence,
+                })
+              }
+              onDelete={app.deleteMemory}
+              onExport={app.exportMemories}
+              onClearActionError={app.clearMemoryActionError}
             />
           ) : app.activeConversationId ? (
             <ChatView
