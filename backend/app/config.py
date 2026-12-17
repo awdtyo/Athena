@@ -1,0 +1,245 @@
+"""Validated application settings loaded from environment and .env."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from backend.app.passwords import validate_password_hash
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+
+
+class Settings(BaseSettings):
+    """All runtime configuration for the backend."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="ATHENA_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = "ATHENA"
+    environment: Literal["development", "test", "production"] = "development"
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, ge=1, le=65535)
+    timezone: str = "Asia/Kolkata"
+    data_dir: Path = Field(default=Path("data"))
+    log_dir: Path = Field(default=Path("logs"))
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_to_file: bool = True
+    allowed_hosts: str = "127.0.0.1,localhost"
+    allowed_origins: str = "http://127.0.0.1:8000,http://localhost:8000"
+
+    session_cookie_name: str = "athena_session"
+    session_cookie_secure: bool = False
+    session_ttl_hours: int = Field(default=168, ge=1, le=720)
+    auth_password_hash: SecretStr | None = None
+
+    llm_provider: Literal["groq"] = "groq"
+    llm_api_key: SecretStr | None = None
+    llm_model: str = "openai/gpt-oss-120b"
+    llm_base_url: str = "https://api.groq.com/openai/v1"
+    llm_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    llm_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    llm_max_output_tokens: int = Field(default=1024, ge=1, le=8192)
+    llm_temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+
+    chat_max_message_chars: int = Field(default=8000, ge=1, le=100000)
+    chat_max_history_messages: int = Field(default=40, ge=1, le=200)
+    system_prompt_file: Path | None = Path("data/system_prompt.md")
+
+    @field_validator("host")
+    @classmethod
+    def _validate_host(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned not in _LOOPBACK_HOSTS:
+            raise ValueError(
+                "host must be a loopback address (127.0.0.1, localhost, or ::1)"
+            )
+        return cleaned
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("timezone must not be empty")
+        try:
+            ZoneInfo(cleaned)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("timezone is not a valid IANA timezone") from exc
+        return cleaned
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("data_dir", "log_dir", mode="before")
+    @classmethod
+    def _validate_directory(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("directory path must not be empty")
+            return Path(cleaned)
+        return value
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _validate_allowed_hosts(cls, value: str) -> str:
+        hosts = [item.strip() for item in value.split(",") if item.strip()]
+        if not hosts:
+            raise ValueError("allowed_hosts must contain at least one host")
+        for host in hosts:
+            if not _HOST_RE.fullmatch(host):
+                raise ValueError("allowed_hosts contains an invalid host")
+        return ",".join(hosts)
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _validate_allowed_origins(cls, value: str) -> str:
+        origins = [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
+        if not origins:
+            raise ValueError("allowed_origins must contain at least one origin")
+        normalized: list[str] = []
+        for origin in origins:
+            parsed = urlparse(origin)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("allowed_origins entries must be http(s) origins")
+            if parsed.username or parsed.password:
+                raise ValueError("allowed_origins must not contain credentials")
+            if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+                raise ValueError("allowed_origins entries must not contain paths")
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+        return ",".join(normalized)
+
+    @field_validator("auth_password_hash", mode="before")
+    @classmethod
+    def _validate_auth_password_hash(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if not isinstance(value, str):
+            raise ValueError("auth_password_hash must be a string")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not validate_password_hash(cleaned):
+            raise ValueError("auth_password_hash must be a valid scrypt hash")
+        return cleaned
+
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def _default_provider(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "groq"
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("llm_api_key", mode="before")
+    @classmethod
+    def _validate_api_key(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if not isinstance(value, str):
+            raise ValueError("llm_api_key must be a string")
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("llm_model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or any(char.isspace() for char in cleaned):
+            raise ValueError("llm_model must be a single non-empty identifier")
+        return cleaned
+
+    @field_validator("llm_base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("llm_base_url must be an http(s) URL")
+        if parsed.username or parsed.password:
+            raise ValueError("llm_base_url must not contain credentials")
+        if parsed.query or parsed.fragment:
+            raise ValueError("llm_base_url must not contain query or fragment")
+        return cleaned
+
+    @field_validator("system_prompt_file", mode="before")
+    @classmethod
+    def _validate_system_prompt_file(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return Path(cleaned) if cleaned else None
+        return value
+
+    @property
+    def allowed_host_list(self) -> list[str]:
+        return [item.strip() for item in self.allowed_hosts.split(",") if item.strip()]
+
+    @property
+    def allowed_origin_list(self) -> list[str]:
+        return [
+            item.strip().rstrip("/")
+            for item in self.allowed_origins.split(",")
+            if item.strip()
+        ]
+
+    @property
+    def database_path(self) -> Path:
+        return self.data_dir / "athena.db"
+
+    @property
+    def provider_api_key(self) -> str | None:
+        if self.llm_api_key is None:
+            return None
+        value = self.llm_api_key.get_secret_value().strip()
+        return value or None
+
+    @property
+    def provider_configured(self) -> bool:
+        return self.provider_api_key is not None
+
+    @property
+    def auth_configured(self) -> bool:
+        return self.auth_password_hash is not None
+
+    @property
+    def secret_values(self) -> list[str]:
+        values: list[str] = []
+        if self.provider_api_key:
+            values.append(self.provider_api_key)
+        if self.auth_password_hash is not None:
+            values.append(self.auth_password_hash.get_secret_value())
+        return values
+
+
+def format_settings_error(exc: ValidationError) -> str:
+    """Format validation errors without echoing secret input values."""
+    lines = ["Configuration error(s):"]
+    for error in exc.errors(include_input=False, include_url=False):
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        message = error.get("msg", "invalid value")
+        lines.append(f"- {location}: {message}")
+    return "\n".join(lines)

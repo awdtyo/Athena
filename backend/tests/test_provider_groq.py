@@ -1,0 +1,144 @@
+"""Mocked Groq adapter tests (no live API calls; synthetic SSE data)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from backend.app.config import Settings
+from backend.llm.base import (
+    ProviderAuthenticationError,
+    ProviderError,
+    ProviderNotConfiguredError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
+)
+from backend.llm.factory import build_provider
+from backend.llm.groq import GroqProvider
+
+SSE_BODY = (
+    b'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n'
+    b'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+def _provider(http_client: httpx.AsyncClient, api_key: str | None = "gsk_mock_key_123456"):
+    return GroqProvider(
+        api_key=api_key,
+        model="openai/gpt-oss-120b",
+        base_url="https://api.groq.com/openai/v1",
+        timeout_seconds=5.0,
+        connect_timeout_seconds=2.0,
+        max_output_tokens=256,
+        temperature=0.3,
+        http_client=http_client,
+    )
+
+
+def _collect(transport: httpx.BaseTransport | httpx.AsyncBaseTransport, **kwargs):
+    async def run():
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            provider = _provider(http_client, **kwargs)
+            return [
+                chunk
+                async for chunk in provider.stream_chat(
+                    [{"role": "user", "content": "synthetic hello"}],
+                    max_output_tokens=128,
+                    temperature=0.2,
+                )
+            ]
+
+    return asyncio.run(run())
+
+
+def test_streaming_request_format_and_delta_parsing():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        captured["json"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=SSE_BODY
+        )
+
+    chunks = _collect(httpx.MockTransport(handler))
+    assert chunks == ["Hel", "lo"]
+    assert captured["method"] == "POST"
+    assert captured["url"] == "https://api.groq.com/openai/v1/chat/completions"
+    assert captured["headers"]["authorization"] == "Bearer gsk_mock_key_123456"
+    assert captured["headers"]["accept"] == "text/event-stream"
+    assert captured["json"] == {
+        "model": "openai/gpt-oss-120b",
+        "messages": [{"role": "user", "content": "synthetic hello"}],
+        "stream": True,
+        "max_completion_tokens": 128,
+        "temperature": 0.2,
+    }
+
+
+def test_unconfigured_provider_does_not_call_network():
+    called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, content=SSE_BODY)
+
+    with pytest.raises(ProviderNotConfiguredError):
+        _collect(httpx.MockTransport(handler), api_key=None)
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [
+        (401, ProviderAuthenticationError),
+        (403, ProviderAuthenticationError),
+        (429, ProviderRateLimitError),
+        (500, ProviderError),
+        (400, ProviderError),
+    ],
+)
+def test_http_error_mapping_does_not_leak_upstream_body(status, error_type):
+    secret_body = "upstream-secret-gsk_mock_key_123456"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, text=secret_body)
+
+    with pytest.raises(error_type) as exc_info:
+        _collect(httpx.MockTransport(handler))
+    assert "gsk_mock_key_123456" not in str(exc_info.value)
+    assert secret_body not in str(exc_info.value)
+
+
+def test_timeout_maps_to_provider_timeout():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("synthetic timeout", request=request)
+
+    with pytest.raises(ProviderTimeoutError):
+        _collect(httpx.MockTransport(handler))
+
+
+def test_malformed_sse_raises_provider_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"data: {not-json}\n\n")
+
+    with pytest.raises(ProviderError):
+        _collect(httpx.MockTransport(handler))
+
+
+def test_factory_builds_configured_groq_provider():
+    settings = Settings(
+        _env_file=None, llm_provider="groq", llm_api_key="gsk_factory_secret_123456"
+    )
+    provider = build_provider(settings)
+    assert provider.name == "groq"
+    assert provider.is_configured is True
+    unconfigured = build_provider(Settings(_env_file=None, llm_api_key=""))
+    assert unconfigured.is_configured is False

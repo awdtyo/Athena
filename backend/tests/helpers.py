@@ -1,0 +1,116 @@
+"""Shared test helpers. All provider output here is synthetic test data."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from backend.app.config import Settings
+from backend.app.passwords import hash_password
+
+DEFAULT_PASSWORD = "test-password-123"
+DEFAULT_API_KEY = "gsk_testkey_1234567890"
+
+
+def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    defaults: dict[str, Any] = {
+        "_env_file": None,
+        "environment": "test",
+        "data_dir": tmp_path / "data",
+        "log_dir": tmp_path / "logs",
+        "auth_password_hash": hash_password(DEFAULT_PASSWORD),
+        "llm_provider": "groq",
+        "llm_api_key": SecretStr(DEFAULT_API_KEY),
+        "llm_model": "openai/gpt-oss-120b",
+        "llm_base_url": "https://api.groq.com/openai/v1",
+        "allowed_hosts": "testserver,127.0.0.1,localhost",
+        "allowed_origins": "http://testserver,http://127.0.0.1:8000",
+        "llm_timeout_seconds": 2.0,
+        "llm_connect_timeout_seconds": 1.0,
+        "log_to_file": True,
+        "system_prompt_file": tmp_path / "missing_system_prompt.md",
+    }
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
+class MockProvider:
+    """Deterministic fake provider implementing the LLMProvider protocol."""
+
+    name = "mock"
+    model = "mock-model"
+
+    def __init__(
+        self,
+        chunks: list[str] | None = None,
+        *,
+        delay: float = 0.0,
+        error: Exception | None = None,
+        configured: bool = True,
+    ) -> None:
+        self.chunks = list(chunks) if chunks is not None else ["Hello", " world"]
+        self.delay = delay
+        self.error = error
+        self.configured = configured
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def is_configured(self) -> bool:
+        return self.configured
+
+    async def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_output_tokens: int,
+        temperature: float,
+    ):
+        self.calls.append(
+            {
+                "messages": [dict(message) for message in messages],
+                "max_output_tokens": max_output_tokens,
+                "temperature": temperature,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        for chunk in self.chunks:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield chunk
+
+
+class PartialThenHangProvider(MockProvider):
+    """Yields one chunk then hangs, to exercise timeout/cancellation paths."""
+
+    async def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_output_tokens: int,
+        temperature: float,
+    ):
+        self.calls.append(
+            {
+                "messages": [dict(message) for message in messages],
+                "max_output_tokens": max_output_tokens,
+                "temperature": temperature,
+            }
+        )
+        yield "partial"
+        await asyncio.sleep(5)
+
+
+def login(
+    client: TestClient,
+    password: str = DEFAULT_PASSWORD,
+    *,
+    headers: dict[str, str] | None = None,
+):
+    return client.post(
+        "/auth/login", json={"password": password}, headers=headers or {}
+    )

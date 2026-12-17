@@ -4,13 +4,13 @@ ATHENA is a zero-cost, local-first personal AI assistant. The planned stack is a
 
 ## Status
 
-Phase 0 — project structure and development scaffolding only. No application features, dependencies, or runtime configuration have been implemented.
+Phase 1 — backend foundation and authenticated streaming text chat are implemented under `backend/`. The dashboard remains a scaffold. See `backend/README.md` for setup, configuration, API endpoints and test commands.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `backend/` | FastAPI backend and services (future implementation) |
+| `backend/` | FastAPI backend, SQLite persistence, auth and Groq chat adapter |
 | `dashboard/` | Canonical React + TypeScript dashboard (future implementation) |
 | `config/` | Non-secret configuration and templates |
 | `data/` | Local runtime data; `memory/` and `conversations/` contents are gitignored |

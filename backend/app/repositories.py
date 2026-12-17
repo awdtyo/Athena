@@ -1,0 +1,346 @@
+"""Parameterized repository classes for conversations, sessions and settings."""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+from uuid import uuid4
+
+from backend.app.db import Database
+from backend.app.time_utils import utc_now_iso
+
+
+class ConversationNotFoundError(LookupError):
+    """Raised when a conversation does not exist."""
+
+
+class MessageNotFoundError(LookupError):
+    """Raised when a message does not exist."""
+
+
+def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    return dict(row) if row is not None else None
+
+
+def _derive_title(content: str) -> str:
+    compact = " ".join(content.split())
+    if not compact:
+        return "New conversation"
+    if len(compact) <= 60:
+        return compact
+    return compact[:60].rstrip() + "..."
+
+
+class ConversationRepository:
+    """Read/write conversations and messages with parameterized SQL."""
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def create_conversation(self, title: str | None = None) -> dict[str, Any]:
+        conversation_id = str(uuid4())
+        now = utc_now_iso()
+        clean_title = (title or "").strip()[:200] or "New conversation"
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO conversations (id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (conversation_id, clean_title, now, now),
+                )
+        return {
+            "id": conversation_id,
+            "title": clean_title,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def get_conversation(self, conversation_id: str) -> dict[str, Any] | None:
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT id, title, created_at, updated_at FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+        return _row_to_dict(row)
+
+    def list_conversations(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, title, created_at, updated_at
+                FROM conversations
+                ORDER BY updated_at DESC, rowid DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_messages(self, conversation_id: str) -> list[dict[str, Any]]:
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, conversation_id, role, content, status, created_at, updated_at
+                FROM messages
+                WHERE conversation_id = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (conversation_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_completed_messages(
+        self, conversation_id: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, conversation_id, role, content, status, created_at, updated_at
+                FROM (
+                    SELECT rowid AS _rowid, id, conversation_id, role, content,
+                           status, created_at, updated_at
+                    FROM messages
+                    WHERE conversation_id = ?
+                      AND status = 'complete'
+                      AND role IN ('user', 'assistant')
+                      AND content <> ''
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                )
+                ORDER BY created_at ASC, _rowid ASC
+                """,
+                (conversation_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_message(
+        self,
+        conversation_id: str,
+        *,
+        role: str,
+        content: str,
+        status: str = "complete",
+    ) -> dict[str, Any]:
+        message_id = str(uuid4())
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
+                ).fetchone()
+                if exists is None:
+                    raise ConversationNotFoundError(conversation_id)
+                conn.execute(
+                    """
+                    INSERT INTO messages
+                        (id, conversation_id, role, content, status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (message_id, conversation_id, role, content, status, now, now),
+                )
+                conn.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (now, conversation_id),
+                )
+        return {
+            "id": message_id,
+            "conversation_id": conversation_id,
+            "role": role,
+            "content": content,
+            "status": status,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def start_user_and_assistant_turn(
+        self, conversation_id: str, content: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Persist a user message and an assistant streaming placeholder atomically."""
+        now = utc_now_iso()
+        user_id = str(uuid4())
+        assistant_id = str(uuid4())
+        with self.database.connect() as conn:
+            with conn:
+                conversation = conn.execute(
+                    "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
+                ).fetchone()
+                if conversation is None:
+                    raise ConversationNotFoundError(conversation_id)
+                title = conversation["title"]
+                if title == "New conversation":
+                    title = _derive_title(content)
+                conn.execute(
+                    """
+                    INSERT INTO messages
+                        (id, conversation_id, role, content, status, created_at, updated_at)
+                    VALUES (?, ?, 'user', ?, 'complete', ?, ?)
+                    """,
+                    (user_id, conversation_id, content, now, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO messages
+                        (id, conversation_id, role, content, status, created_at, updated_at)
+                    VALUES (?, ?, 'assistant', '', 'streaming', ?, ?)
+                    """,
+                    (assistant_id, conversation_id, now, now),
+                )
+                conn.execute(
+                    "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                    (title, now, conversation_id),
+                )
+        return (
+            {
+                "id": user_id,
+                "conversation_id": conversation_id,
+                "role": "user",
+                "content": content,
+                "status": "complete",
+                "created_at": now,
+                "updated_at": now,
+            },
+            {
+                "id": assistant_id,
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "content": "",
+                "status": "streaming",
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+
+    def update_message(
+        self,
+        message_id: str,
+        *,
+        content: str,
+        status: str,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE messages
+                    SET content = ?, status = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (content, status, now, message_id),
+                )
+                if cursor.rowcount == 0:
+                    raise MessageNotFoundError(message_id)
+                row = conn.execute(
+                    """
+                    SELECT id, conversation_id, role, content, status, created_at, updated_at
+                    FROM messages WHERE id = ?
+                    """,
+                    (message_id,),
+                ).fetchone()
+                if row is not None:
+                    conn.execute(
+                        "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                        (now, row["conversation_id"]),
+                    )
+        return dict(row)
+
+    def recover_interrupted_messages(self) -> int:
+        """Mark stale in-progress streaming messages from a previous run as error."""
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE messages
+                    SET status = 'error', updated_at = ?
+                    WHERE status = 'streaming'
+                    """,
+                    (now,),
+                )
+        return int(cursor.rowcount)
+
+
+class SessionRepository:
+    """Server-side opaque session storage (SHA-256 hashes only)."""
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def create_session(self, token_hash: str, expires_at: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO sessions (token_hash, created_at, expires_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (token_hash, now, expires_at),
+                )
+        return {"token_hash": token_hash, "created_at": now, "expires_at": expires_at}
+
+    def get_valid_session(self, token_hash: str) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    "DELETE FROM sessions WHERE expires_at <= ?", (now,)
+                )
+                row = conn.execute(
+                    """
+                    SELECT token_hash, created_at, expires_at
+                    FROM sessions
+                    WHERE token_hash = ? AND expires_at > ?
+                    """,
+                    (token_hash, now),
+                ).fetchone()
+        return _row_to_dict(row)
+
+    def delete_session(self, token_hash: str) -> None:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
+                )
+
+    def delete_expired_sessions(self) -> int:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM sessions WHERE expires_at <= ?", (now,)
+                )
+        return int(cursor.rowcount)
+
+
+class AppSettingsRepository:
+    """Simple key/value store for small application-level settings."""
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def get(self, key: str) -> str | None:
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def set(self, key: str, value: str) -> None:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (key, value, now),
+                )
