@@ -1,0 +1,243 @@
+import { useEffect, useRef } from 'react';
+import type { DashboardMode, Conversation, ReadyResponse } from '../api/types';
+import type { ConnectionStatus, LoadStatus } from '../hooks/useAthenaApp';
+import { formatRelativeDate, fullTimestamp } from '../lib/time';
+import { Brand } from './Brand';
+import { InlineEmpty, InlineError } from './Feedback';
+import {
+  CloseIcon,
+  ConversationIcon,
+  LogOutIcon,
+  PlusIcon,
+} from './Icons';
+
+interface SidebarProps {
+  open: boolean;
+  mode: DashboardMode;
+  connectionStatus: ConnectionStatus;
+  readiness: ReadyResponse | null;
+  conversations: Conversation[];
+  status: LoadStatus;
+  error: string | null;
+  activeConversationId: string | null;
+  isLoggingOut: boolean;
+  logoutError: string | null;
+  onSelect: (conversationId: string) => void;
+  onNew: () => void;
+  onRetry: () => void;
+  onClose: () => void;
+  onLogout: () => void;
+}
+
+function ConversationSkeleton() {
+  return (
+    <div className="conversation-skeleton" role="status" aria-label="Loading conversations">
+      {[0, 1, 2, 3].map((index) => (
+        <div className="skeleton-row" key={index} aria-hidden="true">
+          <span className="skeleton skeleton-icon" />
+          <span className="skeleton-lines">
+            <span className="skeleton skeleton-line skeleton-line--wide" />
+            <span className="skeleton skeleton-line skeleton-line--short" />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function sidebarStatus(
+  mode: DashboardMode,
+  connectionStatus: ConnectionStatus,
+  readiness: ReadyResponse | null,
+): { title: string; detail: string; tone: string } {
+  if (mode === 'demo') {
+    return {
+      title: 'Demo workspace',
+      detail: 'Synthetic data only',
+      tone: 'demo',
+    };
+  }
+  if (connectionStatus === 'offline') {
+    return {
+      title: 'Backend offline',
+      detail: 'Connection unavailable',
+      tone: 'offline',
+    };
+  }
+  if (connectionStatus === 'checking') {
+    return {
+      title: 'Connecting…',
+      detail: 'Checking the backend',
+      tone: 'checking',
+    };
+  }
+  const provider = readiness?.checks.llm_provider;
+  return {
+    title: 'Backend online',
+    detail:
+      provider?.configured === true
+        ? `${provider.provider} / ${provider.model}`
+        : 'Provider not configured',
+    tone: provider?.configured === true ? 'online' : 'warning',
+  };
+}
+
+export function Sidebar({
+  open,
+  mode,
+  connectionStatus,
+  readiness,
+  conversations,
+  status,
+  error,
+  activeConversationId,
+  isLoggingOut,
+  logoutError,
+  onSelect,
+  onNew,
+  onRetry,
+  onClose,
+  onLogout,
+}: SidebarProps) {
+  const asideRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      closeButtonRef.current?.focus();
+    }
+  }, [open]);
+
+  const statusInfo = sidebarStatus(mode, connectionStatus, readiness);
+
+  return (
+    <aside
+      id="conversation-sidebar"
+      ref={asideRef}
+      className={`sidebar ${open ? 'is-open' : ''}`}
+      aria-label="Conversations and workspace"
+      tabIndex={-1}
+    >
+      <div className="sidebar-head">
+        <Brand />
+        <button
+          ref={closeButtonRef}
+          type="button"
+          className="icon-button sidebar-close"
+          onClick={onClose}
+          aria-label="Close navigation"
+          title="Close navigation"
+        >
+          <CloseIcon size={19} />
+        </button>
+      </div>
+
+      <button type="button" className="new-chat-button" onClick={onNew}>
+        <PlusIcon size={17} />
+        <span>New conversation</span>
+      </button>
+
+      <div className="sidebar-section-head">
+        <span>Recent conversations</span>
+        {status === 'ready' && conversations.length > 0 && (
+          <span className="count-badge" aria-label={`${conversations.length} conversations`}>
+            {conversations.length}
+          </span>
+        )}
+      </div>
+
+      <div className="conversation-scroll">
+        {status === 'loading' && <ConversationSkeleton />}
+
+        {status === 'error' && (
+          <InlineError
+            title="Could not load conversations"
+            message={error ?? 'Try again in a moment.'}
+            onRetry={onRetry}
+          />
+        )}
+
+        {status === 'ready' && conversations.length === 0 && (
+          <InlineEmpty
+            icon={<ConversationIcon size={20} />}
+            title="No conversations yet"
+            description="Start a chat and it will appear here."
+            actionLabel="Start a conversation"
+            onAction={onNew}
+          />
+        )}
+
+        {status === 'ready' && conversations.length > 0 && (
+          <nav aria-label="Conversation history">
+            <ul className="conversation-list">
+              {conversations.map((conversation) => {
+                const isActive = conversation.id === activeConversationId;
+                return (
+                  <li key={conversation.id}>
+                    <button
+                      type="button"
+                      className={`conversation-item ${isActive ? 'is-active' : ''}`}
+                      onClick={() => onSelect(conversation.id)}
+                      aria-current={isActive ? 'true' : undefined}
+                      title={conversation.title}
+                    >
+                      <span className="conversation-item-icon" aria-hidden="true">
+                        <ConversationIcon size={16} />
+                      </span>
+                      <span className="conversation-item-copy">
+                        <span className="conversation-title">{conversation.title}</span>
+                        <time
+                          className="conversation-time"
+                          dateTime={conversation.updated_at}
+                          title={fullTimestamp(conversation.updated_at)}
+                        >
+                          {formatRelativeDate(conversation.updated_at)}
+                        </time>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
+        )}
+      </div>
+
+      <div className="sidebar-footer">
+        <div className="sidebar-status-card">
+          <span
+            className={`status-dot status-dot--${statusInfo.tone}`}
+            aria-hidden="true"
+          />
+          <div className="sidebar-status-copy">
+            <strong>{statusInfo.title}</strong>
+            <span title={statusInfo.detail}>{statusInfo.detail}</span>
+          </div>
+        </div>
+
+        {mode === 'live' && (
+          <>
+            {logoutError && (
+              <p className="sidebar-error" role="alert">
+                {logoutError}
+              </p>
+            )}
+            <button
+              type="button"
+              className="logout-button"
+              onClick={onLogout}
+              disabled={isLoggingOut}
+            >
+              <LogOutIcon size={16} />
+              <span>{isLoggingOut ? 'Signing out…' : 'Sign out'}</span>
+            </button>
+          </>
+        )}
+
+        {mode === 'demo' && (
+          <p className="sidebar-demo-note">Demo data resets when this page reloads.</p>
+        )}
+      </div>
+    </aside>
+  );
+}

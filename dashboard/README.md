@@ -1,0 +1,165 @@
+# ATHENA Dashboard
+
+The canonical web interface for ATHENA: an independent React 19 + TypeScript + Vite single-page app that talks to the Phase 1 FastAPI backend over its documented HTTP/SSE API. It does not import backend code, call an LLM provider directly, or hold provider/Google/speech credentials.
+
+The dashboard covers authenticated streaming text chat for Phase 2. Onboarding, profile/memory/project/task management, Telegram, Google, GitHub, speech and computer-control interfaces belong to later phases and are not implemented here.
+
+## Requirements
+
+- Node.js `^20.19.0` or `>=22.12.0` (Vite 8 requirement; developed and tested with Node `26.13.1` and npm `11.20.0`).
+- The backend running locally on `http://127.0.0.1:8000` for live mode.
+- A Chromium/Firefox-family browser on the same laptop.
+
+Everything in this folder is self-contained. Open `dashboard/` directly in Kilo or a terminal; do not move it under `backend/` and do not create a second `frontend/` directory.
+
+## Install
+
+From the repository root:
+
+```bash
+cd dashboard
+npm install
+```
+
+`package-lock.json` is tracked. Use `npm ci` instead of `npm install` when you want a clean lockfile-exact install.
+
+## Run in live mode
+
+Live mode is the default. The browser calls the FastAPI backend directly using the `VITE_ATHENA_API_BASE_URL` base URL (default `http://127.0.0.1:8000`).
+
+1. Configure the backend and start it according to `backend/README.md`.
+2. Add the **exact** dashboard origin to `ATHENA_ALLOWED_ORIGINS` in the backend's local `.env`, alongside its existing backend origins. For example:
+
+   ```dotenv
+   ATHENA_ALLOWED_ORIGINS=http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://127.0.0.1:4173
+   ```
+
+   `http://127.0.0.1:5173` is needed for `npm run dev`; `http://127.0.0.1:4173` is needed for `npm run preview`. Origins must match scheme, host and port exactly and must not include a path or trailing slash. Restart the backend after changing `.env`. Do not edit `.env` through the dashboard or commit it.
+
+3. Start the dashboard:
+
+   ```bash
+   cd dashboard
+   npm run dev
+   ```
+
+4. Open `http://127.0.0.1:5173` in the browser. Sign in with the backend's local password.
+
+### Why `127.0.0.1` matters
+
+The backend session cookie is `HttpOnly` with `SameSite=Strict`. The backend and dashboard must be treated as the same site and the dashboard must use the same hostname as the API. Open the dashboard at `http://127.0.0.1:5173` (or `http://127.0.0.1:4173` for preview) while the API is at `http://127.0.0.1:8000`. Mixing `localhost` for one and `127.0.0.1` for the other can prevent the cookie from being sent.
+
+The client sets `credentials: "include"` on every request. If a mutating request is refused with `origin_not_allowed`, check `ATHENA_ALLOWED_ORIGINS` and the backend's `ATHENA_ALLOWED_HOSTS` settings. The dashboard never stores the password, session cookie, or backend secrets in browser storage.
+
+### Production-style build and preview
+
+```bash
+cd dashboard
+npm run build
+npm run preview
+```
+
+Open `http://127.0.0.1:4173`. Both Vite's dev server and preview server are pinned to `127.0.0.1` in `vite.config.ts` and do not enable LAN or public access. The build output in `dist/` is gitignored.
+
+## Demo mode
+
+Demo mode is an explicit, isolated preview for UI work without a backend:
+
+```bash
+cd dashboard
+VITE_ATHENA_DEMO_MODE=true npm run dev
+```
+
+Or copy `.env.example` to `.env.local` (gitignored) and set `VITE_ATHENA_DEMO_MODE=true`, then restart the dev server.
+
+Demo mode:
+
+- Uses the in-memory `MockAthenaApi` adapter only. It never contacts the backend or an LLM provider.
+- Contains synthetic conversations and responses that reset on page reload.
+- Is clearly marked with a `Demo mode` banner, a `Demo` status pill, a sidebar notice and synthetic reply text.
+- Does not provide a real login, provider status, or persistent chat. It is not a fallback for live mode.
+
+## Configuration
+
+Vite exposes only `VITE_`-prefixed variables to browser code, and everything exposed this way is public in the built bundle. Never add API keys, OAuth secrets, session cookies or backend-only values here.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `VITE_ATHENA_API_BASE_URL` | `http://127.0.0.1:8000` | Backend base URL. Must be an `http(s)` loopback URL (`127.0.0.1`, `localhost` or `::1`) with no embedded credentials, query string or fragment. |
+| `VITE_ATHENA_DEMO_MODE` | unset (`false`) | Set to the exact value `true` to select the isolated synthetic demo adapter. Any other value stays in live mode. |
+
+See `.env.example` for a template. Local `.env` and `.env.*` files are gitignored in this folder; `.env.example` is tracked.
+
+## Scripts
+
+Run these from `dashboard/`:
+
+| Command | What it does |
+| --- | --- |
+| `npm install` | Install dependencies (use `npm ci` for lockfile-exact installs). |
+| `npm run dev` | Start the Vite dev server on `http://127.0.0.1:5173`. |
+| `npm run build` | Type-check, then produce the production bundle in `dist/`. |
+| `npm run preview` | Serve the production bundle on `http://127.0.0.1:4173`. |
+| `npm run lint` | Run ESLint across the dashboard sources and config. |
+| `npm run typecheck` | Run `tsc --noEmit` in strict mode. |
+| `npm run test` | Run the offline Vitest suite once. |
+| `npm run test:watch` | Run Vitest in watch mode. |
+
+## Backend API used
+
+Only the documented Phase 1 endpoints are called:
+
+| Method and path | Use |
+| --- | --- |
+| `GET /health` | Backend liveness check. |
+| `GET /ready` | Readiness, database/auth status, and the actual configured provider/model label. The documented `503` readiness body is parsed as a not-ready state instead of a transport error. |
+| `POST /auth/login` | Exchange the local password for the backend's `HttpOnly` session cookie. |
+| `GET /auth/session` | Check whether an existing session is valid. |
+| `POST /auth/logout` | End the current session. |
+| `GET /conversations?limit=50` | List recent conversations for the sidebar. |
+| `POST /conversations` | Create a conversation when the first message is sent from the landing view. |
+| `GET /conversations/{id}/messages` | Load a selected conversation's messages. |
+| `POST /conversations/{id}/messages` with `stream: true` | Stream `start`, `delta`, `done` and `error` SSE events for a reply. |
+
+The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness and the provider/model label shown in the header come from the backend (or are explicitly marked as demo values in demo mode); nothing is fabricated in live mode.
+
+### Stop / cancel
+
+Stop is supported by the existing backend: aborting the streaming request closes the client connection, and the backend's documented client-disconnect handling persists the partial reply as `cancelled`. The dashboard aborts the `fetch`/stream reader and marks the partial assistant message as `Stopped`. Stop is shown only while a reply is streaming.
+
+## Behaviour and accessibility
+
+- First load in live mode checks the backend session; unauthenticated users see the sign-in screen. Session expiry (HTTP `401`) returns to sign-in with a session-ended notice.
+- Loading, empty, offline, backend-error, permission-denied, provider-not-configured, retry and session-ended states are handled explicitly. Errors distinguish retryable send failures from failures that occurred after streaming started.
+- Messages are rendered as plain text (no raw HTML injection), with timestamps, streaming dots/cursor, cancelled/failed status, and safe error notices. Replies are sent to the configured backend provider only; the browser never contacts the provider.
+- Light and dark themes follow the OS preference until the user toggles the theme; the explicit choice is stored under `athena.theme` in `localStorage`.
+- Semantic landmarks and buttons, a skip link, visible focus rings, labelled controls, live-region announcements, keyboard-friendly composer (`Enter` sends, `Shift+Enter` inserts a newline), Escape-to-close mobile navigation and reduced-motion support are included.
+- Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer and message stream adapt to small viewports.
+- Message text is plain text with preserved line breaks. Markdown rendering, attachments, voice input, editing conversations, settings/profile screens and onboarding are not part of Phase 2.
+
+## Tests and offline validation
+
+```bash
+cd dashboard
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+```
+
+The Vitest suite runs entirely offline with mocked network calls and synthetic data. It covers:
+
+- Incremental SSE parsing (split chunks, CRLF, multi-line data, comments, finish).
+- Configuration validation and live-vs-demo selection.
+- Live API request shape, credentials, readiness `503`, error normalization, SSE streaming, abort cancellation and incomplete streams.
+- Demo adapter streaming, cancellation and synthetic-data labelling.
+- App flows with an injected fake API: demo streaming and Stop, live sign-in/session check, bad credentials, offline/login retry, boot retry, provider-not-configured gating, permission denied recovery, pre-stream failure retry, session expiry and conversation loading.
+
+No test calls the real backend or a live LLM provider. Live backend checks are manual and must be done separately with the backend running and the dashboard origin allowed.
+
+## Local security notes
+
+- The browser only needs `VITE_ATHENA_API_BASE_URL` and the optional demo flag. There are no API keys, LLM keys, Google credentials, speech keys or server secrets in this app.
+- All state-changing requests rely on the backend's session cookie plus its origin/host checks. The dashboard does not weaken those checks or add a proxy that bypasses them.
+- Vite dev/preview binds to `127.0.0.1` only. Do not expose it through `0.0.0.0`, LAN binding, tunnels or a reverse proxy.
+- Demo mode is opt-in at build/start time and never silently replaces live mode when the backend is offline.

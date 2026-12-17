@@ -1,17 +1,17 @@
 # ATHENA
 
-ATHENA is a zero-cost, local-first personal AI assistant. The planned stack is a React + TypeScript dashboard, a FastAPI backend, and local SQLite persistence. `AGENTS.md` and `PROJECT_SPEC.md` define the project rules and requirements.
+ATHENA is a zero-cost, local-first personal AI assistant. The stack is a React + TypeScript dashboard, a FastAPI backend, and local SQLite persistence. `AGENTS.md` and `PROJECT_SPEC.md` define the project rules and requirements.
 
 ## Status
 
-Phase 1 — backend foundation and authenticated streaming text chat are implemented under `backend/`. The dashboard remains a scaffold. See `backend/README.md` for setup, configuration, API endpoints and test commands.
+Phase 2 — the responsive React + TypeScript dashboard is implemented under `dashboard/` and connects to the Phase 1 backend for authenticated streaming text chat. Phase 3 has not started. See `backend/README.md` and `dashboard/README.md` for setup, configuration, API endpoints and test commands.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | `backend/` | FastAPI backend, SQLite persistence, auth and Groq chat adapter |
-| `dashboard/` | Canonical React + TypeScript dashboard (future implementation) |
+| `dashboard/` | Canonical React + TypeScript dashboard for authenticated streaming chat |
 | `config/` | Non-secret configuration and templates |
 | `data/` | Local runtime data; `memory/` and `conversations/` contents are gitignored |
 | `logs/` | Runtime logs; contents are gitignored |
@@ -26,3 +26,4 @@ The project is developed on the laptop but must respect Raspberry Pi deployment 
 - Copy `.env.example` to `.env` and fill in local values. `.env` is gitignored; never commit secrets.
 - Do not commit databases, logs, backups, caches, or dependency/build artifacts.
 - See `docs/development-layout.md` for directory purposes and laptop-side vs Pi-side command checks.
+- For the dashboard, start the backend, add the exact dashboard origin (`http://127.0.0.1:5173` for dev, `http://127.0.0.1:4173` for preview) to `ATHENA_ALLOWED_ORIGINS`, then run `cd dashboard && npm install && npm run dev`. See `dashboard/README.md` for demo mode, scripts and tests.

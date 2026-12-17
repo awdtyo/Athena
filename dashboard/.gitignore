@@ -1,0 +1,9 @@
+# Local environment overrides (keep example tracked)
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
