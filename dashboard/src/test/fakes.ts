@@ -24,7 +24,9 @@ import type {
   RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
+  StreamVoiceTurnOptions,
   TaskRouteInfo,
+  VoiceCancelResponse,
 } from '../api/types';
 
 export const NOW_ISO = '2026-12-17T10:00:00.000Z';
@@ -211,9 +213,21 @@ export function makeReadiness(
     provider?: string;
     model?: string;
     reason?: string | null;
+    voiceReady?: boolean;
+    voiceEnabled?: boolean;
+    voiceSttConfigured?: boolean;
+    voiceTtsConfigured?: boolean;
+    voiceSttReason?: string | null;
+    voiceTtsReason?: string | null;
   } = {},
 ): ReadyResponse {
   const configured = overrides.configured ?? true;
+  const voiceEnabled = overrides.voiceEnabled ?? true;
+  const voiceSttConfigured = overrides.voiceSttConfigured ?? true;
+  const voiceTtsConfigured = overrides.voiceTtsConfigured ?? true;
+  const voiceReady =
+    overrides.voiceReady ??
+    (voiceEnabled && voiceSttConfigured && voiceTtsConfigured);
   return {
     status: configured ? 'ready' : 'not_ready',
     checks: {
@@ -229,6 +243,34 @@ export function makeReadiness(
               ? null
               : 'provider_not_configured'
             : overrides.reason,
+      },
+      voice: {
+        enabled: voiceEnabled,
+        ready: voiceReady,
+        stt: {
+          configured: voiceSttConfigured,
+          provider: 'groq',
+          model: 'whisper-large-v3-turbo',
+          reason:
+            overrides.voiceSttReason === undefined
+              ? voiceSttConfigured
+                ? null
+                : 'missing_provider_credentials'
+              : overrides.voiceSttReason,
+        },
+        tts: {
+          configured: voiceTtsConfigured,
+          provider: 'browser',
+          mode: 'browser',
+          model: 'browser-speech-synthesis',
+          voice: 'autumn',
+          reason:
+            overrides.voiceTtsReason === undefined
+              ? voiceTtsConfigured
+                ? null
+                : 'missing_provider_credentials'
+              : overrides.voiceTtsReason,
+        },
       },
     },
   };
@@ -307,6 +349,20 @@ export class FakeAthenaApi implements AthenaApi {
       _content: string,
       _options: StreamMessageOptions,
     ): Promise<void> => undefined,
+  );
+
+  streamVoiceTurn = vi.fn(
+    async (_options: StreamVoiceTurnOptions): Promise<void> => undefined,
+  );
+
+  cancelVoiceSession = vi.fn(
+    async (
+      sessionId: string,
+      _options?: RequestOptions,
+    ): Promise<VoiceCancelResponse> => ({
+      session_id: sessionId,
+      cancelled: true,
+    }),
   );
 
   getIntelligence = vi.fn(

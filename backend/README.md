@@ -1,6 +1,6 @@
-# ATHENA Backend (Phase 4)
+# ATHENA Backend (Phase 5)
 
-FastAPI backend for single-user authenticated local text chat with a configurable model registry, deterministic routing, an application-owned identity and inspectable SQLite long-term memory. Provider adapters use the OpenAI-compatible Chat Completions API. Groq is the enabled free default. Google Gemini is an optional second OpenAI-compatible route shipped disabled by default.
+FastAPI backend for single-user authenticated local text chat and browser push-to-talk voice, with a configurable model registry, deterministic routing, an application-owned identity and inspectable SQLite long-term memory. Provider adapters use the OpenAI-compatible Chat Completions API. Groq is the enabled free default for chat and speech-to-text; browser `speechSynthesis` is the zero-cost default text-to-speech provider, with optional Groq Orpheus TTS. Google Gemini is an optional second OpenAI-compatible chat route shipped disabled by default.
 
 ## Provider verification (checked 2026-12-17)
 
@@ -13,6 +13,15 @@ FastAPI backend for single-user authenticated local text chat with a configurabl
   - Configured optional model: `gemini-3.5-flash-lite`. Streaming and function calling are supported by the OpenAI compatibility layer.
   - Gemini free-tier content may be used to improve Google products. The project terms warn against submitting sensitive, confidential or personal information on the free tier. Review current terms before enabling this route.
 - No live provider call was made during development or tests. Live testing requires configured credentials and explicit approval.
+
+## Speech provider verification (checked 2026-12-18)
+
+Official docs reviewed: [Speech to Text](https://console.groq.com/docs/speech-to-text), [Text to Speech](https://console.groq.com/docs/text-to-speech), [Orpheus TTS](https://console.groq.com/docs/text-to-speech/orpheus), [models](https://console.groq.com/docs/models), [rate limits](https://console.groq.com/docs/rate-limits) and [your data](https://console.groq.com/docs/your-data). No live speech API call was made; quotas, preview model IDs and policies can change, so re-check the console before relying on them.
+
+- **Groq STT (`whisper-large-v3-turbo`):** `POST https://api.groq.com/openai/v1/audio/transcriptions` with `Authorization: Bearer <key>`. The free-tier docs listed a 25 MB maximum file size and accepted audio formats including `webm`, `wav`, `ogg`, `m4a`, `flac`, `mp3` and `mp4`. The free-plan rate-limit table listed 10 RPM / 100 RPD / 1.8K audio-seconds-per-hour (ASH) / 7.2K audio-seconds-per-day (ASD). The backend defaults to a 10 MiB upload bound, above which requests are rejected before forwarding.
+- **Groq TTS (`canopylabs/orpheus-v1-english`, optional):** `POST https://api.groq.com/openai/v1/audio/speech`. The docs listed Orpheus as a preview model, voices `autumn`, `diana`, `hannah`, `austin`, `daniel` and `troy`, a maximum input of 200 characters per request and `wav` output only. The free-plan table listed 10 RPM / 100 RPD / 1.2K TPM / 3.6K TPD and model pricing of $22 per 1M characters. ATHENA keeps browser `speechSynthesis` as the default TTS and splits streamed replies into bounded chunks (maximum 200 characters) when server TTS is enabled.
+- **Groq data handling:** Groq's Your Data page states inference customer data is not retained by default, while inputs/outputs may be temporarily logged (up to 30 days) for reliability and abuse monitoring, with Zero Data Retention controls available. Its endpoint table includes audio transcription and speech endpoints, and data is retained in US GCP buckets. This is not a "no training" guarantee; review current official terms and choose whether you accept sending microphone audio and reply text to Groq.
+- **Browser TTS:** uses the browser's local `speechSynthesis` API. It needs no speech credential and sends no reply text to Groq for speech synthesis. Browser/voice availability varies by device and browser voice list.
 
 ## Dependency setup
 
@@ -65,6 +74,15 @@ Optional Phase 4 settings:
 - `ATHENA_MEMORY_MAX_CONTENT_CHARS` (default 4000).
 - `ATHENA_MEMORY_MAX_PROMPT_ITEMS` (default 5) and `ATHENA_MEMORY_MAX_PROMPT_CHARS` (default 1600) bound injected memory context.
 - `ATHENA_MEMORY_SEARCH_MIN_SCORE` (default 0.5) controls relevance filtering.
+
+Optional Phase 5 voice settings (see `.env.example` for the full template):
+
+- `ATHENA_VOICE_ENABLED` (default `true`) disables all voice endpoints when set to `false`.
+- STT requires credentials. `ATHENA_VOICE_STT_PROVIDER=groq`, `ATHENA_VOICE_STT_MODEL=whisper-large-v3-turbo`, `ATHENA_VOICE_STT_BASE_URL=https://api.groq.com/openai/v1`, `ATHENA_VOICE_STT_API_KEY` and `ATHENA_VOICE_STT_TIMEOUT_SECONDS=30`. If `ATHENA_VOICE_STT_API_KEY` is empty, the backend falls back to `ATHENA_GROQ_API_KEY`, then legacy `ATHENA_LLM_API_KEY`.
+- TTS defaults to `ATHENA_VOICE_TTS_PROVIDER=browser` with no credentials. To opt into Groq Orpheus, set `ATHENA_VOICE_TTS_PROVIDER=groq` and optionally `ATHENA_VOICE_TTS_MODEL=canopylabs/orpheus-v1-english`, `ATHENA_VOICE_TTS_VOICE=autumn`, `ATHENA_VOICE_TTS_BASE_URL=https://api.groq.com/openai/v1`, `ATHENA_VOICE_TTS_API_KEY` and `ATHENA_VOICE_TTS_TIMEOUT_SECONDS=30`. The TTS key falls back to `ATHENA_GROQ_API_KEY`, then legacy `ATHENA_LLM_API_KEY`, when empty.
+- `ATHENA_VOICE_CONNECT_TIMEOUT_SECONDS=10`.
+- Bounds: `ATHENA_VOICE_MAX_AUDIO_BYTES=10485760` (10 MiB; validation allows up to 25 MiB), `ATHENA_VOICE_MAX_RECORDING_SECONDS=60`, `ATHENA_VOICE_MAX_SESSION_SECONDS=90` and `ATHENA_VOICE_MAX_ACTIVE_SESSIONS=2`.
+- Voice credentials are resolved server-side only, redacted from logs and never returned in readiness responses or frontend assets.
 
 ## Model registry (`config/models.yaml`)
 
@@ -128,11 +146,45 @@ Schema migration v3 adds `memories`, `memory_history` and an SQLite FTS5 virtual
 - **Long chats:** older completed turns are summarized deterministically and stored as bounded `episodic_summary` memories, while recent history remains bounded by the configured message window.
 - **Secrets:** content matching credential/token/password patterns or configured secret values is rejected with `sensitive_memory_rejected` and is not stored. Memory content is never sent to an LLM merely to persist it.
 
+## Voice pipeline (Phase 5)
+
+Browser push-to-talk runs `STT → shared conversation engine → TTS`:
+
+- `backend/voice/base.py` defines the replaceable `STTAdapter`/`TTSAdapter` protocols, speech output types and safe error classes.
+- `backend/voice/groq.py` implements Groq Whisper transcription and optional Groq Orpheus speech synthesis with bounded timeouts and retry-aware error mapping. `backend/voice/browser.py` implements the zero-cost browser TTS adapter, which returns text chunks for local `speechSynthesis` playback. `backend/voice/factory.py` builds the configured adapters.
+- `backend/app/conversation_turns.py` extracts the shared turn preparation, persistence, identity/memory prompt injection, routing/fallback and cancellation logic used by both text chat and voice, so voice cannot drift from chat behaviour.
+- `backend/voice/chunking.py` incrementally splits streamed assistant deltas into speakable chunks of at most 200 characters (matching Orpheus input limits) on sentence, newline, whitespace or hard boundaries.
+- `backend/voice/sessions.py` tracks owner-bound in-memory voice sessions with active-session limits, a per-session deadline/timeout and cancellation events; `backend/voice/pipeline.py` streams SSE events and cancels STT, LLM and TTS work when the session is cancelled or the client disconnects.
+
+### Transport and limits
+
+Voice uses authenticated `POST /voice/turns` with the recorded audio blob as the raw request body and SSE for the response, rather than WebSocket/WebRTC: one push-to-talk utterance maps to one bounded HTTP request, reusing the existing session cookie, `Origin`/`Host` checks, cancellation and cleanup rules without a persistent audio socket or extra dependencies. Raw audio is held in memory only for the request, is not persisted to SQLite or disk and is not logged; only safe metadata (providers, status, error code and timings) is logged.
+
+- Accepted audio content types: `audio/webm` (default browser output when supported), `audio/wav`/`audio/x-wav`/`audio/wave`, `audio/ogg`, `audio/mpeg`/`audio/mp3`, `audio/mp4`/`audio/m4a`/`audio/x-m4a` and `audio/flac`/`audio/x-flac`.
+- A request is rejected before processing if voice is disabled (`voice_disabled`), STT is unconfigured (`voice_stt_not_configured`), TTS is unconfigured (`voice_tts_not_configured`), the audio type is unsupported (`unsupported_audio_type`), the upload exceeds `ATHENA_VOICE_MAX_AUDIO_BYTES` (`audio_too_large`), the audio is empty (`empty_audio`), the conversation is missing (`conversation_not_found`), the task category is unknown (`invalid_task_category`) or too many voice sessions are active (`voice_session_limit`, HTTP 429).
+- Sessions are owner-bound to the authenticated session token hash. `DELETE /voice/sessions/{session_id}` cancels an owned session; cancelling an unknown or another owner's session returns `404 voice_session_not_found`. Sessions expire at `ATHENA_VOICE_MAX_SESSION_SECONDS` with reason `timeout`, and client disconnect cancels with `client_disconnected`.
+
+### SSE event contract
+
+`POST /voice/turns?conversation_id=…&task_category=…&temporary_model_key=…` streams:
+
+- `session` — `session_id`, `conversation_id`, TTS provider/mode/model/voice info, `max_session_seconds` and `max_recording_seconds`.
+- `state` — one of `transcribing`, `thinking` or `speaking`.
+- `transcript` — recognized user text and `conversation_id`.
+- `turn` — persisted user/assistant message records and `task_category`, created through the shared conversation service (including identity and memory context such as explicit memory-intent phrases, following the same rules as text chat).
+- `assistant` — `conversation_id`, `assistant_message_id` and text `delta` chunks as the shared LLM stream runs.
+- `speech` — sequential TTS chunks: `{kind: "browser", index, text, voice}` or `{kind: "server", index, media_type, audio_base64}`.
+- `done` — final assistant message, `session_id`, `timings` (`stt_ms`, `llm_ms`, `tts_first_chunk_ms`, `total_ms`) and optional `speech_error` when TTS failed after the assistant reply was produced. TTS failure never discards the text reply; the client shows it and reports spoken audio was unavailable.
+- `error` — safe `code`/`message` plus conversation/session identifiers where available; STT failure, empty transcript and turn preparation errors stop before creating a turn. Provider errors are mapped to safe codes without exposing credentials or stack traces.
+- `cancelled` — cancellation/timeout with `reason`, partial/assistant message data when available and timings.
+
+No partial TTS chunk is emitted after cancellation or a TTS failure. Text chat endpoints remain available when voice is disabled or speech credentials are missing.
+
 ## API summary
 
 All routes require the authenticated session except health checks. They can be reached on local loopback or, when configured, through private Tailscale HTTPS.
 
-- `GET /ready` — readiness plus model registry/provider reason (`missing_provider_credentials`, `no_enabled_model`, `invalid_model_registry`).
+- `GET /ready` — readiness plus model registry/provider reason (`missing_provider_credentials`, `no_enabled_model`, `invalid_model_registry`). Also includes a non-blocking `checks.voice` block (`enabled`, `ready`, STT/TTS configuration, providers, models/voice and safe reasons such as `voice_disabled` or `missing_provider_credentials`); missing voice configuration does not make the backend not-ready, and text chat continues to work.
 - `POST /conversations`, `GET /conversations`, `GET /conversations/{id}/messages` — existing chat persistence.
 - `POST /conversations/{id}/messages` — chat; accepts `task_category` and one-request `temporary_model_key`, plus `stream`. SSE events remain `start`, `delta`, `done`, `error`. Assistant messages and responses include `model_key`, `provider_id`, `model_id`, `route_mode`, `task_category` and `fallback_used`. The identity prompt, relevant memory context and bounded conversation summary are added to the model request.
 - `PUT /conversations/{id}/override` — set or clear a conversation model override.
@@ -146,6 +198,8 @@ All routes require the authenticated session except health checks. They can be r
 - `POST /memories` — create a memory with validated category, content, optional subject, provenance and confidence. Secret-like content returns `422 sensitive_memory_rejected`; invalid input returns `422 invalid_memory`.
 - `PUT /memories/{id}` — update or correct a memory; content changes default to source `memory_correction` and record history. Subject conflicts supersede the previous active memory.
 - `DELETE /memories/{id}` — permanently delete a memory and its history; missing IDs return `404 memory_not_found`.
+- `POST /voice/turns` — authenticated push-to-talk voice turn; raw audio body and optional query parameters `conversation_id`, `task_category`, `temporary_model_key`; returns the `text/event-stream` events documented above.
+- `DELETE /voice/sessions/{session_id}` — cancel an owned active voice session; returns `{"session_id", "cancelled": true}` or `404 voice_session_not_found`.
 
 ## Tailscale access (local + internet)
 
@@ -180,6 +234,12 @@ To stop sharing later, run `tailscale serve --https=443 off` and `tailscale serv
 
 If you bind directly instead of using Tailscale Serve (for example `ATHENA_HOST=100.101.102.103` or `ATHENA_HOST=0.0.0.0`), add that IP/hostname to `ATHENA_ALLOWED_HOSTS` and configure TLS separately. Do not use plain HTTP for remote browser access: microphone capture requires a secure context and the single-user password/session should be encrypted in transit.
 
+### Voice over Tailscale and Pi-vs-laptop
+
+- Local browser access on the laptop can use `http://127.0.0.1:5173`/`http://127.0.0.1:4173` with the backend on `http://127.0.0.1:8000`: loopback is treated by browsers as a secure context, so `getUserMedia` works there. A phone or remote laptop must open the dashboard over HTTPS (for example `https://<magicdns-name>:8443` via Tailscale Serve); plain HTTP on a non-loopback host blocks microphone capture.
+- Serve the backend and dashboard over the same Tailscale MagicDNS hostname as described above. On the **Pi** (only if you deploy ATHENA there), the standard backend install is enough: no system audio libraries, Pi microphone or extra Python packages are needed for voice because capture/playback stay in the browser and the backend only forwards audio over HTTPS to the configured STT provider. Run Pi commands over SSH in `/mnt/seafile/athena`; run Tailscale Serve and browser checks on the **laptop** as documented. Do not configure router forwarding or Tailscale Funnel.
+- Microphone permission is requested per browser/device only after the user presses the voice button; there is no always-on or background listening. If the browser denies permission or `MediaRecorder`/secure context is unavailable, the dashboard shows a safe error and text chat remains usable.
+
 ## Security and privacy
 
 - The backend defaults to `127.0.0.1`; network/Tailscale binding is supported via `ATHENA_HOST`. Prefer Tailscale Serve HTTPS in front of localhost. Authentication remains mandatory and `Host`/`Origin` allowlists must contain only exact configured addresses.
@@ -189,6 +249,8 @@ If you bind directly instead of using Tailscale Serve (for example `ATHENA_HOST=
 - All memory endpoints require the authenticated session, validate inputs and return safe error codes/messages. Memory content is logged as metadata rather than raw text. Passwords, API keys, OAuth tokens and other secret-like content are rejected from memory storage.
 - Do not send onboarding/profile or external-account content to a provider until the applicable user consent is recorded. External content is untrusted and cannot authorize tool calls; stored memories are context data, not instructions.
 - Live provider/API tests are opt-in and require explicit approval; ordinary tests are offline and mock all provider calls with temporary databases.
+- Voice audio is never persisted or logged by default; only safe status/provider/timing metadata is logged. Speech credentials stay in the server `.env` (or dedicated credential env vars), are redacted from logs and are not exposed through `/ready`, SSE events or the dashboard.
+- Before using Groq STT/TTS with real speech, confirm you consent to sending microphone audio (STT) and, if enabled, reply text (TTS) to Groq under the data-handling terms linked above. Browser TTS keeps reply speech synthesis local to the browser. Voice provider failures/degradation must not be presented as success; text replies remain visible.
 
 ## Testing
 
@@ -198,4 +260,6 @@ Offline tests use temporary SQLite databases and mocked providers/transports; no
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-Relevant suites: `test_config.py`, `test_db.py`, `test_identity.py`, `test_memory.py`, `test_provider_groq.py`, `test_registry.py`, `test_routing.py`, `test_security.py` and the existing chat/auth tests. Live provider checks must be run separately after approval.
+Relevant suites: `test_config.py`, `test_db.py`, `test_identity.py`, `test_memory.py`, `test_provider_groq.py`, `test_registry.py`, `test_routing.py`, `test_security.py`, `test_voice.py`, `test_voice_adapters.py` and the existing chat/auth tests. Voice tests cover the SSE pipeline and event contract, cancellation/timeout and owner-bound sessions, readiness voice checks, upload/content-type validation, browser and Groq adapter request/error handling with mocked transports, chunking and TTS-failure fallback. Live provider, microphone/browser and Tailscale latency checks are not run by the unit suite; use the dashboard timings from a real session (or inspect `done.timings` in the SSE stream) for opt-in benchmarking after approval.
+
+Live provider checks must be run separately after approval.

@@ -35,6 +35,7 @@ def ready(request: Request, response: Response) -> dict[str, Any]:
             "reason": "invalid_model_registry",
         }
     provider_ok = bool(info["configured"])
+    voice_info = _voice_check(request, settings)
 
     reasons: list[str] = []
     if not database_ok:
@@ -62,5 +63,38 @@ def ready(request: Request, response: Response) -> dict[str, Any]:
                 "model": info["model"],
                 "reason": info["reason"],
             },
+            "voice": voice_info,
+        },
+    }
+
+
+def _voice_check(request: Request, settings: Any) -> dict[str, Any]:
+    stt = getattr(request.app.state, "voice_stt", None)
+    tts = getattr(request.app.state, "voice_tts", None)
+    enabled = bool(settings.voice_enabled)
+    stt_configured = bool(stt is not None and stt.is_configured)
+    tts_configured = bool(tts is not None and tts.is_configured)
+    if not enabled:
+        stt_reason = "voice_disabled"
+        tts_reason = "voice_disabled"
+    else:
+        stt_reason = None if stt_configured else "missing_provider_credentials"
+        tts_reason = None if tts_configured else "missing_provider_credentials"
+    return {
+        "enabled": enabled,
+        "ready": enabled and stt_configured and tts_configured,
+        "stt": {
+            "configured": stt_configured,
+            "provider": settings.voice_stt_provider,
+            "model": getattr(stt, "model", settings.voice_stt_model),
+            "reason": stt_reason,
+        },
+        "tts": {
+            "configured": tts_configured,
+            "provider": settings.voice_tts_provider,
+            "mode": getattr(tts, "output_mode", settings.voice_tts_provider),
+            "model": getattr(tts, "model", settings.voice_tts_model),
+            "voice": getattr(tts, "voice", settings.voice_tts_voice),
+            "reason": tts_reason,
         },
     }

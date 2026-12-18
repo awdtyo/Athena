@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { MockAthenaApi } from './api/mockApi';
 import { ApiError } from './api/errors';
@@ -15,6 +15,14 @@ import {
   makeReadiness,
   NOW_ISO,
 } from './test/fakes';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: undefined,
+  });
+});
 
 describe('App demo mode', () => {
   it('clearly labels demo mode, streams a synthetic reply and never calls fetch', async () => {
@@ -1135,6 +1143,311 @@ describe('App memory page', () => {
       expect(api.listMemories).toHaveBeenLastCalledWith(
         expect.objectContaining({ query: 'concise', status: 'active' }),
       ),
+    );
+  });
+});
+
+describe('App voice interaction', () => {
+  it('waits for an explicit click before capturing and completes a demo voice turn', async () => {
+    const user = userEvent.setup();
+    const api = new MockAthenaApi({
+      latencyMs: 0,
+      chunkDelayMs: 0,
+      now: () => new Date('2026-12-17T10:00:00.000Z'),
+    });
+    const voiceSpy = vi.spyOn(api, 'streamVoiceTurn');
+
+    render(<App api={api} />);
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+
+    const startButton = screen.getByRole('button', { name: 'Start voice input' });
+    expect(voiceSpy).not.toHaveBeenCalled();
+
+    await user.click(startButton);
+    expect(
+      await screen.findByRole('button', { name: 'Send voice recording' }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Message ATHENA')).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Send voice recording' }));
+
+    expect(
+      await screen.findByRole('article', { name: 'Your message' }),
+    ).toHaveTextContent(/Synthetic voice note/);
+    const assistant = await screen.findByRole('article', {
+      name: 'ATHENA message',
+    });
+    await waitFor(() =>
+      expect(assistant).toHaveTextContent(/synthetic demo response/i),
+    );
+    expect(voiceSpy).toHaveBeenCalledTimes(1);
+    expect(voiceSpy.mock.calls[0][0].audio).toBeInstanceOf(Blob);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Message ATHENA')).toBeEnabled(),
+    );
+  });
+
+  it('cancels a recording without sending audio', async () => {
+    const user = userEvent.setup();
+    const api = new MockAthenaApi({
+      latencyMs: 0,
+      chunkDelayMs: 0,
+      now: () => new Date('2026-12-17T10:00:00.000Z'),
+    });
+    const voiceSpy = vi.spyOn(api, 'streamVoiceTurn');
+
+    render(<App api={api} />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Start voice input' }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Send voice recording' }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel voice' }));
+
+    expect(
+      await screen.findByRole('button', { name: 'Start voice input' }),
+    ).toBeInTheDocument();
+    expect(voiceSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Message ATHENA')).toBeEnabled();
+  });
+
+  it('barge-in interrupts speaking playback and starts a new recording', async () => {
+    const user = userEvent.setup();
+    const api = new MockAthenaApi({
+      latencyMs: 0,
+      chunkDelayMs: 20,
+      now: () => new Date('2026-12-17T10:00:00.000Z'),
+    });
+    const voiceSpy = vi.spyOn(api, 'streamVoiceTurn');
+    const cancelSpy = vi.spyOn(api, 'cancelVoiceSession');
+
+    render(<App api={api} />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Start voice input' }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Send voice recording' }),
+    );
+
+    expect(
+      await screen.findByText('Speaking… press the microphone to interrupt'),
+    ).toBeInTheDocument();
+    const interrupt = await screen.findByRole('button', {
+      name: 'Interrupt and speak again',
+    });
+    expect(interrupt).toBeEnabled();
+    await user.click(interrupt);
+
+    expect(
+      await screen.findByRole('button', { name: 'Send voice recording' }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(cancelSpy).toHaveBeenCalledWith('demo-voice-session-1'),
+    );
+    expect(voiceSpy).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Cancel voice' }));
+    await screen.findByRole('button', { name: 'Start voice input' });
+    expect(voiceSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps text chat usable when speech-to-text is not configured', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.getReadiness.mockResolvedValue(
+      makeReadiness({
+        voiceSttConfigured: false,
+        voiceSttReason: 'missing_provider_credentials',
+      }),
+    );
+    api.streamMessage.mockImplementation(async (conversationId, _content, options) => {
+      options.onEvent({
+        type: 'start',
+        conversation_id: conversationId,
+        user_message_id: 'live-user-1',
+        assistant_message_id: 'live-assistant-1',
+      });
+      options.onEvent({ type: 'delta', text: 'Text chat still works.' });
+      options.onEvent({
+        type: 'done',
+        conversation_id: conversationId,
+        user_message_id: 'live-user-1',
+        assistant_message: {
+          ...fakeAssistantMessage,
+          id: 'live-assistant-1',
+          conversation_id: conversationId,
+          content: 'Text chat still works.',
+        },
+      });
+    });
+
+    render(<App api={api} />);
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+
+    const voiceButton = screen.getByRole('button', {
+      name: 'Voice input unavailable',
+    });
+    expect(voiceButton).toBeDisabled();
+    expect(
+      screen.getByText(/Speech-to-text is not configured on the backend/),
+    ).toBeInTheDocument();
+
+    const composer = screen.getByLabelText('Message ATHENA');
+    expect(composer).toBeEnabled();
+    await user.type(composer, 'Hello without voice');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    const assistant = await screen.findByRole('article', {
+      name: 'ATHENA message',
+    });
+    expect(assistant).toHaveTextContent('Text chat still works.');
+    expect(api.streamMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('records live audio only after pressing start and surfaces a TTS fallback notice', async () => {
+    const user = userEvent.setup();
+    const stopTrack = vi.fn();
+    const getUserMedia = vi.fn(async () => ({
+      getTracks: () => [{ stop: stopTrack }],
+    }));
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+
+      constructor(
+        _stream: unknown,
+        options?: { mimeType?: string },
+      ) {
+        if (options?.mimeType) {
+          this.mimeType = options.mimeType;
+        }
+      }
+
+      start(): void {
+        this.state = 'recording';
+      }
+
+      stop(): void {
+        this.state = 'inactive';
+        this.ondataavailable?.({
+          data: new Blob(['live-synthetic-audio'], { type: this.mimeType }),
+        });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+
+    const api = new FakeAthenaApi('live');
+    const transcriptText = 'Live synthetic transcript.';
+    const finalAssistant = {
+      ...fakeAssistantMessage,
+      id: 'voice-assistant-1',
+      conversation_id: fakeConversation.id,
+      content: 'Live synthetic reply.',
+    };
+    const userMessage = {
+      id: 'voice-user-1',
+      conversation_id: fakeConversation.id,
+      role: 'user' as const,
+      content: transcriptText,
+      status: 'complete' as const,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    api.streamVoiceTurn.mockImplementation(async (options) => {
+      options.onEvent({
+        type: 'session',
+        session_id: 'voice-1',
+        conversation_id: null,
+        tts: {
+          provider: 'groq',
+          mode: 'server',
+          model: 'canopylabs/orpheus-v1-english',
+          voice: 'autumn',
+        },
+        max_session_seconds: 90,
+        max_recording_seconds: 60,
+      });
+      options.onEvent({ type: 'state', state: 'transcribing' });
+      options.onEvent({
+        type: 'transcript',
+        text: transcriptText,
+        conversation_id: fakeConversation.id,
+      });
+      options.onEvent({ type: 'state', state: 'thinking' });
+      options.onEvent({
+        type: 'turn',
+        conversation_id: fakeConversation.id,
+        user_message: userMessage,
+        assistant_message: {
+          ...finalAssistant,
+          content: '',
+          status: 'streaming',
+        },
+      });
+      options.onEvent({
+        type: 'assistant',
+        conversation_id: fakeConversation.id,
+        assistant_message_id: finalAssistant.id,
+        delta: 'Live synthetic reply.',
+      });
+      options.onEvent({
+        type: 'done',
+        session_id: 'voice-1',
+        conversation_id: fakeConversation.id,
+        user_message_id: userMessage.id,
+        assistant_message: finalAssistant,
+        timings: {
+          stt_ms: 80,
+          llm_ms: 240,
+          tts_first_chunk_ms: null,
+          total_ms: 360,
+        },
+        speech_error: {
+          code: 'tts_failed',
+          message: 'Speech output was unavailable.',
+        },
+      });
+    });
+
+    render(<App api={api} />);
+    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    expect(getUserMedia).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Start voice input' }));
+    expect(
+      await screen.findByRole('button', { name: 'Send voice recording' }),
+    ).toBeInTheDocument();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Send voice recording' }));
+
+    const assistant = await screen.findByRole('article', {
+      name: 'ATHENA message',
+    });
+    expect(assistant).toHaveTextContent('Live synthetic reply.');
+    expect(api.streamVoiceTurn).toHaveBeenCalledTimes(1);
+    expect(api.streamVoiceTurn.mock.calls[0][0].audio).toBeInstanceOf(Blob);
+    expect(api.streamVoiceTurn.mock.calls[0][0].conversationId).toBeNull();
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByText(
+        /Spoken audio was unavailable; the assistant reply is shown/,
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByLabelText('Message ATHENA')).toBeEnabled(),
     );
   });
 });

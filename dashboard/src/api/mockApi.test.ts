@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MockAthenaApi } from './mockApi';
-import type { ChatStreamEvent, TaskCategory } from './types';
+import type { ChatStreamEvent, TaskCategory, VoiceStreamEvent } from './types';
 
 const fixedNow = () => new Date('2026-12-17T10:00:00.000Z');
 
@@ -497,4 +497,111 @@ describe('MockAthenaApi', () => {
       code: 'model_not_found',
     });
   });
+  it('advertises synthetic voice readiness and streams a full voice turn', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, chunkDelayMs: 0, now: fixedNow });
+    const readiness = await api.getReadiness();
+    expect(readiness.checks.voice).toMatchObject({
+      enabled: true,
+      ready: true,
+      stt: { configured: true, provider: 'demo' },
+      tts: { configured: true, provider: 'browser', mode: 'browser' },
+    });
+
+    const conversation = await api.createConversation();
+    const events: VoiceStreamEvent[] = [];
+    await api.streamVoiceTurn({
+      audio: new Blob(['synthetic audio'], { type: 'audio/webm' }),
+      conversationId: conversation.id,
+      taskCategory: 'reasoning',
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(events[0]).toMatchObject({
+      type: 'session',
+      tts: { mode: 'browser' },
+      max_session_seconds: 90,
+      max_recording_seconds: 60,
+    });
+    expect(events[1]).toEqual({ type: 'state', state: 'transcribing' });
+    const transcript = events.find((event) => event.type === 'transcript');
+    expect(transcript).toMatchObject({
+      type: 'transcript',
+      text: expect.stringMatching(/synthetic voice note/i),
+    });
+    expect(events.some((event) => event.type === 'state' && event.state === 'thinking')).toBe(
+      true,
+    );
+    expect(events.some((event) => event.type === 'turn')).toBe(true);
+    expect(events.some((event) => event.type === 'assistant')).toBe(true);
+    expect(
+      events.some((event) => event.type === 'speech' && event.kind === 'browser'),
+    ).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: 'done',
+      timings: {
+        stt_ms: 120,
+        llm_ms: 420,
+        tts_first_chunk_ms: 180,
+        total_ms: 900,
+      },
+    });
+
+    const { messages } = await api.getMessages(conversation.id);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({
+      role: 'user',
+      content: expect.stringMatching(/synthetic voice note/i),
+    });
+    expect(messages[1]).toMatchObject({ role: 'assistant', status: 'complete' });
+  });
+
+  it('cancels a synthetic voice session and preserves the partial reply', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, chunkDelayMs: 5, now: fixedNow });
+    const conversation = await api.createConversation();
+    const events: VoiceStreamEvent[] = [];
+
+    await api.streamVoiceTurn({
+      audio: new Blob(['synthetic audio'], { type: 'audio/webm' }),
+      conversationId: conversation.id,
+      onEvent: (event) => {
+        events.push(event);
+        if (event.type === 'session') {
+          void api.cancelVoiceSession(event.session_id);
+        }
+      },
+    });
+
+    expect(events.some((event) => event.type === 'cancelled')).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: 'cancelled',
+      reason: 'cancelled',
+      assistant_message: { status: 'cancelled' },
+    });
+  });
+
+  it('rejects empty voice audio, missing conversations and unknown tasks', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    await expect(
+      api.streamVoiceTurn({
+        audio: new Blob([], { type: 'audio/webm' }),
+        onEvent: () => undefined,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'empty_audio' });
+    await expect(
+      api.streamVoiceTurn({
+        audio: new Blob(['audio'], { type: 'audio/webm' }),
+        conversationId: 'missing',
+        onEvent: () => undefined,
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'conversation_not_found' });
+    await expect(
+      api.streamVoiceTurn({
+        audio: new Blob(['audio'], { type: 'audio/webm' }),
+        taskCategory: 'unknown_task' as TaskCategory,
+        onEvent: () => undefined,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'invalid_task_category' });
+  });
+
 });

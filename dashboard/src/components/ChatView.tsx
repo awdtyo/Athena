@@ -6,6 +6,11 @@ import { BrandMark } from './Icons';
 import { Composer } from './Composer';
 import { MessageList, MessageSkeleton } from './Messages';
 import { RoutingControls } from './RoutingControls';
+import {
+  VoiceMicButton,
+  VoiceStatus,
+  type VoiceControlsProps,
+} from './VoiceControls';
 import type { RoutingControlsProps } from './RoutingControls';
 
 interface ChatViewProps {
@@ -18,6 +23,7 @@ interface ChatViewProps {
   unavailableReason: string | null;
   chatError: ChatErrorState | null;
   routing: RoutingControlsProps;
+  voice: VoiceControlsProps;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryMessages: () => void;
@@ -36,6 +42,7 @@ export function ChatView({
   unavailableReason,
   chatError,
   routing,
+  voice,
   onSend,
   onStop,
   onRetryMessages,
@@ -44,6 +51,7 @@ export function ChatView({
   onDismissChatError,
 }: ChatViewProps) {
   const [draft, setDraft] = useState('');
+  const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
 
@@ -110,6 +118,7 @@ export function ChatView({
               onDismiss={onDismissChatError}
             />
           )}
+          <VoiceStatus {...voice} />
           <RoutingControls variant="thread" {...routing} />
           <Composer
             variant="thread"
@@ -121,6 +130,8 @@ export function ChatView({
             isStarting={isStarting}
             disabled={!canChat}
             unavailableReason={unavailableReason}
+            voiceSlot={<VoiceMicButton {...voice} />}
+            voiceActive={voiceActive}
           />
         </div>
       </div>

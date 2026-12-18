@@ -96,6 +96,20 @@ export function App({ api }: AppProps) {
         : provider
           ? `The backend reports ${provider.provider} / ${provider.model}, but it has no provider credentials. Add a provider key to the backend environment and restart it to enable chat.`
           : '';
+  const voiceProps = {
+    state: app.voiceState,
+    level: app.voiceLevel,
+    transcript: app.voiceTranscript,
+    notice: app.voiceNotice,
+    error: app.voiceError,
+    ttsMode: app.voiceTtsMode,
+    timings: app.voiceTimings,
+    canUseVoice: app.canUseVoice,
+    unavailableReason: app.voiceUnavailableReason,
+    onPress: app.onVoicePress,
+    onCancel: app.cancelVoiceInput,
+    onDismissError: app.dismissVoiceError,
+  };
   const routingProps = {
     intelligence: app.intelligence,
     intelligenceStatus: app.intelligenceStatus,
@@ -292,6 +306,7 @@ export function App({ api }: AppProps) {
               unavailableReason={app.chatUnavailableReason}
               chatError={app.chatError}
               routing={routingProps}
+              voice={voiceProps}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -310,6 +325,7 @@ export function App({ api }: AppProps) {
               isStarting={app.isStarting}
               chatError={app.chatError}
               routing={routingProps}
+              voice={voiceProps}
               focusSignal={app.focusComposerNonce}
               onSend={(content) => {
                 void app.sendMessage(content);

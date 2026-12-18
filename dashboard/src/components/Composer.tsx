@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { SendIcon, StopIcon } from './Icons';
 
 interface ComposerProps {
@@ -15,6 +15,10 @@ interface ComposerProps {
   autoFocus?: boolean;
   focusSignal?: number;
   maxLength?: number;
+  /** Rendered inside the composer action row (for example the voice button). */
+  voiceSlot?: ReactNode;
+  /** Disable text entry while a voice turn is capturing or playing. */
+  voiceActive?: boolean;
 }
 
 export function Composer({
@@ -30,6 +34,8 @@ export function Composer({
   autoFocus = false,
   focusSignal,
   maxLength = 8000,
+  voiceSlot,
+  voiceActive = false,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputId = useId();
@@ -45,20 +51,23 @@ export function Composer({
     textarea.style.height = `${Math.max(nextHeight, 24)}px`;
   }, [value]);
 
-  useEffect(() => {
-    if (autoFocus && !disabled) {
-      textareaRef.current?.focus();
-    }
-  }, [autoFocus, disabled]);
+  const inputDisabled = disabled || voiceActive;
 
   useEffect(() => {
-    if (focusSignal !== undefined && !disabled) {
+    if (autoFocus && !inputDisabled) {
       textareaRef.current?.focus();
     }
-  }, [focusSignal, disabled]);
+  }, [autoFocus, inputDisabled]);
+
+  useEffect(() => {
+    if (focusSignal !== undefined && !inputDisabled) {
+      textareaRef.current?.focus();
+    }
+  }, [focusSignal, inputDisabled]);
 
   const trimmed = value.trim();
-  const submitDisabled = disabled || isStarting || isStreaming || trimmed.length === 0;
+  const submitDisabled =
+    inputDisabled || isStarting || isStreaming || trimmed.length === 0;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -78,8 +87,9 @@ export function Composer({
   };
 
   const showCount = value.length > maxLength * 0.8;
-  const hintText =
-    disabled && unavailableReason
+  const hintText = voiceActive
+    ? 'Voice interaction in progress — text input is paused until it finishes.'
+    : disabled && unavailableReason
       ? unavailableReason
       : isStreaming
         ? 'ATHENA is replying — press Stop to cancel.'
@@ -87,7 +97,11 @@ export function Composer({
 
   return (
     <form className={`composer composer--${variant}`} onSubmit={handleSubmit}>
-      <div className={`composer-box ${disabled ? 'is-disabled' : ''}`}>
+      <div
+        className={`composer-box ${inputDisabled ? 'is-disabled' : ''} ${
+          voiceActive ? 'is-voice-active' : ''
+        }`}
+      >
         <label htmlFor={inputId} className="sr-only">
           Message ATHENA
         </label>
@@ -98,13 +112,20 @@ export function Composer({
           rows={1}
           value={value}
           maxLength={maxLength}
-          placeholder={disabled ? 'Chat is unavailable' : 'Write a message to ATHENA…'}
-          disabled={disabled}
+          placeholder={
+            voiceActive
+              ? 'Voice interaction in progress…'
+              : disabled
+                ? 'Chat is unavailable'
+                : 'Write a message to ATHENA…'
+          }
+          disabled={inputDisabled}
           aria-describedby={hintId}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
         />
         <div className="composer-controls">
+          {voiceSlot}
           {isStreaming ? (
             <button type="button" className="stop-button" onClick={onStop}>
               <StopIcon size={13} />

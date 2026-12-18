@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './errors';
 import { LiveAthenaApi } from './liveApi';
-import type { ChatStreamEvent, Conversation, Message } from './types';
+import type {
+  ChatStreamEvent,
+  Conversation,
+  Message,
+  VoiceStreamEvent,
+} from './types';
 
 const conversation: Conversation = {
   id: 'conv-1',
@@ -866,4 +871,193 @@ describe('LiveAthenaApi', () => {
       message: 'Selected model is unavailable.',
     });
   });
+  it('posts raw voice audio and parses the typed speech SSE pipeline', async () => {
+    const encoder = new TextEncoder();
+    const userMessage: Message = {
+      id: 'msg-user',
+      conversation_id: 'conv-1',
+      role: 'user',
+      content: 'Synthetic voice transcript.',
+      status: 'complete',
+      created_at: '2026-12-17T10:00:00.000Z',
+      updated_at: '2026-12-17T10:00:00.000Z',
+    };
+    const voiceAssistant: Message = {
+      ...assistantMessage,
+      content: 'A spoken synthetic reply.',
+    };
+    const frames = [
+      `event: session\ndata: ${JSON.stringify({
+        session_id: 'voice-1',
+        conversation_id: 'conv-1',
+        tts: {
+          provider: 'browser',
+          mode: 'browser',
+          model: 'browser-speech-synthesis',
+          voice: 'autumn',
+        },
+        max_session_seconds: 90,
+        max_recording_seconds: 60,
+      })}\n\n`,
+      `event: state\ndata: ${JSON.stringify({ state: 'transcribing' })}\n\n`,
+      `event: transcript\ndata: ${JSON.stringify({
+        text: 'Synthetic voice transcript.',
+        conversation_id: 'conv-1',
+      })}\n\n`,
+      `event: state\ndata: ${JSON.stringify({ state: 'thinking' })}\n\n`,
+      `event: turn\ndata: ${JSON.stringify({
+        conversation_id: 'conv-1',
+        user_message: userMessage,
+        assistant_message: { ...voiceAssistant, content: '' },
+        task_category: 'coding',
+      })}\n\n`,
+      `event: assistant\ndata: ${JSON.stringify({
+        conversation_id: 'conv-1',
+        assistant_message_id: 'msg-assistant',
+        delta: 'A spoken ',
+      })}\n\n`,
+      `event: state\ndata: ${JSON.stringify({ state: 'speaking' })}\n\n`,
+      `event: speech\ndata: ${JSON.stringify({
+        kind: 'browser',
+        index: 0,
+        text: 'A spoken synthetic reply.',
+        voice: 'autumn',
+      })}\n\n`,
+      `event: speech\ndata: ${JSON.stringify({
+        kind: 'server',
+        index: 1,
+        media_type: 'audio/wav',
+        audio_base64: 'c3ludGhldGlj',
+      })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({
+        session_id: 'voice-1',
+        conversation_id: 'conv-1',
+        user_message_id: 'msg-user',
+        assistant_message: voiceAssistant,
+        timings: {
+          stt_ms: 120,
+          llm_ms: 420,
+          tts_first_chunk_ms: 180,
+          total_ms: 900,
+        },
+        speech_error: {
+          code: 'tts_failed',
+          message: 'Optional speech was unavailable.',
+        },
+      })}\n\n`,
+    ].join('');
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(frames));
+        controller.close();
+      },
+    });
+    const { fetchImpl, calls } = createFetch(async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+    const audio = new Blob(['synthetic audio'], { type: 'audio/webm' });
+    const events: VoiceStreamEvent[] = [];
+
+    await api.streamVoiceTurn({
+      audio,
+      conversationId: 'conv/1',
+      taskCategory: 'coding',
+      temporaryModelKey: 'test-smart',
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(calls[0].url).toBe(
+      'http://127.0.0.1:8000/voice/turns?conversation_id=conv%2F1&task_category=coding&temporary_model_key=test-smart',
+    );
+    expect(calls[0].init.method).toBe('POST');
+    expect(calls[0].init.body).toBe(audio);
+    expect(new Headers(calls[0].init.headers).get('Content-Type')).toBe(
+      'audio/webm',
+    );
+    expect(new Headers(calls[0].init.headers).get('Accept')).toBe(
+      'text/event-stream',
+    );
+    expect(events.map((event) => event.type)).toEqual([
+      'session',
+      'state',
+      'transcript',
+      'state',
+      'turn',
+      'assistant',
+      'state',
+      'speech',
+      'speech',
+      'done',
+    ]);
+    expect(events[0]).toMatchObject({
+      type: 'session',
+      session_id: 'voice-1',
+      tts: { mode: 'browser', voice: 'autumn' },
+    });
+    expect(events[7]).toMatchObject({
+      type: 'speech',
+      kind: 'browser',
+      text: 'A spoken synthetic reply.',
+    });
+    expect(events[8]).toMatchObject({
+      type: 'speech',
+      kind: 'server',
+      media_type: 'audio/wav',
+      audio_base64: 'c3ludGhldGlj',
+    });
+    expect(events[9]).toMatchObject({
+      type: 'done',
+      assistant_message: { content: 'A spoken synthetic reply.' },
+      timings: { stt_ms: 120, total_ms: 900 },
+      speech_error: { code: 'tts_failed' },
+    });
+  });
+
+  it('rejects malformed voice events and cancels an owner-bound session', async () => {
+    const encoder = new TextEncoder();
+    const malformed = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: state\ndata: ${JSON.stringify({ state: 'listening' })}\n\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+    const { fetchImpl, calls } = createFetch(async (url) =>
+      url.includes('/voice/sessions/')
+        ? jsonResponse({ session_id: 'voice/1', cancelled: true })
+        : new Response(malformed, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    await expect(
+      api.streamVoiceTurn({
+        audio: new Blob(['audio'], { type: 'audio/webm' }),
+        onEvent: () => undefined,
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_stream' });
+
+    const cancelled = await api.cancelVoiceSession('voice/1');
+    expect(cancelled).toEqual({ session_id: 'voice/1', cancelled: true });
+    expect(calls[1].url).toBe(
+      'http://127.0.0.1:8000/voice/sessions/voice%2F1',
+    );
+    expect(calls[1].init.method).toBe('DELETE');
+  });
+
 });

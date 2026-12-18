@@ -25,7 +25,10 @@ import type {
   RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
+  StreamVoiceTurnOptions,
   TaskRouteInfo,
+  VoiceCancelResponse,
+  VoiceStreamEvent,
 } from './types';
 import { ApiError, createAbortError } from './errors';
 
@@ -159,6 +162,8 @@ export class MockAthenaApi implements AthenaApi {
   private sequence = 0;
   private memorySequence = 0;
   private historySequence = 0;
+  private voiceSequence = 0;
+  private readonly cancelledVoiceSessions = new Set<string>();
 
   constructor(options: MockAthenaApiOptions = {}) {
     this.latencyMs = options.latencyMs ?? 140;
@@ -594,6 +599,24 @@ export class MockAthenaApi implements AthenaApi {
           provider: 'demo',
           model: 'synthetic-preview',
           reason: null,
+        },
+        voice: {
+          enabled: true,
+          ready: true,
+          stt: {
+            configured: true,
+            provider: 'demo',
+            model: 'synthetic-transcription',
+            reason: null,
+          },
+          tts: {
+            configured: true,
+            provider: 'browser',
+            mode: 'browser',
+            model: 'browser-speech-synthesis',
+            voice: 'synthetic',
+            reason: null,
+          },
         },
       },
     };
@@ -1159,4 +1182,252 @@ export class MockAthenaApi implements AthenaApi {
       assistant_message: cloneMessage(assistantMessage),
     });
   }
+  async streamVoiceTurn(options: StreamVoiceTurnOptions): Promise<void> {
+    const { signal, onEvent } = options;
+    await abortableDelay(this.latencyMs, signal);
+
+    let conversationId = options.conversationId ?? null;
+    let conversation: Conversation | undefined;
+    if (conversationId) {
+      conversation = this.conversations.get(conversationId);
+      if (!conversation) {
+        throw new ApiError({
+          status: 404,
+          code: 'conversation_not_found',
+          message: 'Conversation not found.',
+        });
+      }
+    } else {
+      this.sequence += 1;
+      const timestamp = this.now().toISOString();
+      conversation = {
+        id: `demo-conversation-${this.sequence}`,
+        title: 'New conversation',
+        override_model_key: null,
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+      this.conversations.set(conversation.id, conversation);
+      this.messages.set(conversation.id, []);
+      conversationId = conversation.id;
+    }
+
+    const taskCategory = options.taskCategory ?? 'everyday_conversation';
+    if (!(DEMO_TASK_CATEGORIES as readonly string[]).includes(taskCategory)) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_task_category',
+        message: 'Unknown task category.',
+      });
+    }
+    if (!options.audio || options.audio.size === 0) {
+      throw new ApiError({
+        status: 422,
+        code: 'empty_audio',
+        message: 'Audio recording is empty.',
+      });
+    }
+
+    const route = this.selectDemoRoute(
+      taskCategory,
+      options.temporaryModelKey ?? null,
+      conversation.override_model_key ?? null,
+    );
+
+    this.voiceSequence += 1;
+    const sessionId = `demo-voice-session-${this.voiceSequence}`;
+    const emit = (event: VoiceStreamEvent): void => {
+      if (!signal?.aborted && !this.cancelledVoiceSessions.has(sessionId)) {
+        onEvent(event);
+      }
+    };
+
+    emit({
+      type: 'session',
+      session_id: sessionId,
+      conversation_id: options.conversationId ?? null,
+      tts: {
+        provider: 'browser',
+        mode: 'browser',
+        model: 'browser-speech-synthesis',
+        voice: 'synthetic',
+      },
+      max_session_seconds: 90,
+      max_recording_seconds: 60,
+    });
+    emit({ type: 'state', state: 'transcribing' });
+    await abortableDelay(this.chunkDelayMs, signal);
+
+    const transcript =
+      'Synthetic voice note asking ATHENA to organize a small demo plan.';
+    emit({
+      type: 'transcript',
+      text: transcript,
+      conversation_id: conversationId,
+    });
+    emit({ type: 'state', state: 'thinking' });
+
+    const messageList = this.messages.get(conversationId) ?? [];
+    this.messages.set(conversationId, messageList);
+    this.sequence += 1;
+    const timestamp = this.now().toISOString();
+    const userMessage: Message = {
+      id: `demo-user-${this.sequence}`,
+      conversation_id: conversationId,
+      role: 'user',
+      content: transcript,
+      status: 'complete',
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    const assistantMessage: Message = {
+      id: `demo-assistant-${this.sequence}`,
+      conversation_id: conversationId,
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      model_key: route.model.key,
+      provider_id: route.model.provider,
+      model_id: route.model.model_id,
+      route_mode: route.routeMode,
+      task_category: taskCategory,
+      fallback_used: false,
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    emit({
+      type: 'turn',
+      conversation_id: conversationId,
+      user_message: cloneMessage(userMessage),
+      assistant_message: cloneMessage(assistantMessage),
+      task_category: taskCategory,
+    });
+
+    const reply = syntheticReply(transcript);
+    const words = reply.match(/\S+\s*/g) ?? [reply];
+    let accumulated = '';
+    let accumulatedSentence = '';
+    let speechIndex = 0;
+    let speakingSent = false;
+
+    try {
+      for (const word of words) {
+        await abortableDelay(this.chunkDelayMs, signal);
+        if (this.cancelledVoiceSessions.has(sessionId)) {
+          break;
+        }
+        accumulated += word;
+        accumulatedSentence += word;
+        emit({
+          type: 'assistant',
+          conversation_id: conversationId,
+          assistant_message_id: assistantMessage.id,
+          delta: word,
+        });
+        assistantMessage.content = accumulated;
+        if (
+          accumulatedSentence.trim().length >= 60 ||
+          /[.!?]\s*$/.test(accumulatedSentence.trim())
+        ) {
+          const speechText = accumulatedSentence.trim();
+          accumulatedSentence = '';
+          if (speechText) {
+            if (!speakingSent) {
+              speakingSent = true;
+              emit({ type: 'state', state: 'speaking' });
+            }
+            emit({
+              type: 'speech',
+              kind: 'browser',
+              index: speechIndex,
+              text: speechText,
+              voice: 'synthetic',
+            });
+            speechIndex += 1;
+          }
+        }
+      }
+      const remainingSpeech = accumulatedSentence.trim();
+      if (remainingSpeech) {
+        if (!speakingSent) {
+          speakingSent = true;
+          emit({ type: 'state', state: 'speaking' });
+        }
+        emit({
+          type: 'speech',
+          kind: 'browser',
+          index: speechIndex,
+          text: remainingSpeech,
+          voice: 'synthetic',
+        });
+      }
+    } catch (error) {
+      const cancelled = this.cancelledVoiceSessions.has(sessionId);
+      if (cancelled) {
+        assistantMessage.status = 'cancelled';
+        assistantMessage.updated_at = this.now().toISOString();
+        emit({
+          type: 'cancelled',
+          session_id: sessionId,
+          conversation_id: conversationId,
+          reason: 'cancelled',
+          assistant_message: cloneMessage(assistantMessage),
+        });
+        this.cancelledVoiceSessions.delete(sessionId);
+        return;
+      }
+      throw error;
+    }
+
+    if (this.cancelledVoiceSessions.has(sessionId)) {
+      assistantMessage.content = accumulated;
+      assistantMessage.status = 'cancelled';
+      assistantMessage.updated_at = this.now().toISOString();
+      onEvent({
+        type: 'cancelled',
+        session_id: sessionId,
+        conversation_id: conversationId,
+        reason: 'cancelled',
+        assistant_message: cloneMessage(assistantMessage),
+      });
+      this.cancelledVoiceSessions.delete(sessionId);
+      return;
+    }
+
+    const finishedAt = this.now().toISOString();
+    assistantMessage.content = accumulated;
+    assistantMessage.status = 'complete';
+    assistantMessage.updated_at = finishedAt;
+    if (conversation.title === 'New conversation') {
+      conversation.title = deriveTitle(transcript);
+    }
+    conversation.updated_at = finishedAt;
+    userMessage.updated_at = finishedAt;
+    messageList.push(userMessage, assistantMessage);
+    this.cancelledVoiceSessions.delete(sessionId);
+
+    emit({
+      type: 'done',
+      session_id: sessionId,
+      conversation_id: conversationId,
+      user_message_id: userMessage.id,
+      assistant_message: cloneMessage(assistantMessage),
+      timings: {
+        stt_ms: 120,
+        llm_ms: 420,
+        tts_first_chunk_ms: 180,
+        total_ms: 900,
+      },
+    });
+  }
+
+  async cancelVoiceSession(
+    sessionId: string,
+    options: RequestOptions = {},
+  ): Promise<VoiceCancelResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.cancelledVoiceSessions.add(sessionId);
+    return { session_id: sessionId, cancelled: true };
+  }
+
 }

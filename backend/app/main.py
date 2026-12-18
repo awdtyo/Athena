@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend import __version__
 from backend.app.config import Settings
+from backend.app.conversation_turns import ConversationTurnService
 from backend.app.db import Database
 from backend.app.errors import APIError, error_payload, error_response
 from backend.app.logging_config import configure_logging, request_id_var
@@ -31,11 +32,22 @@ from backend.app.repositories import (
     ConversationRepository,
     SessionRepository,
 )
-from backend.app.routes import auth, conversations, health, intelligence, memories
+from backend.app.routes import (
+    auth,
+    conversations,
+    health,
+    intelligence,
+    memories,
+    voice,
+)
 from backend.app.routing import ModelRouter
 from backend.app.routing_repository import RoutingRepository
 from backend.llm import LLMProvider, build_provider
 from backend.llm.registry import ModelRegistry, ModelRegistryError
+from backend.voice.base import STTAdapter, TTSAdapter
+from backend.voice.factory import build_stt_adapter, build_tts_adapter
+from backend.voice.pipeline import VoicePipeline
+from backend.voice.sessions import VoiceSessionManager
 
 
 def create_app(
@@ -44,6 +56,8 @@ def create_app(
     *,
     model_registry: ModelRegistry | None = None,
     providers: dict[str, LLMProvider] | None = None,
+    voice_stt_adapter: STTAdapter | None = None,
+    voice_tts_adapter: TTSAdapter | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -121,6 +135,35 @@ def create_app(
             provider
             if provider is not None
             else build_provider(settings)
+        )
+        app.state.conversation_turns = ConversationTurnService(
+            settings=settings,
+            repository=conversation_repository,
+            model_router=app.state.model_router,
+            memory_service=app.state.memory_service,
+            identity_prompt=app.state.identity_prompt,
+        )
+        app.state.voice_stt = (
+            voice_stt_adapter
+            if voice_stt_adapter is not None
+            else build_stt_adapter(settings)
+        )
+        app.state.voice_tts = (
+            voice_tts_adapter
+            if voice_tts_adapter is not None
+            else build_tts_adapter(settings)
+        )
+        app.state.voice_sessions = VoiceSessionManager(
+            max_active_sessions=settings.voice_max_active_sessions,
+            max_session_seconds=settings.voice_max_session_seconds,
+        )
+        app.state.voice_pipeline = VoicePipeline(
+            settings=settings,
+            stt=app.state.voice_stt,
+            tts=app.state.voice_tts,
+            sessions=app.state.voice_sessions,
+            conversation_turns=app.state.conversation_turns,
+            conversations_repository=conversation_repository,
         )
         logger.info(
             "startup_complete",
@@ -221,4 +264,5 @@ def create_app(
     app.include_router(conversations.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
+    app.include_router(voice.router)
     return app

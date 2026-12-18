@@ -17,6 +17,9 @@ import type {
   ReadyResponse,
   RoutingMode,
   TaskCategory,
+  VoiceState,
+  VoiceStreamEvent,
+  VoiceTimings,
 } from '../api/types';
 import {
   ApiError,
@@ -25,6 +28,14 @@ import {
   isPermissionDenied,
   permissionDeniedMessage,
 } from '../api/errors';
+import {
+  DEFAULT_MAX_RECORDING_SECONDS,
+  createVoiceRecorder,
+  getVoiceCaptureSupport,
+  voiceCaptureErrorMessage,
+  type VoiceRecorder,
+} from '../lib/voiceRecorder';
+import { VoicePlayback } from '../lib/voicePlayback';
 
 export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'error';
 export type ConnectionStatus = 'checking' | 'online' | 'offline';
@@ -144,6 +155,14 @@ export function useAthenaApp(api: AthenaApi) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceTranscript, setVoiceTranscript] = useState<string | null>(null);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceTtsMode, setVoiceTtsMode] = useState<'browser' | 'server' | null>(null);
+  const [voiceTimings, setVoiceTimings] = useState<VoiceTimings | null>(null);
+
   const operationRef = useRef(0);
   const streamAbortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
@@ -152,8 +171,187 @@ export function useAthenaApp(api: AthenaApi) {
   const memoryRequestRef = useRef(0);
   const memoryDetailRequestRef = useRef(0);
   const selectedMemoryIdRef = useRef<string | null>(null);
+  const voiceStateRef = useRef<VoiceState>('idle');
+  const voiceRecorderRef = useRef<VoiceRecorder | null>(null);
+  const voicePlaybackRef = useRef<VoicePlayback | null>(null);
+  const voiceAbortRef = useRef<AbortController | null>(null);
+  const voiceOperationRef = useRef(0);
+  const voiceSessionIdRef = useRef<string | null>(null);
+  const voiceAwaitingPlaybackRef = useRef(false);
+  const voiceAssistantMessageRef = useRef<string | null>(null);
+  const voiceDiscardOptimisticRef = useRef<(() => void) | null>(null);
+  const bargeInTimerRef = useRef<number | null>(null);
+  const finishVoiceCaptureRef = useRef<(operation: number) => Promise<void>>(
+    async () => undefined,
+  );
+  const finishVoiceIfReadyRef = useRef<(operation?: number) => void>(() => undefined);
+
+  const updateVoiceState = useCallback((next: VoiceState) => {
+    voiceStateRef.current = next;
+    setVoiceState(next);
+  }, []);
+
+  const stopVoiceResources = useCallback(
+    (cancelRemote = true, discardOptimistic = true) => {
+      if (bargeInTimerRef.current !== null) {
+        window.clearTimeout(bargeInTimerRef.current);
+        bargeInTimerRef.current = null;
+      }
+      voiceOperationRef.current += 1;
+      if (discardOptimistic) {
+        voiceDiscardOptimisticRef.current?.();
+      }
+      voiceDiscardOptimisticRef.current = null;
+      voiceAwaitingPlaybackRef.current = false;
+      voiceAssistantMessageRef.current = null;
+      voiceAbortRef.current?.abort();
+      voiceAbortRef.current = null;
+      const sessionId = voiceSessionIdRef.current;
+      voiceSessionIdRef.current = null;
+      if (cancelRemote && sessionId) {
+        void api.cancelVoiceSession(sessionId).catch(() => {
+          // The session may already have finished or the session ended.
+        });
+      }
+      voicePlaybackRef.current?.stop();
+      const recorder = voiceRecorderRef.current;
+      voiceRecorderRef.current = null;
+      if (recorder) {
+        void recorder.cancel();
+      }
+    },
+    [api],
+  );
+
+  const resetVoiceUi = useCallback(() => {
+    if (bargeInTimerRef.current !== null) {
+      window.clearTimeout(bargeInTimerRef.current);
+      bargeInTimerRef.current = null;
+    }
+    voiceStateRef.current = 'idle';
+    setVoiceState('idle');
+    setVoiceError(null);
+    setVoiceNotice(null);
+    setVoiceTranscript(null);
+    setVoiceLevel(0);
+    setVoiceTtsMode(null);
+    setVoiceTimings(null);
+  }, []);
+
+  const markVoiceReplyInterrupted = useCallback(() => {
+    const assistantMessageId = voiceAssistantMessageRef.current;
+    if (!assistantMessageId) {
+      return;
+    }
+    voiceAssistantMessageRef.current = null;
+    const cancelledAt = new Date().toISOString();
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.id === assistantMessageId && message.status === 'streaming'
+          ? { ...message, status: 'cancelled', updated_at: cancelledAt }
+          : message,
+      ),
+    );
+  }, []);
+
+  const updateConversationAfterSend = useCallback(
+    (conversationId: string, content: string) => {
+      const nowIso = new Date().toISOString();
+      setConversations((previous) =>
+        sortConversations(
+          previous.map((conversation) =>
+            conversation.id === conversationId
+              ? {
+                  ...conversation,
+                  title:
+                    conversation.title === 'New conversation'
+                      ? deriveConversationTitle(content)
+                      : conversation.title,
+                  updated_at: nowIso,
+                }
+              : conversation,
+          ),
+        ),
+      );
+    },
+    [],
+  );
+
+  const providerReady = readiness?.checks.llm_provider.configured === true;
+  const databaseReady = readiness?.checks.database.ok === true;
+  const authConfigured =
+    readiness === null ? null : readiness.checks.auth.configured;
+  const providerReason = readiness?.checks.llm_provider.reason ?? null;
+  const canChat =
+    api.mode === 'demo' ||
+    (connectionStatus === 'online' && providerReady && databaseReady);
+
+  let chatUnavailableReason: string | null = null;
+  if (!canChat) {
+    if (connectionStatus === 'checking') {
+      chatUnavailableReason = 'Checking backend connection…';
+    } else if (connectionStatus === 'offline') {
+      chatUnavailableReason = 'The backend is unreachable. Retry the connection to continue.';
+    } else if (!databaseReady) {
+      chatUnavailableReason = 'Backend storage is unavailable. Retry shortly.';
+    } else if (!providerReady) {
+      if (providerReason === 'invalid_model_registry') {
+        chatUnavailableReason =
+          'The backend model registry is invalid. Fix config/models.yaml and restart the backend to chat.';
+      } else if (providerReason === 'no_enabled_model') {
+        chatUnavailableReason =
+          'No enabled model is available in the backend registry. Enable a model and restart the backend to chat.';
+      } else if (providerReason === 'missing_provider_credentials') {
+        chatUnavailableReason =
+          'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
+      } else {
+        chatUnavailableReason =
+          'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
+      }
+    } else {
+      chatUnavailableReason = 'Chat is unavailable right now.';
+    }
+  }
+
+  const voiceCheck = readiness?.checks.voice;
+  const voiceCaptureSupport =
+    api.mode === 'demo' ? { supported: true, reason: null } : getVoiceCaptureSupport();
+  let voiceUnavailableReasonBase: string | null = null;
+  if (api.mode === 'live') {
+    if (connectionStatus === 'checking') {
+      voiceUnavailableReasonBase = 'Checking backend connection…';
+    } else if (connectionStatus === 'offline') {
+      voiceUnavailableReasonBase = 'The backend is unreachable.';
+    } else if (!canChat) {
+      voiceUnavailableReasonBase = 'Voice input requires chat to be available.';
+    } else if (!voiceCheck) {
+      voiceUnavailableReasonBase = 'The backend did not report voice readiness.';
+    } else if (!voiceCheck.enabled) {
+      voiceUnavailableReasonBase = 'Voice interaction is disabled on the backend.';
+    } else if (!voiceCheck.ready) {
+      if (!voiceCheck.stt.configured) {
+        voiceUnavailableReasonBase =
+          'Speech-to-text is not configured on the backend. Add a speech provider key and restart the backend.';
+      } else if (!voiceCheck.tts.configured) {
+        voiceUnavailableReasonBase = 'Text-to-speech is not configured on the backend.';
+      } else {
+        voiceUnavailableReasonBase = 'Voice interaction is unavailable right now.';
+      }
+    } else if (!voiceCaptureSupport.supported) {
+      voiceUnavailableReasonBase =
+        voiceCaptureSupport.reason ?? 'Microphone capture is unavailable in this browser.';
+    }
+  }
+  const canVoice = api.mode === 'demo' || voiceUnavailableReasonBase === null;
+  const canUseVoice = canVoice && !isStreaming && !isStarting;
+  const voiceUnavailableReason =
+    canVoice && (isStreaming || isStarting)
+      ? 'Wait for the current reply to finish before using voice.'
+      : voiceUnavailableReasonBase;
 
   const resetWorkspace = useCallback(() => {
+    stopVoiceResources(true);
+    resetVoiceUi();
     operationRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
@@ -208,7 +406,7 @@ export function useAthenaApp(api: AthenaApi) {
     setIsSavingMemory(false);
     setIsDeletingMemoryId(null);
     setIsExportingMemory(false);
-  }, []);
+  }, [resetVoiceUi, stopVoiceResources]);
 
   const handleAccessError = useCallback(
     (error: unknown): boolean => {
@@ -955,13 +1153,618 @@ export function useAthenaApp(api: AthenaApi) {
     setIsStreaming(false);
     setIsStarting(false);
     setTemporaryModelKey(null);
+    stopVoiceResources(true);
+    resetVoiceUi();
+  }, [resetVoiceUi, stopVoiceResources]);
+
+  const ensureVoicePlayback = useCallback((): VoicePlayback => {
+    if (!voicePlaybackRef.current) {
+      voicePlaybackRef.current = new VoicePlayback({
+        onIdle: () => {
+          finishVoiceIfReadyRef.current();
+        },
+        onError: () => {
+          setVoiceNotice(
+            'Some spoken audio could not be played. The assistant reply is shown in the conversation.',
+          );
+        },
+      });
+    }
+    return voicePlaybackRef.current;
   }, []);
+
+  const finishVoiceIfReady = useCallback(
+    (operation?: number) => {
+      const currentOperation = operation ?? voiceOperationRef.current;
+      if (currentOperation !== voiceOperationRef.current) {
+        return;
+      }
+      if (!voiceAwaitingPlaybackRef.current) {
+        return;
+      }
+      const playback = voicePlaybackRef.current;
+      if (playback && !playback.isIdle) {
+        return;
+      }
+      voiceAwaitingPlaybackRef.current = false;
+      voiceSessionIdRef.current = null;
+      setVoiceLevel(0);
+      setVoiceTranscript(null);
+      updateVoiceState('idle');
+      setAnnouncement('Voice response complete.');
+    },
+    [updateVoiceState],
+  );
+  finishVoiceIfReadyRef.current = finishVoiceIfReady;
+
+  const sendVoiceAudio = useCallback(
+    async (operation: number, audio: Blob): Promise<void> => {
+      if (operation !== voiceOperationRef.current) {
+        return;
+      }
+      const controller = new AbortController();
+      voiceAbortRef.current = controller;
+      const playback = ensureVoicePlayback();
+      if (!playback.isIdle) {
+        playback.stop();
+      }
+      let terminal = false;
+      let completed = false;
+      let turnStarted = false;
+      let optimisticUserId: string | null = null;
+      let assistantId: string | null = null;
+      const targetConversation = activeConversationRef.current;
+      const taskCategory = selectedTaskCategory;
+      const temporaryOverride = temporaryModelKey;
+      voiceAwaitingPlaybackRef.current = false;
+      voiceAssistantMessageRef.current = null;
+
+      const discardOptimistic = () => {
+        if (!turnStarted && optimisticUserId) {
+          const id = optimisticUserId;
+          optimisticUserId = null;
+          setMessages((previous) => previous.filter((message) => message.id !== id));
+        }
+      };
+      voiceDiscardOptimisticRef.current = discardOptimistic;
+
+      const ensureConversation = (conversationId: string, transcriptText: string) => {
+        if (activeConversationRef.current !== conversationId) {
+          activeConversationRef.current = conversationId;
+          setActiveConversationId(conversationId);
+          setMessages([]);
+          setMessagesStatus('ready');
+          setMessagesError(null);
+        }
+        setConversations((previous) => {
+          if (previous.some((conversation) => conversation.id === conversationId)) {
+            return previous;
+          }
+          const nowIso = new Date().toISOString();
+          return sortConversations([
+            {
+              id: conversationId,
+              title: deriveConversationTitle(transcriptText),
+              override_model_key: null,
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+            ...previous,
+          ]);
+        });
+      };
+
+      const handleEvent = (event: VoiceStreamEvent): void => {
+        if (operation !== voiceOperationRef.current) {
+          return;
+        }
+        switch (event.type) {
+          case 'session':
+            voiceSessionIdRef.current = event.session_id;
+            setVoiceTtsMode(event.tts.mode);
+            break;
+          case 'state':
+            if (event.state === 'transcribing') {
+              updateVoiceState('transcribing');
+            } else if (event.state === 'thinking') {
+              updateVoiceState('thinking');
+            } else if (event.state === 'speaking') {
+              updateVoiceState('speaking');
+            }
+            break;
+          case 'transcript': {
+            setVoiceTranscript(event.text);
+            ensureConversation(event.conversation_id, event.text);
+            if (!turnStarted && !optimisticUserId) {
+              optimisticUserId = `local-voice-user-${operation}`;
+              const timestamp = new Date().toISOString();
+              const optimisticMessage: Message = {
+                id: optimisticUserId,
+                conversation_id: event.conversation_id,
+                role: 'user',
+                content: event.text,
+                status: 'complete',
+                created_at: timestamp,
+                updated_at: timestamp,
+              };
+              setMessages((previous) =>
+                previous.some((message) => message.id === optimisticUserId)
+                  ? previous
+                  : [...previous, optimisticMessage],
+              );
+            }
+            setAnnouncement('Voice transcript ready.');
+            break;
+          }
+          case 'turn': {
+            ensureConversation(event.conversation_id, event.user_message.content);
+            const temporaryId = optimisticUserId;
+            optimisticUserId = null;
+            turnStarted = true;
+            assistantId = event.assistant_message.id;
+            voiceAssistantMessageRef.current = assistantId;
+            setMessages((previous) => {
+              let next = previous;
+              if (temporaryId && next.some((message) => message.id === temporaryId)) {
+                next = next.map((message) =>
+                  message.id === temporaryId ? event.user_message : message,
+                );
+              } else if (
+                !next.some((message) => message.id === event.user_message.id)
+              ) {
+                next = [...next, event.user_message];
+              }
+              if (
+                !next.some((message) => message.id === event.assistant_message.id)
+              ) {
+                next = [...next, event.assistant_message];
+              }
+              return next;
+            });
+            updateConversationAfterSend(event.conversation_id, event.user_message.content);
+            break;
+          }
+          case 'assistant': {
+            assistantId = event.assistant_message_id;
+            voiceAssistantMessageRef.current = assistantId;
+            const updatedAt = new Date().toISOString();
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === event.assistant_message_id
+                  ? {
+                      ...message,
+                      content: message.content + event.delta,
+                      updated_at: updatedAt,
+                    }
+                  : message,
+              ),
+            );
+            break;
+          }
+          case 'speech':
+            if (voiceStateRef.current !== 'speaking') {
+              updateVoiceState('speaking');
+            }
+            if (event.kind === 'browser') {
+              playback.enqueue({
+                kind: 'browser',
+                text: event.text,
+                voice: event.voice,
+              });
+            } else {
+              playback.enqueue({
+                kind: 'server',
+                mediaType: event.media_type,
+                audioBase64: event.audio_base64,
+              });
+            }
+            break;
+          case 'done': {
+            terminal = true;
+            completed = true;
+            voiceSessionIdRef.current = null;
+            voiceAssistantMessageRef.current = null;
+            voiceAwaitingPlaybackRef.current = true;
+            if (event.timings) {
+              setVoiceTimings(event.timings);
+            }
+            if (event.speech_error) {
+              setVoiceNotice(
+                'Spoken audio was unavailable; the assistant reply is shown in the conversation.',
+              );
+            }
+            setMessages((previous) => {
+              if (previous.some((message) => message.id === event.assistant_message.id)) {
+                return previous.map((message) =>
+                  message.id === event.assistant_message.id
+                    ? event.assistant_message
+                    : message,
+                );
+              }
+              return [...previous, event.assistant_message];
+            });
+            setAnnouncement('Reply complete.');
+            finishVoiceIfReady(operation);
+            break;
+          }
+          case 'error': {
+            terminal = true;
+            voiceAwaitingPlaybackRef.current = false;
+            voiceSessionIdRef.current = null;
+            voiceAssistantMessageRef.current = null;
+            discardOptimistic();
+            if (event.assistant_message) {
+              const failedMessage = { ...event.assistant_message, notice: event.message };
+              setMessages((previous) =>
+                previous.some((message) => message.id === failedMessage.id)
+                  ? previous.map((message) =>
+                      message.id === failedMessage.id ? failedMessage : message,
+                    )
+                  : [...previous, failedMessage],
+              );
+            } else if (assistantId) {
+              const id = assistantId;
+              setMessages((previous) =>
+                previous.map((message) =>
+                  message.id === id
+                    ? { ...message, status: 'error', notice: event.message }
+                    : message,
+                ),
+              );
+            }
+            setVoiceError(event.message);
+            setVoiceTranscript(null);
+            setVoiceLevel(0);
+            updateVoiceState('error');
+            setAnnouncement(`Voice request failed: ${event.message}`);
+            voiceDiscardOptimisticRef.current = null;
+            break;
+          }
+          case 'cancelled': {
+            terminal = true;
+            voiceAwaitingPlaybackRef.current = false;
+            voiceSessionIdRef.current = null;
+            voiceAssistantMessageRef.current = null;
+            discardOptimistic();
+            if (event.assistant_message) {
+              const cancelledMessage = event.assistant_message;
+              setMessages((previous) =>
+                previous.some((message) => message.id === cancelledMessage.id)
+                  ? previous.map((message) =>
+                      message.id === cancelledMessage.id ? cancelledMessage : message,
+                    )
+                  : [...previous, cancelledMessage],
+              );
+            }
+            const reason = event.reason ?? 'cancelled';
+            const notice =
+              reason === 'timeout'
+                ? 'Voice turn timed out.'
+                : 'Voice turn cancelled.';
+            playback.stop();
+            setVoiceNotice(notice);
+            setVoiceError(null);
+            setVoiceTranscript(null);
+            setVoiceLevel(0);
+            updateVoiceState('idle');
+            setAnnouncement(notice);
+            voiceDiscardOptimisticRef.current = null;
+            break;
+          }
+        }
+      };
+
+      try {
+        await api.streamVoiceTurn({
+          audio,
+          conversationId: targetConversation,
+          taskCategory,
+          temporaryModelKey: temporaryOverride,
+          signal: controller.signal,
+          onEvent: handleEvent,
+        });
+        if (operation !== voiceOperationRef.current) {
+          return;
+        }
+        if (!terminal) {
+          const message =
+            'The voice response stream ended before the reply was complete.';
+          discardOptimistic();
+          if (assistantId) {
+            const id = assistantId;
+            setMessages((previous) =>
+              previous.map((item) =>
+                item.id === id
+                  ? { ...item, status: 'error', notice: message }
+                  : item,
+              ),
+            );
+          }
+          setVoiceError(message);
+          setVoiceTranscript(null);
+          setVoiceLevel(0);
+          updateVoiceState('error');
+          setAnnouncement(`Voice request failed: ${message}`);
+        }
+      } catch (error) {
+        if (operation !== voiceOperationRef.current) {
+          return;
+        }
+        if (isAbortError(error)) {
+          discardOptimistic();
+          voiceAssistantMessageRef.current = null;
+          voiceAwaitingPlaybackRef.current = false;
+          setVoiceTranscript(null);
+          setVoiceLevel(0);
+          updateVoiceState('idle');
+          setAnnouncement('Voice turn cancelled.');
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        const message = errorMessage(error);
+        discardOptimistic();
+        voiceAssistantMessageRef.current = null;
+        if (assistantId) {
+          const id = assistantId;
+          setMessages((previous) =>
+            previous.map((item) =>
+              item.id === id
+                ? { ...item, status: 'error', notice: message }
+                : item,
+            ),
+          );
+        }
+        setVoiceError(message);
+        setVoiceTranscript(null);
+        setVoiceLevel(0);
+        updateVoiceState('error');
+        setAnnouncement(`Voice request failed: ${message}`);
+      } finally {
+        if (voiceAbortRef.current === controller) {
+          voiceAbortRef.current = null;
+        }
+        if (operation === voiceOperationRef.current) {
+          voiceDiscardOptimisticRef.current = null;
+          if (terminal && !completed) {
+            voiceAwaitingPlaybackRef.current = false;
+          }
+          void loadIntelligence({ silent: true });
+        }
+      }
+    },
+    [
+      api,
+      ensureVoicePlayback,
+      finishVoiceIfReady,
+      handleAccessError,
+      loadIntelligence,
+      selectedTaskCategory,
+      temporaryModelKey,
+      updateConversationAfterSend,
+      updateVoiceState,
+    ],
+  );
+
+  const finishVoiceCapture = useCallback(
+    async (operation: number): Promise<void> => {
+      if (operation !== voiceOperationRef.current) {
+        return;
+      }
+      if (voiceStateRef.current !== 'listening') {
+        return;
+      }
+      const recorder = voiceRecorderRef.current;
+      if (!recorder) {
+        return;
+      }
+      voiceRecorderRef.current = null;
+      updateVoiceState('transcribing');
+      setVoiceLevel(0);
+      setVoiceTranscript(null);
+      setAnnouncement('Transcribing voice input.');
+      let blob: Blob;
+      try {
+        blob = await recorder.stop();
+      } catch (error) {
+        recorder.dispose();
+        if (operation !== voiceOperationRef.current) {
+          return;
+        }
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'No audio was recorded. Try speaking again.';
+        setVoiceError(message);
+        setVoiceTranscript(null);
+        setVoiceLevel(0);
+        updateVoiceState('error');
+        setAnnouncement(`Voice input failed: ${message}`);
+        return;
+      }
+      recorder.dispose();
+      if (operation !== voiceOperationRef.current) {
+        return;
+      }
+      await sendVoiceAudio(operation, blob);
+    },
+    [sendVoiceAudio, updateVoiceState],
+  );
+  finishVoiceCaptureRef.current = finishVoiceCapture;
+
+  const beginVoiceCapture = useCallback(async (): Promise<void> => {
+    if (!canUseVoice) {
+      return;
+    }
+    const operation = ++voiceOperationRef.current;
+    if (bargeInTimerRef.current !== null) {
+      window.clearTimeout(bargeInTimerRef.current);
+      bargeInTimerRef.current = null;
+    }
+    setVoiceError(null);
+    setVoiceNotice(null);
+    setVoiceTranscript(null);
+    setVoiceLevel(0);
+    setVoiceTtsMode(null);
+    setVoiceTimings(null);
+    voiceAwaitingPlaybackRef.current = false;
+    voiceSessionIdRef.current = null;
+
+    if (api.mode === 'live') {
+      const support = getVoiceCaptureSupport();
+      if (!support.supported) {
+        const message =
+          support.reason ?? 'Microphone capture is unavailable in this browser.';
+        setVoiceError(message);
+        updateVoiceState('error');
+        setAnnouncement(`Voice input failed: ${message}`);
+        return;
+      }
+    }
+
+    updateVoiceState('permission_request');
+    setAnnouncement(
+      api.mode === 'demo'
+        ? 'Preparing synthetic voice input.'
+        : 'Requesting microphone permission.',
+    );
+
+    let recorder: VoiceRecorder;
+    try {
+      recorder = createVoiceRecorder(api.mode, {
+        maxDurationMs: DEFAULT_MAX_RECORDING_SECONDS * 1000,
+        callbacks: {
+          onLevel: (level) => {
+            if (voiceOperationRef.current === operation) {
+              setVoiceLevel(level);
+            }
+          },
+          onAutoStop: () => {
+            void finishVoiceCaptureRef.current(operation);
+          },
+        },
+      });
+      voiceRecorderRef.current = recorder;
+      await recorder.start();
+    } catch (error) {
+      if (voiceOperationRef.current !== operation) {
+        return;
+      }
+      const current = voiceRecorderRef.current;
+      voiceRecorderRef.current = null;
+      if (current) {
+        void current.cancel();
+      }
+      if (isAbortError(error)) {
+        updateVoiceState('idle');
+        return;
+      }
+      const message = voiceCaptureErrorMessage(error);
+      setVoiceError(message);
+      setVoiceTranscript(null);
+      setVoiceLevel(0);
+      updateVoiceState('error');
+      setAnnouncement(`Voice input failed: ${message}`);
+      return;
+    }
+
+    if (voiceOperationRef.current !== operation) {
+      void recorder.cancel();
+      return;
+    }
+    updateVoiceState('listening');
+    setAnnouncement(
+      api.mode === 'demo'
+        ? 'Synthetic voice recording started. Press the button again to send.'
+        : 'Listening. Press the microphone button again to send.',
+    );
+  }, [api.mode, canUseVoice, updateVoiceState]);
+
+  const cancelVoiceInput = useCallback(() => {
+    const state = voiceStateRef.current;
+    const wasActive = state !== 'idle' && state !== 'error';
+    markVoiceReplyInterrupted();
+    stopVoiceResources(true);
+    updateVoiceState('idle');
+    setVoiceLevel(0);
+    setVoiceTranscript(null);
+    if (wasActive) {
+      setVoiceError(null);
+      setVoiceNotice('Voice turn cancelled.');
+      setAnnouncement('Voice turn cancelled.');
+    } else {
+      setVoiceError(null);
+      setVoiceNotice(null);
+      setAnnouncement('Voice error dismissed.');
+    }
+  }, [markVoiceReplyInterrupted, stopVoiceResources, updateVoiceState]);
+
+  const dismissVoiceError = useCallback(() => {
+    setVoiceError(null);
+    if (voiceStateRef.current === 'error') {
+      updateVoiceState('idle');
+    }
+  }, [updateVoiceState]);
+
+  const onVoicePress = useCallback(() => {
+    const state = voiceStateRef.current;
+    if (state === 'listening') {
+      void finishVoiceCaptureRef.current(voiceOperationRef.current);
+      return;
+    }
+    if (state === 'permission_request') {
+      cancelVoiceInput();
+      return;
+    }
+    if (
+      state === 'transcribing' ||
+      state === 'thinking' ||
+      state === 'speaking'
+    ) {
+      const canBargeIn = canUseVoice;
+      markVoiceReplyInterrupted();
+      stopVoiceResources(true);
+      setVoiceLevel(0);
+      setVoiceTranscript(null);
+      setVoiceNotice('Interrupted ATHENA.');
+      if (canBargeIn) {
+        updateVoiceState('interrupted');
+        setAnnouncement('Interrupted. Starting a new voice recording.');
+        bargeInTimerRef.current = window.setTimeout(() => {
+          bargeInTimerRef.current = null;
+          if (voiceStateRef.current === 'interrupted') {
+            void beginVoiceCapture();
+          }
+        }, 0);
+      } else {
+        updateVoiceState('idle');
+        setAnnouncement('Voice response interrupted.');
+      }
+      return;
+    }
+    if (state === 'idle' || state === 'error' || state === 'interrupted') {
+      if (!canUseVoice) {
+        return;
+      }
+      void beginVoiceCapture();
+    }
+  }, [
+    beginVoiceCapture,
+    cancelVoiceInput,
+    canUseVoice,
+    markVoiceReplyInterrupted,
+    stopVoiceResources,
+    updateVoiceState,
+  ]);
 
   useEffect(() => {
     return () => {
       streamAbortRef.current?.abort();
+      stopVoiceResources(true, false);
+      voicePlaybackRef.current?.dispose();
     };
-  }, []);
+  }, [stopVoiceResources]);
 
   const selectConversation = useCallback(
     (conversationId: string) => {
@@ -1076,70 +1879,15 @@ export function useAthenaApp(api: AthenaApi) {
       setIsLoggingOut(false);
     }
   }, [api, resetWorkspace]);
-
-  const updateConversationAfterSend = useCallback(
-    (conversationId: string, content: string) => {
-      const nowIso = new Date().toISOString();
-      setConversations((previous) =>
-        sortConversations(
-          previous.map((conversation) =>
-            conversation.id === conversationId
-              ? {
-                  ...conversation,
-                  title:
-                    conversation.title === 'New conversation'
-                      ? deriveConversationTitle(content)
-                      : conversation.title,
-                  updated_at: nowIso,
-                }
-              : conversation,
-          ),
-        ),
-      );
-    },
-    [],
-  );
-
-  const providerReady = readiness?.checks.llm_provider.configured === true;
-  const databaseReady = readiness?.checks.database.ok === true;
-  const authConfigured =
-    readiness === null ? null : readiness.checks.auth.configured;
-  const providerReason = readiness?.checks.llm_provider.reason ?? null;
-  const canChat =
-    api.mode === 'demo' ||
-    (connectionStatus === 'online' && providerReady && databaseReady);
-
-  let chatUnavailableReason: string | null = null;
-  if (!canChat) {
-    if (connectionStatus === 'checking') {
-      chatUnavailableReason = 'Checking backend connection…';
-    } else if (connectionStatus === 'offline') {
-      chatUnavailableReason = 'The backend is unreachable. Retry the connection to continue.';
-    } else if (!databaseReady) {
-      chatUnavailableReason = 'Backend storage is unavailable. Retry shortly.';
-    } else if (!providerReady) {
-      if (providerReason === 'invalid_model_registry') {
-        chatUnavailableReason =
-          'The backend model registry is invalid. Fix config/models.yaml and restart the backend to chat.';
-      } else if (providerReason === 'no_enabled_model') {
-        chatUnavailableReason =
-          'No enabled model is available in the backend registry. Enable a model and restart the backend to chat.';
-      } else if (providerReason === 'missing_provider_credentials') {
-        chatUnavailableReason =
-          'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
-      } else {
-        chatUnavailableReason =
-          'No LLM provider is configured on the backend. Add a provider key and restart it to chat.';
-      }
-    } else {
-      chatUnavailableReason = 'Chat is unavailable right now.';
-    }
-  }
-
   const sendMessage = useCallback(
     async (rawContent: string): Promise<void> => {
       const content = rawContent.trim();
-      if (!content || busyRef.current || !canChat) {
+      if (
+        !content ||
+        busyRef.current ||
+        !canChat ||
+        (voiceStateRef.current !== 'idle' && voiceStateRef.current !== 'error')
+      ) {
         return;
       }
 
@@ -1501,6 +2249,18 @@ export function useAthenaApp(api: AthenaApi) {
     authConfigured,
     canChat,
     chatUnavailableReason,
+    voiceState,
+    voiceError,
+    voiceNotice,
+    voiceTranscript,
+    voiceLevel,
+    voiceTtsMode,
+    voiceTimings,
+    canUseVoice,
+    voiceUnavailableReason,
+    onVoicePress,
+    cancelVoiceInput,
+    dismissVoiceError,
     isLoggingIn,
     loginError,
     isLoggingOut,

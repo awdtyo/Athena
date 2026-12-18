@@ -72,6 +72,26 @@ class Settings(BaseSettings):
     memory_max_prompt_chars: int = Field(default=1600, ge=200, le=8000)
     memory_search_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
 
+    voice_enabled: bool = True
+    voice_stt_provider: Literal["groq"] = "groq"
+    voice_stt_model: str = "whisper-large-v3-turbo"
+    voice_stt_base_url: str = "https://api.groq.com/openai/v1"
+    voice_stt_api_key: SecretStr | None = None
+    voice_stt_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    voice_tts_provider: Literal["browser", "groq"] = "browser"
+    voice_tts_model: str = "canopylabs/orpheus-v1-english"
+    voice_tts_voice: str = "autumn"
+    voice_tts_base_url: str = "https://api.groq.com/openai/v1"
+    voice_tts_api_key: SecretStr | None = None
+    voice_tts_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    voice_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    voice_max_audio_bytes: int = Field(
+        default=10 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024
+    )
+    voice_max_recording_seconds: int = Field(default=60, ge=5, le=180)
+    voice_max_session_seconds: float = Field(default=90.0, gt=0, le=300)
+    voice_max_active_sessions: int = Field(default=2, ge=1, le=8)
+
     @field_validator("host")
     @classmethod
     def _validate_host(cls, value: str) -> str:
@@ -180,7 +200,14 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value
 
-    @field_validator("llm_api_key", "groq_api_key", "gemini_api_key", mode="before")
+    @field_validator(
+        "llm_api_key",
+        "groq_api_key",
+        "gemini_api_key",
+        "voice_stt_api_key",
+        "voice_tts_api_key",
+        mode="before",
+    )
     @classmethod
     def _validate_api_key(cls, value: Any) -> Any:
         if value is None:
@@ -192,25 +219,25 @@ class Settings(BaseSettings):
         cleaned = value.strip()
         return cleaned or None
 
-    @field_validator("llm_model")
+    @field_validator("llm_model", "voice_stt_model", "voice_tts_model", "voice_tts_voice")
     @classmethod
     def _validate_model(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned or any(char.isspace() for char in cleaned):
-            raise ValueError("llm_model must be a single non-empty identifier")
+            raise ValueError("model identifiers must be single non-empty values")
         return cleaned
 
-    @field_validator("llm_base_url")
+    @field_validator("llm_base_url", "voice_stt_base_url", "voice_tts_base_url")
     @classmethod
     def _validate_base_url(cls, value: str) -> str:
         cleaned = value.strip().rstrip("/")
         parsed = urlparse(cleaned)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("llm_base_url must be an http(s) URL")
+            raise ValueError("base URLs must be http(s) URLs")
         if parsed.username or parsed.password:
-            raise ValueError("llm_base_url must not contain credentials")
+            raise ValueError("base URLs must not contain credentials")
         if parsed.query or parsed.fragment:
-            raise ValueError("llm_base_url must not contain query or fragment")
+            raise ValueError("base URLs must not contain query or fragment")
         return cleaned
 
     @field_validator("system_prompt_file", mode="before")
@@ -255,6 +282,22 @@ class Settings(BaseSettings):
         value = self.gemini_api_key.get_secret_value().strip()
         return value or None
 
+    @property
+    def voice_stt_provider_api_key(self) -> str | None:
+        if self.voice_stt_api_key is not None:
+            value = self.voice_stt_api_key.get_secret_value().strip()
+            if value:
+                return value
+        return self.provider_api_key
+
+    @property
+    def voice_tts_provider_api_key(self) -> str | None:
+        if self.voice_tts_api_key is not None:
+            value = self.voice_tts_api_key.get_secret_value().strip()
+            if value:
+                return value
+        return self.provider_api_key
+
     def credential_value(self, credential_name: str) -> str | None:
         """Resolve an allowlisted provider credential name safely."""
         mapping = {
@@ -274,7 +317,13 @@ class Settings(BaseSettings):
     @property
     def secret_values(self) -> list[str]:
         values: list[str] = []
-        for secret in (self.llm_api_key, self.groq_api_key, self.gemini_api_key):
+        for secret in (
+            self.llm_api_key,
+            self.groq_api_key,
+            self.gemini_api_key,
+            self.voice_stt_api_key,
+            self.voice_tts_api_key,
+        ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()
                 if raw and raw not in values:

@@ -158,3 +158,58 @@ def test_provider_credentials_precedence_and_redaction_inputs(tmp_path, monkeypa
 def test_provider_not_configured_without_key():
     settings = Settings(_env_file=None, llm_api_key=SecretStr(""))
     assert settings.provider_configured is False
+
+
+def test_voice_defaults_and_validation():
+    settings = Settings(_env_file=None)
+    assert settings.voice_enabled is True
+    assert settings.voice_stt_provider == "groq"
+    assert settings.voice_stt_model == "whisper-large-v3-turbo"
+    assert settings.voice_tts_provider == "browser"
+    assert settings.voice_tts_model == "canopylabs/orpheus-v1-english"
+    assert settings.voice_tts_voice == "autumn"
+    assert settings.voice_max_audio_bytes == 10 * 1024 * 1024
+    assert settings.voice_max_recording_seconds == 60
+    assert settings.voice_max_session_seconds == 90
+    assert settings.voice_max_active_sessions == 2
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, voice_stt_provider="other")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, voice_tts_provider="other")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, voice_stt_model="bad model")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, voice_tts_base_url="https://user:pass@example.com/v1")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, voice_max_active_sessions=0)
+
+
+def test_voice_credentials_fallback_override_and_redaction(tmp_path, monkeypatch):
+    _clear_athena_env(monkeypatch)
+    env_file = tmp_path / ".env.voice"
+    env_file.write_text(
+        "\n".join(
+            [
+                "ATHENA_LLM_API_KEY=gsk_shared_synthetic_123456",
+                "ATHENA_VOICE_STT_API_KEY=gsk_stt_synthetic_987654",
+                "ATHENA_VOICE_TTS_API_KEY=gsk_tts_synthetic_123456",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    settings = Settings(_env_file=env_file)
+    assert settings.voice_stt_provider_api_key == "gsk_stt_synthetic_987654"
+    assert settings.voice_tts_provider_api_key == "gsk_tts_synthetic_123456"
+    for secret in (
+        "gsk_shared_synthetic_123456",
+        "gsk_stt_synthetic_987654",
+        "gsk_tts_synthetic_123456",
+    ):
+        assert secret in settings.secret_values
+        assert secret not in repr(settings)
+
+    fallback = Settings(
+        _env_file=None, llm_api_key=SecretStr("gsk_shared_synthetic_123456")
+    )
+    assert fallback.voice_stt_provider_api_key == "gsk_shared_synthetic_123456"
+    assert fallback.voice_tts_provider_api_key == "gsk_shared_synthetic_123456"

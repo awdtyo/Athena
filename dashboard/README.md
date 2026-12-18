@@ -2,13 +2,13 @@
 
 The canonical web interface for ATHENA: an independent React 19 + TypeScript + Vite single-page app that talks to the Phase 1 FastAPI backend over its documented HTTP/SSE API. It does not import backend code, call an LLM provider directly, or hold provider/Google/speech credentials.
 
-The dashboard covers authenticated streaming text chat (Phase 2), the Phase 3 model registry and routing controls on the Intelligence page, and the Phase 4 Memory page for inspecting and managing long-term memory. ATHENA's identity itself is backend-owned in `config/identity.yaml`; the dashboard does not edit identity or provider credentials. Onboarding, full profile/settings, project/task management, Telegram, Google, GitHub, speech and computer-control interfaces belong to later phases and are not implemented here.
+The dashboard covers authenticated streaming text chat (Phase 2), the Phase 3 model registry and routing controls on the Intelligence page, the Phase 4 Memory page for inspecting and managing long-term memory, and Phase 5 browser push-to-talk voice with explicit recording, interruption/barge-in and pipeline status. ATHENA's identity itself is backend-owned in `config/identity.yaml`; the dashboard does not edit identity or provider credentials. Onboarding, full profile/settings, project/task management, Telegram, Google, GitHub and computer-control interfaces belong to later phases and are not implemented here.
 
 ## Requirements
 
 - Node.js `^20.19.0` or `>=22.12.0` (Vite 8 requirement; developed and tested with Node `26.13.1` and npm `11.20.0`).
 - The backend running on `http://127.0.0.1:8000` or at a private HTTPS Tailscale URL for live mode.
-- A Chromium/Firefox-family browser on the laptop or a supported phone browser. Remote voice/microphone features require HTTPS; Tailscale Serve supplies that secure context.
+- A Chromium/Firefox-family browser on the laptop or a supported phone browser. Remote microphone/voice features require HTTPS; Tailscale Serve supplies that secure context. Local `http://127.0.0.1`/`http://localhost` is also a browser secure context. `getUserMedia`/`MediaRecorder` and `speechSynthesis` availability depend on the browser/device.
 
 Everything in this folder is self-contained. Open `dashboard/` directly in Kilo or a terminal; do not move it under `backend/` and do not create a second `frontend/` directory.
 
@@ -111,7 +111,7 @@ Demo mode:
 - Uses the in-memory `MockAthenaApi` adapter only. It never contacts the backend or an LLM provider.
 - Contains synthetic conversations, long-term memories, routing state, model registry entries, health and model-test results that reset on page reload.
 - Is clearly marked with a `Demo mode` banner, a `Demo` status pill, a sidebar notice and synthetic reply text.
-- Does not provide a real login, provider status, or persistent chat. It is not a fallback for live mode.
+- Does not provide a real login, provider status or persistent chat. Voice uses a synthetic demo recorder and synthetic stream (no real microphone capture, no backend or provider requests). It is not a fallback for live mode.
 
 ## Configuration
 
@@ -146,7 +146,7 @@ The dashboard calls only the documented backend endpoints:
 | Method and path | Use |
 | --- | --- |
 | `GET /health` | Backend liveness check. |
-| `GET /ready` | Readiness, database/auth status, and the actual configured provider/model label. The documented `503` readiness body is parsed as a not-ready state instead of a transport error. |
+| `GET /ready` | Readiness, database/auth status, and the actual configured provider/model label. Also reads the optional non-blocking `checks.voice` readiness block (enabled/ready, STT/TTS providers/models and safe reasons) to enable or explain unavailable voice input. The documented `503` readiness body is parsed as a not-ready state instead of a transport error. |
 | `POST /auth/login` | Exchange the local password for the backend's `HttpOnly` session cookie. |
 | `GET /auth/session` | Check whether an existing session is valid. |
 | `POST /auth/logout` | End the current session. |
@@ -165,8 +165,10 @@ The dashboard calls only the documented backend endpoints:
 | `PUT /memories/{id}` | Edit or correct a stored memory. Content changes are recorded as corrections with history. |
 | `DELETE /memories/{id}` | Permanently delete a stored memory and its history after UI confirmation. |
 | `GET /memories/export` | Download a versioned JSON export of stored memories and history. |
+| `POST /voice/turns` | Send one explicitly recorded audio blob as the raw request body with optional `conversation_id`, `task_category` and `temporary_model_key` query parameters; parse the `session`, `state`, `transcript`, `turn`, `assistant`, `speech`, `done`, `error` and `cancelled` SSE events. |
+| `DELETE /voice/sessions/{session_id}` | Cancel an active owned voice session when the user cancels or interrupts/barges in. |
 
-The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness, registry, routing state, health, memory, identity-backed replies and model-test results come from the backend (or are explicitly marked as synthetic in demo mode); nothing is fabricated in live mode.
+The client validates response payloads and SSE frames before updating the UI, normalizes errors into safe messages, and never displays raw stack traces or backend exception details. Health, readiness, registry, routing state, health, memory, identity-backed replies, voice readiness and model-test results come from the backend (or are explicitly marked as synthetic in demo mode); nothing is fabricated in live mode.
 
 ### Model routing and the Intelligence page
 
@@ -189,9 +191,21 @@ The client validates response payloads and SSE frames before updating the UI, no
 - **Export memories** downloads a versioned JSON file of stored memories and their history through the backend endpoint. The page includes loading, empty, error, retry and action-error states.
 - Live mode reads and writes the backend's SQLite memory through authenticated endpoints. Demo mode shows clearly synthetic seeded memories and supports the same search, create, correction, supersession, delete and export flows in memory only.
 
+### Voice push-to-talk
+
+- **Explicit capture only:** the microphone is requested only when you press **Voice** (`Start voice input`). There is no always-on or background listening. In live mode the recorder uses `navigator.mediaDevices.getUserMedia` and `MediaRecorder`, selects a supported audio MIME type (for example `audio/webm;codecs=opus`), shows a lightweight input-level meter, auto-stops at 60 seconds (matching the backend default), and releases tracks when stopped, cancelled or disposed. Pressing **Send voice** stops and sends the recording; **Cancel voice** discards it without uploading.
+- **Transport and cancellation:** the recorded Blob is POSTed as the raw body to the authenticated `POST /voice/turns` endpoint and the response is parsed as SSE. No WebSocket/WebRTC or extra client dependencies are used. The audio is held in memory and is not stored in `localStorage`/`sessionStorage` or logged by the dashboard. Cancelling or interrupting sends `DELETE /voice/sessions/{session_id}` and aborts the stream.
+- **Pipeline states:** the voice controls accurately show `idle`, `permission_request`, `listening`, `transcribing`, `thinking`, `speaking`, `interrupted` and `error`, with live-region status text and a transcript/“Heard” line once recognized. Errors are safe messages with a Dismiss action.
+- **Interruption/barge-in:** pressing the microphone while transcribing, thinking or speaking interrupts ATHENA, stops playback, cancels the backend session/turn and marks an interrupted streaming reply as `Stopped`/cancelled before starting a new recording. If the turn had not started yet, its optimistic user message is discarded. This lets you stop spoken playback and begin another turn.
+- **Playback:** the default backend TTS provider is `browser`, returning text chunks that are queued sequentially through the browser's local `speechSynthesis`. When the backend is configured for optional server TTS, WAV chunks arrive as base64 in `speech` events and are played sequentially by the same queue. If TTS fails, the assistant reply stays visible in the conversation and a notice explains that spoken audio was unavailable. Stopping or interrupting cancels queued and current playback.
+- **Voice availability and fallback:** voice is enabled only when `/ready` reports the voice check ready. If voice is disabled, speech-to-text is unconfigured or text-to-speech is unconfigured, the microphone button is disabled with the backend's safe reason (for example “Speech-to-text is not configured on the backend…”) while the text composer remains usable. Chat remains an independent path and is not blocked by voice availability.
+- **Timings/benchmark path:** a completed turn's `done.timings` (`stt_ms`, `llm_ms`, `tts_first_chunk_ms`, `total_ms`) is shown in the idle voice status row as `STT … ms · LLM … ms · first speech … ms · total … ms`. Use a real approved session for opt-in latency benchmarking; no live provider/microphone benchmark is run in the offline test suite.
+- **Privacy:** speech provider credentials never reach the browser. Microphone audio goes only to the ATHENA backend, which forwards it to the configured STT provider; with browser TTS, reply text is synthesized locally in the browser. Check `backend/README.md` for Groq data-handling notes before opting in.
+- **Demo mode:** uses `DemoVoiceRecorder` and the synthetic `MockAthenaApi` voice stream with clearly synthetic transcript/reply text. It does not call `getUserMedia`, the backend or any provider.
+
 ### Stop / cancel
 
-Stop is supported by the existing backend: aborting the streaming request closes the client connection, and the backend's documented client-disconnect handling persists the partial reply as `cancelled`. The dashboard aborts the `fetch`/stream reader and marks the partial assistant message as `Stopped`. Stop is shown only while a reply is streaming.
+Stop is supported by the existing backend: aborting the streaming request closes the client connection, and the backend's documented client-disconnect handling persists the partial reply as `cancelled`. The dashboard aborts the `fetch`/stream reader and marks the partial assistant message as `Stopped`. Stop is shown only while a reply is streaming. Voice turns additionally support **Cancel voice**, interruption/barge-in and backend session cancellation as described above.
 
 ## Behaviour and accessibility
 
@@ -201,7 +215,7 @@ Stop is supported by the existing backend: aborting the streaming request closes
 - Light and dark themes follow the OS preference until the user toggles the theme; the explicit choice is stored under `athena.theme` in `localStorage`.
 - Semantic landmarks and buttons, a skip link, visible focus rings, labelled controls, live-region announcements, keyboard-friendly composer (`Enter` sends, `Shift+Enter` inserts a newline), Escape-to-close mobile navigation and reduced-motion support are included.
 - Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer, routing controls, message stream, Memory page and Intelligence page adapt to small viewports.
-- Message text is plain text with preserved line breaks. Markdown rendering, attachments, voice input, editing conversations, settings/profile screens and onboarding are not part of Phases 2–4. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser. The Memory page edits stored memories only; it does not edit `config/identity.yaml` or conversation history.
+- Message text is plain text with preserved line breaks. Markdown rendering, attachments, editing conversations, settings/profile screens and onboarding are not part of Phases 2–5. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser. The Memory page edits stored memories only; it does not edit `config/identity.yaml` or conversation history. Voice controls disable conflicting text composer/starters while a voice turn is active and expose labelled buttons, status live regions and microphone-level/status announcements.
 
 ## Tests and offline validation
 
@@ -221,13 +235,16 @@ The Vitest suite runs entirely offline with mocked network calls and synthetic d
 - Live Phase 3 API client: `GET /intelligence` parsing/validation, conversation override set/clear, auto/manual mode payloads, encoded task-route updates, model-test POST, conditional `task_category`/`temporary_model_key` stream fields, assistant attribution validation and `model_unavailable` errors.
 - Live Phase 4 API client: memory list query filters, detail loading, create/update/delete request methods and bodies, export parsing and malformed payload rejection.
 - Demo adapter streaming, cancellation, synthetic-data labelling, synthetic registry/unknown quota, manual/auto routing, task route reorder/reset, conversation and temporary override precedence, rejected unavailable overrides with no saved turn, model-test health updates, synthetic seeded memories, memory search/filter, create/correction/supersession/history, delete/export and secret rejection.
+- Live Phase 5 voice API client: raw-audio `POST /voice/turns` request shape/query parameters/credentials, SSE voice event parsing/validation (`session`, `state`, `transcript`, `turn`, `assistant`, `speech` browser/server, `done` timings/speech_error, `error`, `cancelled`), `DELETE /voice/sessions/{id}` cancellation and malformed payload rejection.
+- Demo and live voice adapter/helper coverage: `MockAthenaApi` synthetic voice streams/cancel and voice readiness, `BrowserVoiceRecorder`/`DemoVoiceRecorder` lifecycle and permission/secure-context helpers, and `VoicePlayback` browser/server sequential playback and interruption with mocked browser APIs.
+- App flows with an injected fake API include Phase 5 voice: explicit click before capture, demo voice turn, cancelling a recording without upload, speaking barge-in/interruption cancelling the session and starting a new recording, text chat remaining usable when STT is unconfigured, live microphone capture only after start, transcript/assistant streaming, TTS fallback notice and timings display.
 - App flows with an injected fake API: demo streaming and Stop, demo Intelligence data and synthetic model test with no network access, live sign-in/session check, bad credentials, offline/login retry, boot retry, provider-not-configured gating, invalid-registry readiness gating, permission denied recovery, pre-stream failure retry, session expiry, conversation loading, Intelligence navigation and model/provider/quota display, mode changes, task-route reorder and reset, model test success/failure results, routing action errors and dismissal, invalid-registry explanation with retry, task/temporary override send options with temporary override revert, conversation override set/clear and assistant attribution/fallback rendering, Memory navigation with stored-vs-conversation distinction, live memory loading/filtering/detail history, and demo memory search, create, inspect/correct, delete confirmation and export.
 
-No test calls the real backend or a live LLM provider. Live backend checks are manual and must be done separately with the backend running and the dashboard origin allowed. In live mode, the **Test model** button on the Intelligence page sends a real test request through the backend to the selected provider, so only use it when provider access is intended and approved.
+No test calls the real backend, a live LLM/speech provider or a real microphone. Live backend checks are manual and must be done separately with the backend running and the dashboard origin allowed. In live mode, the **Test model** button on the Intelligence page sends a real test request through the backend to the selected provider, and voice sends recorded audio to the configured STT/TTS providers, so only use them when provider access is intended and approved. Manual live voice checks (microphone permission, real transcription/reply, playback, barge-in and Tailscale HTTPS on a device) are still required for Phase 5 sign-off.
 
 ## Local security notes
 
-- The browser only needs `VITE_ATHENA_API_BASE_URL` and the optional demo flag. There are no API keys, LLM keys, Google credentials, speech keys or server secrets in this app.
+- The browser only needs `VITE_ATHENA_API_BASE_URL` and the optional demo flag. There are no API keys, LLM keys, Google credentials, speech/STT/TTS keys or server secrets in this app. Microphone audio is sent only to the ATHENA backend; the dashboard never contacts speech providers directly.
 - All state-changing requests rely on the backend's session cookie plus its origin/host checks. The dashboard does not weaken those checks or add a proxy that bypasses them.
-- Vite dev/preview binds to `127.0.0.1` by default. Direct network binding is available via `ATHENA_DASHBOARD_HOST` and `ATHENA_DASHBOARD_ALLOWED_HOSTS`, but Tailscale Serve HTTPS with loopback binding is preferred for phone/laptop access over the internet. Tailscale Funnel/public exposure requires explicit approval.
-- Demo mode is opt-in at build/start time and never silently replaces live mode when the backend is offline.
+- Vite dev/preview binds to `127.0.0.1` by default. Direct network binding is available via `ATHENA_DASHBOARD_HOST` and `ATHENA_DASHBOARD_ALLOWED_HOSTS`, but Tailscale Serve HTTPS with loopback binding is preferred for phone/laptop access over the internet. Remote browser microphone access requires that HTTPS secure context; local loopback is also a secure context. Tailscale Funnel/public exposure requires explicit approval.
+- Demo mode is opt-in at build/start time and never silently replaces live mode when the backend is offline. Demo mode does not access the real microphone or backend.

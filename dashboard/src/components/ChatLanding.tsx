@@ -5,6 +5,11 @@ import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
 import { RoutingControls } from './RoutingControls';
+import {
+  VoiceMicButton,
+  VoiceStatus,
+  type VoiceControlsProps,
+} from './VoiceControls';
 import type { RoutingControlsProps } from './RoutingControls';
 
 const STARTERS = [
@@ -30,6 +35,7 @@ interface ChatLandingProps {
   isStarting: boolean;
   chatError: ChatErrorState | null;
   routing: RoutingControlsProps;
+  voice: VoiceControlsProps;
   focusSignal: number;
   onSend: (content: string) => void;
   onStop: () => void;
@@ -46,6 +52,7 @@ export function ChatLanding({
   isStarting,
   chatError,
   routing,
+  voice,
   focusSignal,
   onSend,
   onStop,
@@ -55,6 +62,7 @@ export function ChatLanding({
 }: ChatLandingProps) {
   const [draft, setDraft] = useState('');
   const [starterFocus, setStarterFocus] = useState(0);
+  const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
 
   const handleSend = (content: string) => {
     setDraft('');
@@ -88,6 +96,7 @@ export function ChatLanding({
               onDismiss={onDismissChatError}
             />
           )}
+          <VoiceStatus {...voice} />
           <Composer
             variant="hero"
             value={draft}
@@ -100,6 +109,8 @@ export function ChatLanding({
             unavailableReason={unavailableReason}
             autoFocus
             focusSignal={focusSignal + starterFocus}
+            voiceSlot={<VoiceMicButton {...voice} />}
+            voiceActive={voiceActive}
           />
           <RoutingControls variant="landing" {...routing} />
         </div>
@@ -113,7 +124,7 @@ export function ChatLanding({
                 type="button"
                 className="starter-chip"
                 onClick={() => chooseStarter(starter.prompt)}
-                disabled={!canChat}
+                disabled={!canChat || voiceActive}
               >
                 <SparkIcon size={15} />
                 <span>{starter.label}</span>

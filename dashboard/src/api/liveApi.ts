@@ -27,15 +27,25 @@ import type {
   RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
+  StreamVoiceTurnOptions,
   TaskRouteInfo,
+  VoiceCancelResponse,
+  VoiceReadinessCheck,
+  VoiceStreamEvent,
 } from './types';
 import { ApiError, createAbortError, isAbortError, toApiError } from './errors';
-import { parseChatStreamEvent, isMessage } from './streamEvents';
+import {
+  isMessage,
+  parseChatStreamEvent,
+  parseVoiceStreamEvent,
+} from './streamEvents';
 import { SseParser } from '../lib/sse';
 
 interface FetchOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  rawBody?: BodyInit;
+  contentType?: string;
   signal?: AbortSignal;
   accept?: string;
 }
@@ -288,11 +298,34 @@ function isHealthResponse(value: unknown): value is HealthResponse {
   );
 }
 
+function isVoiceReadinessCheck(value: unknown): value is VoiceReadinessCheck {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const { stt, tts } = value;
+  return (
+    typeof value.enabled === 'boolean' &&
+    typeof value.ready === 'boolean' &&
+    isRecord(stt) &&
+    typeof stt.configured === 'boolean' &&
+    isString(stt.provider) &&
+    isString(stt.model) &&
+    (stt.reason === null || isString(stt.reason)) &&
+    isRecord(tts) &&
+    typeof tts.configured === 'boolean' &&
+    isString(tts.provider) &&
+    isString(tts.mode) &&
+    isString(tts.model) &&
+    isString(tts.voice) &&
+    (tts.reason === null || isString(tts.reason))
+  );
+}
+
 function isReadyResponse(value: unknown): value is ReadyResponse {
   if (!isRecord(value) || !isString(value.status) || !isRecord(value.checks)) {
     return false;
   }
-  const { database, auth, llm_provider: provider } = value.checks;
+  const { database, auth, llm_provider: provider, voice } = value.checks;
   return (
     isRecord(database) &&
     typeof database.ok === 'boolean' &&
@@ -303,7 +336,8 @@ function isReadyResponse(value: unknown): value is ReadyResponse {
     typeof provider.configured === 'boolean' &&
     isString(provider.provider) &&
     isString(provider.model) &&
-    (provider.reason === null || isString(provider.reason))
+    (provider.reason === null || isString(provider.reason)) &&
+    (voice === undefined || isVoiceReadinessCheck(voice))
   );
 }
 
@@ -367,7 +401,13 @@ export class LiveAthenaApi implements AthenaApi {
       Accept: options.accept ?? 'application/json',
     };
     let body: string | undefined;
-    if (options.body !== undefined) {
+    let rawBody: BodyInit | undefined;
+    if (options.rawBody !== undefined) {
+      rawBody = options.rawBody;
+      if (options.contentType) {
+        headers['Content-Type'] = options.contentType;
+      }
+    } else if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(options.body);
     }
@@ -378,7 +418,7 @@ export class LiveAthenaApi implements AthenaApi {
         headers,
         credentials: 'include',
         signal: options.signal,
-        body,
+        body: rawBody ?? body,
       });
     } catch (error) {
       if (isAbortError(error)) {
@@ -940,4 +980,166 @@ export class LiveAthenaApi implements AthenaApi {
       }
     }
   }
+  async streamVoiceTurn(options: StreamVoiceTurnOptions): Promise<void> {
+    const params = new URLSearchParams();
+    if (options.conversationId) {
+      params.set('conversation_id', options.conversationId);
+    }
+    if (options.taskCategory) {
+      params.set('task_category', options.taskCategory);
+    }
+    if (options.temporaryModelKey) {
+      params.set('temporary_model_key', options.temporaryModelKey);
+    }
+    const query = params.toString();
+    const path = `/voice/turns${query ? `?${query}` : ''}`;
+    const response = await this.fetchRaw(path, {
+      method: 'POST',
+      rawBody: options.audio,
+      contentType: options.audio.type || 'audio/webm',
+      signal: options.signal,
+      accept: 'text/event-stream',
+    });
+
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/event-stream') || !response.body) {
+      throw invalidResponse();
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    let terminal = false;
+    let streamClosed = false;
+    let aborted = false;
+
+    const handleAbort = () => {
+      aborted = true;
+      void reader.cancel().catch(() => {
+        // The stream may already be closed.
+      });
+    };
+    if (options.signal?.aborted) {
+      handleAbort();
+    } else {
+      options.signal?.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    const handleFrame = (frame: { event: string; data: string; id?: string }): void => {
+      if (terminal || aborted) {
+        return;
+      }
+      const event: VoiceStreamEvent | null = parseVoiceStreamEvent(frame);
+      if (!event) {
+        return;
+      }
+      if (
+        event.type === 'done' ||
+        event.type === 'error' ||
+        event.type === 'cancelled'
+      ) {
+        terminal = true;
+      }
+      options.onEvent(event);
+    };
+
+    try {
+      while (!terminal && !aborted) {
+        const { done, value } = await reader.read();
+        if (aborted || options.signal?.aborted) {
+          throw createAbortError();
+        }
+        if (done) {
+          streamClosed = true;
+          break;
+        }
+        const chunk = decoder.decode(value, { stream: true });
+        for (const frame of parser.push(chunk)) {
+          handleFrame(frame);
+          if (terminal || aborted) {
+            break;
+          }
+        }
+      }
+
+      if (aborted || options.signal?.aborted) {
+        throw createAbortError();
+      }
+
+      if (!terminal) {
+        for (const frame of parser.push(decoder.decode())) {
+          handleFrame(frame);
+          if (terminal) {
+            break;
+          }
+        }
+      }
+      if (!terminal) {
+        for (const frame of parser.finish()) {
+          handleFrame(frame);
+          if (terminal) {
+            break;
+          }
+        }
+      }
+      if (!terminal) {
+        throw new ApiError({
+          status: 502,
+          code: 'incomplete_stream',
+          message: 'The voice response stream ended before the reply was complete.',
+        });
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        try {
+          await reader.cancel();
+        } catch {
+          // The stream may already be closed after an abort.
+        }
+        throw error;
+      }
+      throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', handleAbort);
+      if (!streamClosed) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Cancellation is best-effort cleanup for an already-finished stream.
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock-release errors after a cancelled stream.
+      }
+    }
+  }
+
+  async cancelVoiceSession(
+    sessionId: string,
+    options: RequestOptions = {},
+  ): Promise<VoiceCancelResponse> {
+    const response = await this.fetchRaw(
+      `/voice/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !isString(payload.session_id) ||
+      payload.cancelled !== true
+    ) {
+      throw invalidResponse();
+    }
+    return { session_id: payload.session_id, cancelled: true };
+  }
+
 }

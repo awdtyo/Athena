@@ -48,6 +48,25 @@ export interface HealthResponse {
   version: string;
 }
 
+export interface VoiceReadinessCheck {
+  enabled: boolean;
+  ready: boolean;
+  stt: {
+    configured: boolean;
+    provider: string;
+    model: string;
+    reason: string | null;
+  };
+  tts: {
+    configured: boolean;
+    provider: string;
+    mode: string;
+    model: string;
+    voice: string;
+    reason: string | null;
+  };
+}
+
 export interface ReadyResponse {
   status: 'ready' | 'not_ready' | string;
   checks: {
@@ -59,6 +78,8 @@ export interface ReadyResponse {
       model: string;
       reason: string | null;
     };
+    /** Optional so older backend readiness responses remain readable. */
+    voice?: VoiceReadinessCheck;
   };
 }
 
@@ -202,6 +223,145 @@ export interface StreamMessageOptions extends RequestOptions {
   onEvent: (event: ChatStreamEvent) => void;
 }
 
+export type VoiceState =
+  | 'idle'
+  | 'permission_request'
+  | 'listening'
+  | 'transcribing'
+  | 'thinking'
+  | 'speaking'
+  | 'interrupted'
+  | 'error';
+
+export type VoicePipelineState = 'transcribing' | 'thinking' | 'speaking';
+
+export interface VoiceTtsInfo {
+  provider: string;
+  mode: 'browser' | 'server';
+  model: string;
+  voice: string;
+}
+
+export interface VoiceTimings {
+  stt_ms: number | null;
+  llm_ms: number | null;
+  tts_first_chunk_ms: number | null;
+  total_ms: number | null;
+}
+
+export interface VoiceSessionEvent {
+  type: 'session';
+  session_id: string;
+  conversation_id: string | null;
+  tts: VoiceTtsInfo;
+  max_session_seconds: number;
+  max_recording_seconds: number;
+}
+
+export interface VoiceStateEvent {
+  type: 'state';
+  state: VoicePipelineState;
+}
+
+export interface VoiceTranscriptEvent {
+  type: 'transcript';
+  text: string;
+  conversation_id: string;
+}
+
+export interface VoiceTurnEvent {
+  type: 'turn';
+  conversation_id: string;
+  user_message: Message;
+  assistant_message: Message;
+  task_category?: string | null;
+}
+
+export interface VoiceAssistantEvent {
+  type: 'assistant';
+  conversation_id: string;
+  assistant_message_id: string;
+  delta: string;
+}
+
+export interface VoiceSpeechBrowserEvent {
+  type: 'speech';
+  kind: 'browser';
+  index: number;
+  text: string;
+  voice?: string;
+}
+
+export interface VoiceSpeechServerEvent {
+  type: 'speech';
+  kind: 'server';
+  index: number;
+  media_type: string;
+  audio_base64: string;
+}
+
+export type VoiceSpeechEvent = VoiceSpeechBrowserEvent | VoiceSpeechServerEvent;
+
+export interface VoiceSpeechError {
+  code: string;
+  message: string;
+}
+
+export interface VoiceDoneEvent {
+  type: 'done';
+  session_id?: string;
+  conversation_id: string;
+  user_message_id?: string;
+  assistant_message: Message;
+  timings?: VoiceTimings;
+  speech_error?: VoiceSpeechError;
+}
+
+export interface VoiceErrorEvent {
+  type: 'error';
+  code: string;
+  message: string;
+  conversation_id: string | null;
+  session_id?: string;
+  assistant_message_id?: string;
+  assistant_message?: Message;
+  timings?: VoiceTimings;
+}
+
+export interface VoiceCancelledEvent {
+  type: 'cancelled';
+  session_id?: string;
+  conversation_id?: string | null;
+  reason?: string;
+  assistant_message_id?: string;
+  assistant_message?: Message | null;
+  timings?: VoiceTimings;
+}
+
+export type VoiceStreamEvent =
+  | VoiceSessionEvent
+  | VoiceStateEvent
+  | VoiceTranscriptEvent
+  | VoiceTurnEvent
+  | VoiceAssistantEvent
+  | VoiceSpeechEvent
+  | VoiceDoneEvent
+  | VoiceErrorEvent
+  | VoiceCancelledEvent;
+
+export interface StreamVoiceTurnOptions extends RequestOptions {
+  audio: Blob;
+  conversationId?: string | null;
+  taskCategory?: TaskCategory;
+  temporaryModelKey?: string | null;
+  onEvent: (event: VoiceStreamEvent) => void;
+}
+
+export interface VoiceCancelResponse {
+  session_id: string;
+  cancelled: true;
+}
+
 export type MemoryCategory =
   | 'user_fact'
   | 'user_preference'
@@ -311,6 +471,11 @@ export interface AthenaApi {
     content: string,
     options: StreamMessageOptions,
   ): Promise<void>;
+  streamVoiceTurn(options: StreamVoiceTurnOptions): Promise<void>;
+  cancelVoiceSession(
+    sessionId: string,
+    options?: RequestOptions,
+  ): Promise<VoiceCancelResponse>;
   getIntelligence(options?: RequestOptions): Promise<IntelligenceResponse>;
   setRoutingMode(
     mode: RoutingMode,
