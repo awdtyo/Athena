@@ -91,6 +91,28 @@ def test_host_validation_rejects_unknown_host(client):
     assert response.status_code == 400
 
 
+def test_tailscale_host_origin_and_secure_cookie_configuration(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        allowed_hosts="athena-laptop.tailnet-example.ts.net",
+        allowed_origins="https://athena-laptop.tailnet-example.ts.net:8443",
+        session_cookie_secure=True,
+    )
+    app = create_app(settings=settings, provider=MockProvider())
+    with TestClient(app, base_url="https://athena-laptop.tailnet-example.ts.net") as client:
+        login_response = login(
+            client,
+            headers={"Origin": "https://athena-laptop.tailnet-example.ts.net:8443"},
+        )
+        assert login_response.status_code == 200
+        assert "secure" in login_response.headers["set-cookie"].lower()
+        response = client.get(
+            "/conversations",
+            headers={"Origin": "https://athena-laptop.tailnet-example.ts.net:8443"},
+        )
+        assert response.status_code == 200
+
+
 def test_origin_validation_rejects_cross_origin_mutation(authed_client):
     blocked = authed_client.post(
         "/conversations",

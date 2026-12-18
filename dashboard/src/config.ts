@@ -14,8 +14,9 @@ export const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 /**
- * Validate the browser-visible API base URL. Only http(s) loopback URLs without
- * embedded credentials are accepted, keeping dashboard/backend traffic local.
+ * Validate the browser-visible API base URL. Loopback HTTP is allowed for local
+ * development. Network and Tailscale URLs must use HTTPS so the session cookie,
+ * password and voice permissions stay inside a secure browser context.
  * Credentials never belong in VITE_ variables or browser code.
  */
 export function normalizeApiBaseUrl(rawValue: string | undefined): string {
@@ -36,9 +37,9 @@ export function normalizeApiBaseUrl(rawValue: string | undefined): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('VITE_ATHENA_API_BASE_URL must use http:// or https://.');
   }
-  if (!LOOPBACK_HOSTS.has(parsed.hostname)) {
+  if (!LOOPBACK_HOSTS.has(parsed.hostname) && parsed.protocol !== 'https:') {
     throw new Error(
-      'VITE_ATHENA_API_BASE_URL must point to a loopback host (127.0.0.1, localhost or ::1).',
+      'VITE_ATHENA_API_BASE_URL must use HTTPS for non-loopback hosts, such as a Tailscale Serve URL.',
     );
   }
   if (parsed.username || parsed.password) {

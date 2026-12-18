@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -13,8 +14,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from backend.app.passwords import validate_password_hash
 
-_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 PROVIDER_CREDENTIAL_FIELDS = frozenset({"groq_api_key", "gemini_api_key"})
 
 
@@ -75,11 +76,20 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_host(cls, value: str) -> str:
         cleaned = value.strip().lower()
-        if cleaned not in _LOOPBACK_HOSTS:
-            raise ValueError(
-                "host must be a loopback address (127.0.0.1, localhost, or ::1)"
-            )
-        return cleaned
+        if not cleaned or len(cleaned) > 253:
+            raise ValueError("host must be a non-empty IP address or hostname")
+        if any(character.isspace() for character in cleaned):
+            raise ValueError("host must not contain whitespace")
+        if cleaned in {"localhost", "0.0.0.0", "::"}:
+            return cleaned
+        try:
+            return str(ipaddress.ip_address(cleaned))
+        except ValueError:
+            pass
+        labels = cleaned.rstrip(".").split(".")
+        if labels and all(_HOST_LABEL_RE.fullmatch(label) for label in labels):
+            return cleaned
+        raise ValueError("host must be a valid IP address or hostname")
 
     @field_validator("timezone")
     @classmethod

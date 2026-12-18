@@ -7,8 +7,8 @@ The dashboard covers authenticated streaming text chat (Phase 2), the Phase 3 mo
 ## Requirements
 
 - Node.js `^20.19.0` or `>=22.12.0` (Vite 8 requirement; developed and tested with Node `26.13.1` and npm `11.20.0`).
-- The backend running locally on `http://127.0.0.1:8000` for live mode.
-- A Chromium/Firefox-family browser on the same laptop.
+- The backend running on `http://127.0.0.1:8000` or at a private HTTPS Tailscale URL for live mode.
+- A Chromium/Firefox-family browser on the laptop or a supported phone browser. Remote voice/microphone features require HTTPS; Tailscale Serve supplies that secure context.
 
 Everything in this folder is self-contained. Open `dashboard/` directly in Kilo or a terminal; do not move it under `backend/` and do not create a second `frontend/` directory.
 
@@ -45,11 +45,45 @@ Live mode is the default. The browser calls the FastAPI backend directly using t
 
 4. Open `http://127.0.0.1:5173` in the browser. Sign in with the backend's local password.
 
-### Why `127.0.0.1` matters
+### Why the hostname matters
 
-The backend session cookie is `HttpOnly` with `SameSite=Strict`. The backend and dashboard must be treated as the same site and the dashboard must use the same hostname as the API. Open the dashboard at `http://127.0.0.1:5173` (or `http://127.0.0.1:4173` for preview) while the API is at `http://127.0.0.1:8000`. Mixing `localhost` for one and `127.0.0.1` for the other can prevent the cookie from being sent.
+The backend session cookie is `HttpOnly` with `SameSite=Strict`. The backend and dashboard must be treated as the same site and the dashboard must use the same hostname as the API. Open the dashboard at `http://127.0.0.1:5173` (or `http://127.0.0.1:4173` for preview) while the API is at `http://127.0.0.1:8000`. Mixing `localhost` for one and `127.0.0.1` for the other can prevent the cookie from being sent. Over Tailscale, use the same MagicDNS hostname for both (different HTTPS ports are fine).
 
 The client sets `credentials: "include"` on every request. If a mutating request is refused with `origin_not_allowed`, check `ATHENA_ALLOWED_ORIGINS` and the backend's `ATHENA_ALLOWED_HOSTS` settings. The dashboard never stores the password, session cookie, or backend secrets in browser storage.
+
+### Tailscale HTTPS access from phone and laptop
+
+This lets the browser on Aditya's phone or laptop reach ATHENA over the internet through the private tailnet, without router port forwarding or public exposure.
+
+1. Keep the dashboard bound to `127.0.0.1` (the default) and use Tailscale Serve on the **laptop**:
+
+   ```bash
+   tailscale serve --bg --https=443 http://127.0.0.1:8000
+   tailscale serve --bg --https=8443 http://127.0.0.1:4173
+   tailscale serve status
+   ```
+
+2. Build the dashboard with the HTTPS API URL. Replace the illustrative MagicDNS name with your laptop's actual `tailscale status` name:
+
+   ```bash
+   cd dashboard
+   VITE_ATHENA_API_BASE_URL=https://athena-laptop.tailnet-example.ts.net npm run build
+   npm run preview
+   ```
+
+3. In the backend's gitignored `.env`, add the exact Tailscale hostname to `ATHENA_ALLOWED_HOSTS` and the HTTPS dashboard origin to `ATHENA_ALLOWED_ORIGINS`, and enable secure cookies:
+
+   ```dotenv
+   ATHENA_ALLOWED_HOSTS=127.0.0.1,localhost,athena-laptop.tailnet-example.ts.net
+   ATHENA_ALLOWED_ORIGINS=http://127.0.0.1:4173,https://athena-laptop.tailnet-example.ts.net,https://athena-laptop.tailnet-example.ts.net:8443
+   ATHENA_SESSION_COOKIE_SECURE=true
+   ```
+
+   Restart the backend after editing `.env`. See `backend/README.md` for the backend-side setup and stop commands.
+
+4. On the phone/laptop connected to the same tailnet, open `https://athena-laptop.tailnet-example.ts.net:8443` and sign in. Tailscale terminates HTTPS, so browser microphone access gets a secure context. No public Funnel exposure is enabled.
+
+Non-loopback `VITE_ATHENA_API_BASE_URL` values must use HTTPS; loopback `http://` remains supported for local development. Tailscale Serve only proxies to `http://127.0.0.1`, so keep the backend and preview server on loopback when using Serve.
 
 ### Production-style build and preview
 
@@ -59,7 +93,7 @@ npm run build
 npm run preview
 ```
 
-Open `http://127.0.0.1:4173`. Both Vite's dev server and preview server are pinned to `127.0.0.1` in `vite.config.ts` and do not enable LAN or public access. The build output in `dist/` is gitignored.
+Open `http://127.0.0.1:4173`. Vite dev and preview bind to `127.0.0.1` by default. To bind another interface directly, set `ATHENA_DASHBOARD_HOST` (for example the Tailscale IP or `0.0.0.0`) and, for a custom hostname, `ATHENA_DASHBOARD_ALLOWED_HOSTS`; `.ts.net` hostnames are allowed by default for Tailscale Serve. Prefer Tailscale Serve with loopback binding over direct plain-HTTP exposure. The build output in `dist/` is gitignored.
 
 ## Demo mode
 
@@ -85,7 +119,7 @@ Vite exposes only `VITE_`-prefixed variables to browser code, and everything exp
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `VITE_ATHENA_API_BASE_URL` | `http://127.0.0.1:8000` | Backend base URL. Must be an `http(s)` loopback URL (`127.0.0.1`, `localhost` or `::1`) with no embedded credentials, query string or fragment. |
+| `VITE_ATHENA_API_BASE_URL` | `http://127.0.0.1:8000` | Backend base URL. Loopback may use `http` or `https`; non-loopback hosts such as Tailscale Serve must use `https`. No embedded credentials, query string or fragment. |
 | `VITE_ATHENA_DEMO_MODE` | unset (`false`) | Set to the exact value `true` to select the isolated synthetic demo adapter. Any other value stays in live mode. |
 
 See `.env.example` for a template. Local `.env` and `.env.*` files are gitignored in this folder; `.env.example` is tracked.
@@ -97,9 +131,9 @@ Run these from `dashboard/`:
 | Command | What it does |
 | --- | --- |
 | `npm install` | Install dependencies (use `npm ci` for lockfile-exact installs). |
-| `npm run dev` | Start the Vite dev server on `http://127.0.0.1:5173`. |
+| `npm run dev` | Start the Vite dev server on `127.0.0.1:5173` (or `ATHENA_DASHBOARD_HOST` if set). |
 | `npm run build` | Type-check, then produce the production bundle in `dist/`. |
-| `npm run preview` | Serve the production bundle on `http://127.0.0.1:4173`. |
+| `npm run preview` | Serve the production bundle on `127.0.0.1:4173` (or `ATHENA_DASHBOARD_HOST` if set). |
 | `npm run lint` | Run ESLint across the dashboard sources and config. |
 | `npm run typecheck` | Run `tsc --noEmit` in strict mode. |
 | `npm run test` | Run the offline Vitest suite once. |
@@ -107,7 +141,7 @@ Run these from `dashboard/`:
 
 ## Backend API used
 
-The dashboard calls only the documented local backend endpoints:
+The dashboard calls only the documented backend endpoints:
 
 | Method and path | Use |
 | --- | --- |
@@ -195,5 +229,5 @@ No test calls the real backend or a live LLM provider. Live backend checks are m
 
 - The browser only needs `VITE_ATHENA_API_BASE_URL` and the optional demo flag. There are no API keys, LLM keys, Google credentials, speech keys or server secrets in this app.
 - All state-changing requests rely on the backend's session cookie plus its origin/host checks. The dashboard does not weaken those checks or add a proxy that bypasses them.
-- Vite dev/preview binds to `127.0.0.1` only. Do not expose it through `0.0.0.0`, LAN binding, tunnels or a reverse proxy.
+- Vite dev/preview binds to `127.0.0.1` by default. Direct network binding is available via `ATHENA_DASHBOARD_HOST` and `ATHENA_DASHBOARD_ALLOWED_HOSTS`, but Tailscale Serve HTTPS with loopback binding is preferred for phone/laptop access over the internet. Tailscale Funnel/public exposure requires explicit approval.
 - Demo mode is opt-in at build/start time and never silently replaces live mode when the backend is offline.

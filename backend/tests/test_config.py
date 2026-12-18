@@ -37,8 +37,28 @@ def test_defaults_are_safe(monkeypatch):
     assert settings.database_path.as_posix() == "data/athena.db"
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com"])
-def test_non_loopback_hosts_rejected(host):
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "0.0.0.0",
+        "::",
+        "192.168.1.10",
+        "100.101.102.103",
+        "athena-laptop.tailnet-example.ts.net",
+    ],
+)
+def test_bind_hosts_accept_loopback_network_and_tailscale_addresses(host):
+    assert Settings(_env_file=None, host=host).host
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["https://example.com", "example.com/path", "user@example.com", "bad host", ""],
+)
+def test_invalid_bind_hosts_rejected(host):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, host=host)
 

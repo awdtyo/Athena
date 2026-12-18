@@ -179,7 +179,7 @@ export function App({ api }: AppProps) {
                 title="Backend unreachable"
                 message={
                   app.statusError ??
-                  'Could not reach the ATHENA backend. Check that it is running on 127.0.0.1:8000 and that this dashboard origin is allowed.'
+                  'Could not reach the ATHENA backend. Check that it is running, that VITE_ATHENA_API_BASE_URL is correct and that this dashboard origin is allowed.'
                 }
                 actionLabel="Retry"
                 onAction={app.retryStatus}

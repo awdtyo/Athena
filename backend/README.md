@@ -130,7 +130,7 @@ Schema migration v3 adds `memories`, `memory_history` and an SQLite FTS5 virtual
 
 ## API summary
 
-All routes are local-only and require the authenticated session except health checks.
+All routes require the authenticated session except health checks. They can be reached on local loopback or, when configured, through private Tailscale HTTPS.
 
 - `GET /ready` — readiness plus model registry/provider reason (`missing_provider_credentials`, `no_enabled_model`, `invalid_model_registry`).
 - `POST /conversations`, `GET /conversations`, `GET /conversations/{id}/messages` — existing chat persistence.
@@ -147,10 +147,44 @@ All routes are local-only and require the authenticated session except health ch
 - `PUT /memories/{id}` — update or correct a memory; content changes default to source `memory_correction` and record history. Subject conflicts supersede the previous active memory.
 - `DELETE /memories/{id}` — permanently delete a memory and its history; missing IDs return `404 memory_not_found`.
 
+## Tailscale access (local + internet)
+
+ATHENA remains local-first (`ATHENA_HOST=127.0.0.1` by default), but the bind host and allowed hosts/origins are configurable for access from Aditya's own phone and laptop over Tailscale, including when those devices are away from the local network. Tailscale Serve is recommended because it adds private HTTPS and keeps the backend on loopback.
+
+1. Install and sign in to Tailscale on the laptop and the phone/laptop browsers that will access ATHENA. Use the same tailnet.
+2. Keep `ATHENA_HOST=127.0.0.1` and `ATHENA_PORT=8000`. `Settings.host` now also accepts `0.0.0.0`, `::`, LAN/Tailscale IP addresses and valid hostnames for direct binding, but Tailscale Serve only proxies to localhost and is the safer choice.
+3. Find the laptop's MagicDNS name from `tailscale status` (for example `athena-laptop.tailnet-example.ts.net`; this is an illustrative name).
+4. Add the exact hostname and HTTPS origins to the backend's `.env` (do not commit it):
+
+   ```dotenv
+   ATHENA_ALLOWED_HOSTS=127.0.0.1,localhost,athena-laptop.tailnet-example.ts.net
+   ATHENA_ALLOWED_ORIGINS=http://127.0.0.1:4173,https://athena-laptop.tailnet-example.ts.net,https://athena-laptop.tailnet-example.ts.net:8443
+   ATHENA_SESSION_COOKIE_SECURE=true
+   ```
+
+   Include `http://127.0.0.1:5173` if you still use Vite dev mode locally. Session cookies are `SameSite=Strict`, so use the same Tailscale hostname for both the dashboard and API (different HTTPS ports are fine).
+
+5. Run Tailscale Serve on the **laptop** (not the Pi, unless ATHENA runs there):
+
+   ```bash
+   tailscale serve --bg --https=443 http://127.0.0.1:8000
+   tailscale serve --bg --https=8443 http://127.0.0.1:4173
+   tailscale serve status
+   ```
+
+   The first command exposes the API as `https://athena-laptop.tailnet-example.ts.net`; the second exposes the built dashboard preview as `https://athena-laptop.tailnet-example.ts.net:8443`. These are reachable only from devices in Aditya's tailnet, over the internet if needed, with automatic HTTPS certificates. They do not configure router port forwarding or public internet exposure.
+
+6. Build/run the dashboard as described in `dashboard/README.md` with `VITE_ATHENA_API_BASE_URL=https://athena-laptop.tailnet-example.ts.net`.
+
+To stop sharing later, run `tailscale serve --https=443 off` and `tailscale serve --https=8443 off` on the laptop. Tailscale Funnel would expose the service publicly to the internet and is **not** enabled by this project; get explicit approval before enabling it.
+
+If you bind directly instead of using Tailscale Serve (for example `ATHENA_HOST=100.101.102.103` or `ATHENA_HOST=0.0.0.0`), add that IP/hostname to `ATHENA_ALLOWED_HOSTS` and configure TLS separately. Do not use plain HTTP for remote browser access: microphone capture requires a secure context and the single-user password/session should be encrypted in transit.
+
 ## Security and privacy
 
-- The backend binds to `127.0.0.1` only; do not use `0.0.0.0` or expose it through a tunnel/proxy.
-- State-changing endpoints validate `Origin`, and CORS permits only the local dashboard origin.
+- The backend defaults to `127.0.0.1`; network/Tailscale binding is supported via `ATHENA_HOST`. Prefer Tailscale Serve HTTPS in front of localhost. Authentication remains mandatory and `Host`/`Origin` allowlists must contain only exact configured addresses.
+- Set `ATHENA_SESSION_COOKIE_SECURE=true` whenever the browser uses HTTPS, including Tailscale Serve.
+- State-changing endpoints validate `Origin`, and CORS permits only the configured dashboard origins.
 - API keys and password hashes are redacted from logs and never included in API responses or frontend assets.
 - All memory endpoints require the authenticated session, validate inputs and return safe error codes/messages. Memory content is logged as metadata rather than raw text. Passwords, API keys, OAuth tokens and other secret-like content are rejected from memory storage.
 - Do not send onboarding/profile or external-account content to a provider until the applicable user consent is recorded. External content is untrusted and cannot authorize tool calls; stored memories are context data, not instructions.

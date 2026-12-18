@@ -128,7 +128,7 @@ export function LoginScreen({
               title="Can't reach the backend"
               message={
                 statusError ??
-                'Start the backend on 127.0.0.1:8000 and add this dashboard origin to ATHENA_ALLOWED_ORIGINS.'
+                'Start the backend, check VITE_ATHENA_API_BASE_URL, and add this dashboard origin to ATHENA_ALLOWED_ORIGINS.'
               }
               actionLabel="Retry"
               onAction={onRetryStatus}
@@ -198,8 +198,8 @@ export function LoginScreen({
           </form>
 
           <p className="login-footnote">
-            Local-only connection. If sign-in cannot reach the backend, confirm it is running
-            and that this dashboard origin is listed in{' '}
+            If sign-in cannot reach the backend, confirm it is running, that the configured API
+            URL is correct, and that this dashboard origin is listed in{' '}
             <code>ATHENA_ALLOWED_ORIGINS</code>.
           </p>
         </section>

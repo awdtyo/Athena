@@ -28,9 +28,18 @@ describe('dashboard configuration', () => {
     );
   });
 
-  it('rejects non-loopback hosts, credentials, query strings, fragments and non-http URLs', () => {
-    expect(() => normalizeApiBaseUrl('https://example.test/api')).toThrow(
-      /loopback host/,
+  it('allows HTTPS network and Tailscale hosts', () => {
+    expect(
+      normalizeApiBaseUrl('https://athena-laptop.tailnet-example.ts.net/'),
+    ).toBe('https://athena-laptop.tailnet-example.ts.net');
+    expect(
+      normalizeApiBaseUrl('https://athena-laptop.tailnet-example.ts.net:8443/api///'),
+    ).toBe('https://athena-laptop.tailnet-example.ts.net:8443/api');
+  });
+
+  it('rejects insecure non-loopback hosts, credentials, query strings, fragments and non-http URLs', () => {
+    expect(() => normalizeApiBaseUrl('http://example.test/api')).toThrow(
+      /HTTPS for non-loopback/,
     );
     expect(() => normalizeApiBaseUrl('http://user:pass@127.0.0.1:8000')).toThrow(
       /credentials/,
