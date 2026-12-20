@@ -22,6 +22,9 @@ _PATTERN_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(gsk_[A-Za-z0-9_\-]{8,})\b"), "[REDACTED]"),
     (re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,})\b"), "[REDACTED]"),
     (re.compile(r"\b(AIza[0-9A-Za-z_\-]{20,})\b"), "[REDACTED]"),
+    (re.compile(r"\b(ya29\.[A-Za-z0-9._\-]{10,})"), "[REDACTED]"),
+    (re.compile(r"\b(1//[A-Za-z0-9._\-]{10,})"), "[REDACTED]"),
+    (re.compile(r"\b(GOCSPX-[A-Za-z0-9._\-]{6,})"), "[REDACTED]"),
     (
         re.compile(r"(?i)(api[_-]?key\s*[:=]\s*)[^\s,;\"']+"),
         r"\1[REDACTED]",

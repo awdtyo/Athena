@@ -10,6 +10,7 @@ import {
 } from './components/Feedback';
 import { SparkIcon } from './components/Icons';
 import { FilesPage } from './components/FilesPage';
+import { GooglePage } from './components/GooglePage';
 import { IntelligencePage } from './components/IntelligencePage';
 import { LoginScreen } from './components/LoginScreen';
 import { MemoryPage } from './components/MemoryPage';
@@ -72,12 +73,14 @@ export function App({ api }: AppProps) {
   const isTasks = app.activeView === 'tasks';
   const isResearch = app.activeView === 'research';
   const isFiles = app.activeView === 'files';
+  const isGoogle = app.activeView === 'google';
   const isConversation =
     !isIntelligence &&
     !isMemory &&
     !isTasks &&
     !isResearch &&
     !isFiles &&
+    !isGoogle &&
     app.activeConversationId !== null;
   const title = isIntelligence
     ? 'Intelligence'
@@ -89,9 +92,11 @@ export function App({ api }: AppProps) {
           ? 'Research'
           : isFiles
             ? 'Files'
-            : isConversation
-              ? (app.activeConversation?.title ?? 'Conversation')
-              : 'New conversation';
+            : isGoogle
+              ? 'Google'
+              : isConversation
+                ? (app.activeConversation?.title ?? 'Conversation')
+                : 'New conversation';
   const eyebrow = isIntelligence
     ? 'Model routing'
     : isMemory
@@ -102,9 +107,11 @@ export function App({ api }: AppProps) {
           ? 'Source-linked research'
           : isFiles
             ? 'Allowlisted files'
-            : isConversation
-              ? 'Conversation'
-              : 'Chat';
+            : isGoogle
+              ? 'Connected services'
+              : isConversation
+                ? 'Conversation'
+                : 'Chat';
   const providerReason = provider?.reason ?? null;
   const providerBannerTitle =
     providerReason === 'invalid_model_registry'
@@ -176,6 +183,7 @@ export function App({ api }: AppProps) {
         onShowTasks={app.showTasks}
         onShowResearch={app.showResearch}
         onShowFiles={app.showFiles}
+        onShowGoogle={app.showGoogle}
         onShowIntelligence={app.showIntelligence}
         onShowMemory={app.showMemory}
         onRetry={app.retryConversations}
@@ -370,6 +378,30 @@ export function App({ api }: AppProps) {
               onAnalyzeDocument={app.analyzeDocument}
               onSummarizeDocument={app.summarizeDocument}
               onDeleteDocument={app.deleteDocument}
+            />
+          ) : isGoogle ? (
+            <GooglePage
+              statusInfo={app.googleStatusInfo}
+              status={app.googleLoadStatus}
+              error={app.googleError}
+              actionError={app.googleActionError}
+              notice={app.googleNotice}
+              audit={app.googleAudit}
+              auditTotal={app.googleAuditTotal}
+              auditStatus={app.googleAuditStatus}
+              auditError={app.googleAuditError}
+              isStartingOAuth={app.isStartingGoogleOAuth}
+              isDisconnecting={app.isDisconnectingGoogle}
+              consentBusyService={app.googleConsentBusyService}
+              checkBusyService={app.googleCheckBusyService}
+              checkResults={app.googleCheckResults}
+              onRefresh={app.refreshGoogle}
+              onConnect={app.connectGoogle}
+              onDisconnect={app.disconnectGoogle}
+              onToggleConsent={app.updateGoogleConsent}
+              onCheckService={app.checkGoogleService}
+              onClearActionError={app.clearGoogleActionError}
+              onDismissNotice={app.dismissGoogleNotice}
             />
           ) : isIntelligence ? (
             <IntelligencePage

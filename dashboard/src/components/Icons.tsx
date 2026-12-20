@@ -242,6 +242,15 @@ export function CalendarIcon(props: IconProps) {
   );
 }
 
+export function GoogleIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M20 12a8 8 0 1 1-2.4-5.7" />
+      <path d="M20 12h-8" />
+    </IconBase>
+  );
+}
+
 export function BrandMark({ size = 34, className }: IconProps) {
   return (
     <svg

@@ -6,6 +6,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +21,8 @@ from backend.app.db import Database
 from backend.app.errors import APIError, error_payload, error_response
 from backend.app.files import FileService
 from backend.app.files_repository import FilesRepository
+from backend.app.google.repository import GoogleRepository
+from backend.app.google.service import GoogleService
 from backend.app.logging_config import configure_logging, request_id_var
 from backend.app.identity import (
     IdentityConfigError,
@@ -42,6 +45,7 @@ from backend.app.routes import (
     auth,
     conversations,
     files,
+    google,
     health,
     intelligence,
     memories,
@@ -74,6 +78,7 @@ def create_app(
     voice_tts_adapter: TTSAdapter | None = None,
     search_provider: SearchProvider | None = None,
     web_fetcher: WebFetcher | None = None,
+    google_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -230,12 +235,22 @@ def create_app(
         app.state.files_repo = files_repository
         app.state.files = file_service
 
+        google_repository = GoogleRepository(database)
+        google_service = GoogleService(
+            settings=settings,
+            repository=google_repository,
+            transport=google_transport,
+        )
+        app.state.google_repo = google_repository
+        app.state.google = google_service
+
         approvals_repository = ToolApprovalsRepository(database)
         tool_context = ToolContext(
             productivity=productivity_service,
             research=research_service,
             files=file_service,
             settings=settings,
+            google=google_service,
         )
         tool_registry = ToolRegistry(tool_context)
         tool_service = ToolService(
@@ -363,4 +378,5 @@ def create_app(
     app.include_router(research.router)
     app.include_router(files.router)
     app.include_router(tools.router)
+    app.include_router(google.router)
     return app

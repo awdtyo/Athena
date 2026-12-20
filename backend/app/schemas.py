@@ -202,3 +202,19 @@ class ToolApprovalRequest(BaseModel):
 
     tool_name: str = Field(min_length=1, max_length=100)
     arguments: dict[str, object] = Field(default_factory=dict)
+
+
+GoogleServiceName = Literal["gmail", "calendar", "classroom", "drive", "tasks"]
+
+
+class GoogleConsentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service: GoogleServiceName
+    granted: bool
+
+
+class GoogleCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service: GoogleServiceName

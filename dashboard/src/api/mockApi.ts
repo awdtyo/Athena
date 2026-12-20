@@ -21,6 +21,20 @@ import type {
   FileRoot,
   FileRootsResponse,
   FileEntry,
+  GoogleAuditAction,
+  GoogleAuditOptions,
+  GoogleAuditResponse,
+  GoogleCheckResult,
+  GoogleConsentResponse,
+  GoogleDisconnectResponse,
+  GoogleOAuthStartResponse,
+  GoogleServiceId,
+  GoogleServiceState,
+  GoogleServiceStatus,
+  GoogleServiceWriteFeature,
+  GoogleStatusResponse,
+  GoogleWriteFeature,
+  GoogleWriteFeatureId,
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
@@ -85,6 +99,154 @@ export const DEMO_TASK_CATEGORIES = [
 ] as const;
 
 const DEMO_PROVIDER_ID = 'demo-provider';
+
+const MOCK_GOOGLE_SERVICE_ORDER: readonly GoogleServiceId[] = [
+  'gmail',
+  'calendar',
+  'classroom',
+  'drive',
+  'tasks',
+];
+
+const MOCK_GOOGLE_BASE_SCOPES = [
+  'openid',
+  'https://www.googleapis.com/auth/userinfo.email',
+];
+
+const MOCK_GOOGLE_READ_SCOPES: Record<GoogleServiceId, string[]> = {
+  gmail: ['https://www.googleapis.com/auth/gmail.readonly'],
+  calendar: [
+    'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+    'https://www.googleapis.com/auth/calendar.events.readonly',
+  ],
+  classroom: [
+    'https://www.googleapis.com/auth/classroom.courses.readonly',
+    'https://www.googleapis.com/auth/classroom.announcements.readonly',
+    'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+    'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly',
+    'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly',
+  ],
+  drive: [
+    'https://www.googleapis.com/auth/drive.metadata.readonly',
+    'https://www.googleapis.com/auth/drive.readonly',
+  ],
+  tasks: ['https://www.googleapis.com/auth/tasks.readonly'],
+};
+
+const MOCK_GOOGLE_SCOPE_DESCRIPTIONS: Record<string, string> = {
+  '#openid': 'Confirm your Google account identity.',
+  'https://www.googleapis.com/auth/userinfo.email':
+    'View your primary Google Account email address.',
+  'https://www.googleapis.com/auth/gmail.readonly':
+    'Read Gmail messages and settings (restricted scope).',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly':
+    'View your list of Google calendars.',
+  'https://www.googleapis.com/auth/calendar.events.readonly':
+    'View events on your Google calendars.',
+  'https://www.googleapis.com/auth/classroom.courses.readonly':
+    'View your Google Classroom courses.',
+  'https://www.googleapis.com/auth/classroom.announcements.readonly':
+    'View Classroom announcements.',
+  'https://www.googleapis.com/auth/classroom.coursework.me.readonly':
+    'View your Classroom coursework and grades.',
+  'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly':
+    'View Classroom classwork materials.',
+  'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly':
+    'View your own Classroom submission status.',
+  'https://www.googleapis.com/auth/drive.metadata.readonly':
+    'View metadata for files in Google Drive.',
+  'https://www.googleapis.com/auth/drive.readonly':
+    'View and download Google Drive files (restricted scope).',
+  'https://www.googleapis.com/auth/tasks.readonly':
+    'View your Google Tasks task lists and tasks.',
+  'https://www.googleapis.com/auth/gmail.compose':
+    'Create and manage Gmail drafts (also permits sending).',
+  'https://www.googleapis.com/auth/gmail.send':
+    'Send email on your behalf (sensitive scope).',
+  'https://www.googleapis.com/auth/calendar.events':
+    'Create, edit and delete events on your calendars.',
+  'https://www.googleapis.com/auth/drive.file':
+    'Create or modify only Drive files this app creates or opens.',
+  'https://www.googleapis.com/auth/documents':
+    'Create and edit Google Docs documents (restricted scope).',
+  'https://www.googleapis.com/auth/tasks':
+    'Create, edit and delete Google Tasks.',
+};
+
+const MOCK_GOOGLE_LIMITATIONS: Record<string, string> = {
+  gmail:
+    'Restricted scope; Google may require OAuth verification and a security assessment for external production apps. Gmail.compose also permits sending, so ATHENA enforces draft-only and per-message send gates in code.',
+  calendar:
+    'Read access is limited to calendars and events. Creating or editing events requires the separate calendar_write feature and exact approval.',
+  classroom:
+    'Classroom availability depends on account type, role, institution or admin settings, granted scopes and API exposure. ATHENA is read-only: it cannot submit coursework, alter grades or modify Classroom records.',
+  drive:
+    'Restricted scopes; Google may require verification and a security assessment for external production apps. drive.file only permits files this app creates or opens, so moving or deleting arbitrary files may be denied. Drive indexing is not implemented.',
+  tasks:
+    'Google Tasks are separate from ATHENA-native tasks. Nothing is synced automatically in either direction; changes require exact approval.',
+};
+
+const MOCK_GOOGLE_WRITE_FEATURES: ReadonlyArray<{
+  id: GoogleWriteFeatureId;
+  service: GoogleServiceId;
+  description: string;
+  scopes: string[];
+}> = [
+  {
+    id: 'gmail_draft',
+    service: 'gmail',
+    description: 'Create Gmail drafts (does not send).',
+    scopes: ['https://www.googleapis.com/auth/gmail.compose'],
+  },
+  {
+    id: 'gmail_send',
+    service: 'gmail',
+    description: 'Send email from the connected account after exact approval.',
+    scopes: ['https://www.googleapis.com/auth/gmail.send'],
+  },
+  {
+    id: 'calendar_write',
+    service: 'calendar',
+    description: 'Create, update or delete Calendar events after exact approval.',
+    scopes: ['https://www.googleapis.com/auth/calendar.events'],
+  },
+  {
+    id: 'drive_create',
+    service: 'drive',
+    description: 'Create text files in Google Drive after exact approval.',
+    scopes: ['https://www.googleapis.com/auth/drive.file'],
+  },
+  {
+    id: 'drive_organize',
+    service: 'drive',
+    description:
+      'Move Drive files after exact approval; delete only when explicitly allowed.',
+    scopes: ['https://www.googleapis.com/auth/drive.file'],
+  },
+  {
+    id: 'docs_write',
+    service: 'drive',
+    description: 'Create and edit Google Docs after exact approval.',
+    scopes: [
+      'https://www.googleapis.com/auth/documents',
+      'https://www.googleapis.com/auth/drive.file',
+    ],
+  },
+  {
+    id: 'tasks_write',
+    service: 'tasks',
+    description:
+      'Create, update, complete or delete Google Tasks after exact approval.',
+    scopes: ['https://www.googleapis.com/auth/tasks'],
+  },
+];
+
+function mockGoogleScopeDescription(scope: string): string {
+  if (scope === 'openid') {
+    return MOCK_GOOGLE_SCOPE_DESCRIPTIONS['#openid'];
+  }
+  return MOCK_GOOGLE_SCOPE_DESCRIPTIONS[scope] ?? scope;
+}
 
 function unknownHealth(modelKey: string): ModelHealth {
   return {
@@ -831,6 +993,16 @@ export class MockAthenaApi implements AthenaApi {
   private researchSequence = 0;
   private documentSequence = 0;
   private readonly cancelledVoiceSessions = new Set<string>();
+  private googleConnected = true;
+  private readonly googleConsent = new Map<GoogleServiceId, boolean>([
+    ['gmail', false],
+    ['calendar', true],
+    ['classroom', false],
+    ['drive', false],
+    ['tasks', false],
+  ]);
+  private readonly googleAudit: GoogleAuditAction[] = [];
+  private googleAuditSequence = 0;
 
   constructor(options: MockAthenaApiOptions = {}) {
     this.latencyMs = options.latencyMs ?? 140;
@@ -841,6 +1013,7 @@ export class MockAthenaApi implements AthenaApi {
     }
     this.seedDemoData();
     this.seedPhase6Data();
+    this.seedGoogleData();
   }
 
   private demoProviders(): ProviderInfo[] {
@@ -1230,6 +1403,189 @@ export class MockAthenaApi implements AthenaApi {
       );
       this.documents.set(document.id, document);
     }
+  }
+
+  private recordMockGoogleAudit(
+    action: string,
+    service: string,
+    status: string,
+    metadata: Record<string, unknown> = {},
+    errorCode: string | null = null,
+  ): void {
+    this.googleAuditSequence += 1;
+    this.googleAudit.unshift({
+      id: this.googleAuditSequence,
+      action,
+      service,
+      status,
+      error_code: errorCode,
+      metadata: { ...metadata },
+      created_at: this.now().toISOString(),
+    });
+  }
+
+  private seedGoogleData(): void {
+    const nowMs = this.now().getTime();
+    this.googleAuditSequence = 2;
+    this.googleAudit.push(
+      {
+        id: 1,
+        action: 'oauth_callback',
+        service: 'account',
+        status: 'success',
+        error_code: null,
+        metadata: { scope_count: 4 },
+        created_at: new Date(nowMs - 35 * 60_000).toISOString(),
+      },
+      {
+        id: 2,
+        action: 'calendar_check',
+        service: 'calendar',
+        status: 'success',
+        error_code: null,
+        metadata: {},
+        created_at: new Date(nowMs - 20 * 60_000).toISOString(),
+      },
+    );
+  }
+
+  private mockGoogleGrantedScopes(): string[] {
+    if (!this.googleConnected) {
+      return [];
+    }
+    return [...MOCK_GOOGLE_BASE_SCOPES, ...MOCK_GOOGLE_READ_SCOPES.calendar];
+  }
+
+  private buildMockGoogleStatus(): GoogleStatusResponse {
+    const connected = this.googleConnected;
+    const grantedScopes = this.mockGoogleGrantedScopes();
+    const readServices: GoogleServiceId[] = ['calendar'];
+    const requiredScopes = [...MOCK_GOOGLE_BASE_SCOPES, ...MOCK_GOOGLE_READ_SCOPES.calendar];
+    const missingRequired = connected
+      ? requiredScopes.filter((scope) => !grantedScopes.includes(scope))
+      : [...requiredScopes];
+    const serviceStatuses: GoogleServiceStatus[] = MOCK_GOOGLE_SERVICE_ORDER.map(
+      (service) => {
+        const readEnabled = readServices.includes(service);
+        const readScopes = [...MOCK_GOOGLE_READ_SCOPES[service]];
+        const missingRead = readScopes.filter(
+          (scope) => !grantedScopes.includes(scope),
+        );
+        const consentGranted = this.googleConsent.get(service) === true;
+        const consentOk = consentGranted || false;
+        const readAvailable = Boolean(
+          connected && readEnabled && consentOk && missingRead.length === 0,
+        );
+        const writeFeatures: GoogleServiceWriteFeature[] =
+          MOCK_GOOGLE_WRITE_FEATURES.filter(
+            (feature) => feature.service === service,
+          ).map((feature) => ({
+            id: feature.id,
+            enabled: false,
+            scopes: [...feature.scopes],
+            scope_descriptions: feature.scopes.map(mockGoogleScopeDescription),
+            missing_scopes: feature.scopes.filter(
+              (scope) => !grantedScopes.includes(scope),
+            ),
+            requires_approval: true,
+          }));
+        const hasAnyFeature = readEnabled;
+        let state: GoogleServiceState;
+        if (!connected) {
+          state = hasAnyFeature ? 'not_connected' : 'disabled';
+        } else if (!hasAnyFeature) {
+          state = 'disabled';
+        } else if (!consentOk) {
+          state = 'needs_consent';
+        } else if (readEnabled && missingRead.length > 0) {
+          state = 'needs_scope';
+        } else {
+          state = 'ready';
+        }
+        return {
+          id: service,
+          name: service[0].toUpperCase() + service.slice(1),
+          read_enabled: readEnabled,
+          read_scopes: readScopes,
+          read_scope_descriptions: readScopes.map(mockGoogleScopeDescription),
+          missing_read_scopes: missingRead,
+          scopes_granted: Boolean(readEnabled && missingRead.length === 0),
+          write_features: writeFeatures,
+          limitation: MOCK_GOOGLE_LIMITATIONS[service],
+          consent_granted: consentGranted,
+          consent_required: true,
+          read_available: readAvailable,
+          state,
+        };
+      },
+    );
+    const flatWriteFeatures: GoogleWriteFeature[] = MOCK_GOOGLE_WRITE_FEATURES.map(
+      (feature) => {
+        const scopes = [...feature.scopes];
+        const missingScopes = scopes.filter(
+          (scope) => !grantedScopes.includes(scope),
+        );
+        const item: GoogleWriteFeature = {
+          id: feature.id,
+          service: feature.service,
+          enabled: false,
+          scopes,
+          scope_descriptions: scopes.map(mockGoogleScopeDescription),
+          missing_scopes: missingScopes,
+          requires_approval: true,
+          description: feature.description,
+          available: false,
+        };
+        if (feature.id === 'drive_organize') {
+          item.delete_enabled = false;
+        }
+        return item;
+      },
+    );
+    const calendarConsent = this.googleConsent.get('calendar') === true;
+    const notice = !connected
+      ? 'No Google account is connected. Review requested scopes, then connect from this page.'
+      : !calendarConsent
+        ? 'Review and grant data-sharing consent for each enabled Google service before reading data or running tools.'
+        : null;
+    const nowMs = this.now().getTime();
+    return {
+      enabled: true,
+      configured: true,
+      connected,
+      account: connected
+        ? {
+            email: 'demo.student@example.invalid',
+            sub: 'synthetic-demo-google-sub',
+          }
+        : null,
+      expires_at: connected
+        ? new Date(nowMs + 60 * 60_000).toISOString()
+        : null,
+      token_expired: false,
+      token_store_error: false,
+      needs_reauth: false,
+      updated_at: connected
+        ? new Date(nowMs - 30 * 60_000).toISOString()
+        : null,
+      can_connect: true,
+      can_disconnect: connected,
+      redirect_uri: 'https://demo.athena.invalid/google/oauth/callback',
+      redirect_path: '/google/oauth/callback',
+      read_services: readServices,
+      write_features: flatWriteFeatures,
+      required_scopes: requiredScopes,
+      granted_scopes: grantedScopes,
+      missing_scopes: missingRequired,
+      scope_descriptions: Object.fromEntries(
+        requiredScopes.map((scope) => [scope, mockGoogleScopeDescription(scope)]),
+      ),
+      consent_required: true,
+      services: serviceStatuses,
+      limitations: { ...MOCK_GOOGLE_LIMITATIONS },
+      drive_delete_enabled: false,
+      notice,
+    };
   }
 
   private buildMockDocument(
@@ -4126,4 +4482,165 @@ export class MockAthenaApi implements AthenaApi {
     };
   }
 
+  async getGoogleStatus(
+    options: RequestOptions = {},
+  ): Promise<GoogleStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return this.buildMockGoogleStatus();
+  }
+
+  async startGoogleOAuth(
+    options: RequestOptions = {},
+  ): Promise<GoogleOAuthStartResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const status = this.buildMockGoogleStatus();
+    this.googleConnected = true;
+    this.recordMockGoogleAudit('oauth_start', 'account', 'success', {
+      scope_count: status.required_scopes.length,
+    });
+    return {
+      authorization_url:
+        'https://demo.athena.invalid/google/oauth/authorize?state=synthetic-demo-state',
+      scopes: [...status.required_scopes],
+      expires_in: 600,
+    };
+  }
+
+  async disconnectGoogle(
+    options: RequestOptions = {},
+  ): Promise<GoogleDisconnectResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const wasConnected = this.googleConnected;
+    this.googleConnected = false;
+    this.recordMockGoogleAudit('disconnect', 'account', 'success', {
+      revoke_status: wasConnected ? 'revoked' : 'not_connected',
+      local_tokens_deleted: wasConnected,
+    });
+    return {
+      connected: false,
+      local_tokens_deleted: wasConnected,
+      revoked: wasConnected,
+      revoke_status: wasConnected ? 'revoked' : 'not_connected',
+      message: wasConnected
+        ? 'Disconnected. Google confirmed the grant was revoked (synthetic demo).'
+        : 'No Google account was connected (synthetic demo).',
+    };
+  }
+
+  async updateGoogleConsent(
+    service: GoogleServiceId,
+    granted: boolean,
+    options: RequestOptions = {},
+  ): Promise<GoogleConsentResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!MOCK_GOOGLE_SERVICE_ORDER.includes(service)) {
+      throw mockError(
+        422,
+        'google_validation_error',
+        'Unknown Google service.',
+      );
+    }
+    if (typeof granted !== 'boolean') {
+      throw mockError(
+        422,
+        'google_validation_error',
+        'granted must be a boolean.',
+      );
+    }
+    this.googleConsent.set(service, granted);
+    this.recordMockGoogleAudit('consent_updated', service, 'success', { granted });
+    return {
+      service,
+      consent_granted: granted,
+      consent_required: true,
+    };
+  }
+
+  async getGoogleAudit(
+    options: GoogleAuditOptions = {},
+  ): Promise<GoogleAuditResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw mockError(
+        422,
+        'google_validation_error',
+        'limit must be between 1 and 100.',
+      );
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw mockError(
+        422,
+        'google_validation_error',
+        'offset must be zero or greater.',
+      );
+    }
+    if (
+      options.service &&
+      !MOCK_GOOGLE_SERVICE_ORDER.includes(options.service as GoogleServiceId)
+    ) {
+      throw mockError(
+        422,
+        'google_validation_error',
+        'Unknown Google service.',
+      );
+    }
+    const filtered = this.googleAudit
+      .filter(
+        (action) => !options.service || action.service === options.service,
+      )
+      .sort((a, b) => b.id - a.id);
+    return {
+      actions: filtered.slice(offset, offset + limit).map((action) => ({
+        ...action,
+        metadata: { ...action.metadata },
+      })),
+      total: filtered.length,
+      limit,
+      offset,
+    };
+  }
+
+  async checkGoogleService(
+    service: GoogleServiceId,
+    options: RequestOptions = {},
+  ): Promise<GoogleCheckResult> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!MOCK_GOOGLE_SERVICE_ORDER.includes(service)) {
+      throw mockError(
+        422,
+        'google_validation_error',
+        'Unknown Google service.',
+      );
+    }
+    const status = this.buildMockGoogleStatus();
+    const serviceStatus = status.services.find((item) => item.id === service);
+    const checkedAt = this.now().toISOString();
+    if (!serviceStatus?.read_available) {
+      this.recordMockGoogleAudit(
+        `${service}_check`,
+        service,
+        'denied',
+        {},
+        serviceStatus?.read_enabled ? 'google_service_disabled' : 'google_service_disabled',
+      );
+      return {
+        service,
+        ok: false,
+        status: 'unavailable',
+        error_code: 'google_service_disabled',
+        message: 'Synthetic demo check: this service is not enabled and available.',
+        checked_at: checkedAt,
+      };
+    }
+    this.recordMockGoogleAudit(`${service}_check`, service, 'success');
+    return {
+      service,
+      ok: true,
+      status: 'available',
+      message: 'Google responded successfully for this service (synthetic demo).',
+      checked_at: checkedAt,
+    };
+  }
 }

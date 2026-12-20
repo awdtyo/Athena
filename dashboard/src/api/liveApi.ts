@@ -22,6 +22,21 @@ import type {
   FileRootsResponse,
   FileEntry,
   FileRoot,
+  GoogleAccount,
+  GoogleAuditAction,
+  GoogleAuditOptions,
+  GoogleAuditResponse,
+  GoogleCheckResult,
+  GoogleConsentResponse,
+  GoogleDisconnectResponse,
+  GoogleOAuthStartResponse,
+  GoogleServiceId,
+  GoogleServiceState,
+  GoogleServiceStatus,
+  GoogleServiceWriteFeature,
+  GoogleStatusResponse,
+  GoogleWriteFeature,
+  GoogleWriteFeatureId,
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
@@ -906,6 +921,210 @@ function isDocumentDeleteResponse(
     isString(value.document_id) &&
     value.original_file_modified === false
   );
+}
+
+const GOOGLE_SERVICE_IDS: readonly GoogleServiceId[] = [
+  'gmail',
+  'calendar',
+  'classroom',
+  'drive',
+  'tasks',
+];
+const GOOGLE_WRITE_FEATURE_IDS: readonly GoogleWriteFeatureId[] = [
+  'gmail_draft',
+  'gmail_send',
+  'calendar_write',
+  'drive_create',
+  'drive_organize',
+  'docs_write',
+  'tasks_write',
+];
+const GOOGLE_SERVICE_STATES: readonly GoogleServiceState[] = [
+  'not_configured',
+  'disabled',
+  'not_connected',
+  'needs_consent',
+  'needs_scope',
+  'ready',
+];
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every(isString);
+}
+
+function isGoogleServiceId(value: unknown): value is GoogleServiceId {
+  return isString(value) && (GOOGLE_SERVICE_IDS as readonly string[]).includes(value);
+}
+
+function isGoogleWriteFeatureId(value: unknown): value is GoogleWriteFeatureId {
+  return (
+    isString(value) && (GOOGLE_WRITE_FEATURE_IDS as readonly string[]).includes(value)
+  );
+}
+
+function isGoogleAccount(value: unknown): value is GoogleAccount {
+  return isRecord(value) && isNullableString(value.email) && isNullableString(value.sub);
+}
+
+function isGoogleServiceWriteFeature(
+  value: unknown,
+): value is GoogleServiceWriteFeature {
+  return (
+    isRecord(value) &&
+    isGoogleWriteFeatureId(value.id) &&
+    typeof value.enabled === 'boolean' &&
+    isStringArray(value.scopes) &&
+    isStringArray(value.scope_descriptions) &&
+    isStringArray(value.missing_scopes) &&
+    typeof value.requires_approval === 'boolean'
+  );
+}
+
+function isGoogleWriteFeature(value: unknown): value is GoogleWriteFeature {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isGoogleWriteFeatureId(value.id) &&
+    typeof value.enabled === 'boolean' &&
+    isStringArray(value.scopes) &&
+    isStringArray(value.scope_descriptions) &&
+    isStringArray(value.missing_scopes) &&
+    typeof value.requires_approval === 'boolean' &&
+    isGoogleServiceId(value.service) &&
+    isString(value.description) &&
+    typeof value.available === 'boolean' &&
+    (value.delete_enabled === undefined ||
+      typeof value.delete_enabled === 'boolean')
+  );
+}
+
+function isGoogleServiceStatus(value: unknown): value is GoogleServiceStatus {
+  return (
+    isRecord(value) &&
+    isGoogleServiceId(value.id) &&
+    isString(value.name) &&
+    typeof value.read_enabled === 'boolean' &&
+    isStringArray(value.read_scopes) &&
+    isStringArray(value.read_scope_descriptions) &&
+    isStringArray(value.missing_read_scopes) &&
+    typeof value.scopes_granted === 'boolean' &&
+    Array.isArray(value.write_features) &&
+    value.write_features.every(isGoogleServiceWriteFeature) &&
+    isString(value.limitation) &&
+    typeof value.consent_granted === 'boolean' &&
+    typeof value.consent_required === 'boolean' &&
+    typeof value.read_available === 'boolean' &&
+    isString(value.state) &&
+    (GOOGLE_SERVICE_STATES as readonly string[]).includes(value.state)
+  );
+}
+
+function isGoogleStatusResponse(value: unknown): value is GoogleStatusResponse {
+  return (
+    isRecord(value) &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.configured === 'boolean' &&
+    typeof value.connected === 'boolean' &&
+    (value.account === null || isGoogleAccount(value.account)) &&
+    isNullableString(value.expires_at) &&
+    typeof value.token_expired === 'boolean' &&
+    typeof value.token_store_error === 'boolean' &&
+    typeof value.needs_reauth === 'boolean' &&
+    isNullableString(value.updated_at) &&
+    typeof value.can_connect === 'boolean' &&
+    typeof value.can_disconnect === 'boolean' &&
+    isString(value.redirect_uri) &&
+    isString(value.redirect_path) &&
+    Array.isArray(value.read_services) &&
+    value.read_services.every(isGoogleServiceId) &&
+    Array.isArray(value.write_features) &&
+    value.write_features.every(isGoogleWriteFeature) &&
+    isStringArray(value.required_scopes) &&
+    isStringArray(value.granted_scopes) &&
+    isStringArray(value.missing_scopes) &&
+    isStringRecord(value.scope_descriptions) &&
+    typeof value.consent_required === 'boolean' &&
+    Array.isArray(value.services) &&
+    value.services.every(isGoogleServiceStatus) &&
+    isStringRecord(value.limitations) &&
+    typeof value.drive_delete_enabled === 'boolean' &&
+    isNullableString(value.notice)
+  );
+}
+
+function isGoogleOAuthStartResponse(
+  value: unknown,
+): value is GoogleOAuthStartResponse {
+  return (
+    isRecord(value) &&
+    isString(value.authorization_url) &&
+    isStringArray(value.scopes) &&
+    typeof value.expires_in === 'number' &&
+    Number.isFinite(value.expires_in)
+  );
+}
+
+function isGoogleDisconnectResponse(
+  value: unknown,
+): value is GoogleDisconnectResponse {
+  return (
+    isRecord(value) &&
+    typeof value.connected === 'boolean' &&
+    typeof value.local_tokens_deleted === 'boolean' &&
+    typeof value.revoked === 'boolean' &&
+    isString(value.revoke_status) &&
+    isString(value.message)
+  );
+}
+
+function isGoogleConsentResponse(value: unknown): value is GoogleConsentResponse {
+  return (
+    isRecord(value) &&
+    isGoogleServiceId(value.service) &&
+    typeof value.consent_granted === 'boolean' &&
+    typeof value.consent_required === 'boolean'
+  );
+}
+
+function isGoogleAuditAction(value: unknown): value is GoogleAuditAction {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    isString(value.action) &&
+    isString(value.service) &&
+    isString(value.status) &&
+    isNullableString(value.error_code) &&
+    isRecord(value.metadata) &&
+    isString(value.created_at)
+  );
+}
+
+function isGoogleAuditResponse(value: unknown): value is GoogleAuditResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.actions) &&
+    value.actions.every(isGoogleAuditAction) &&
+    typeof value.total === 'number' &&
+    typeof value.limit === 'number' &&
+    typeof value.offset === 'number'
+  );
+}
+
+function isGoogleCheckResult(value: unknown): value is GoogleCheckResult {
+  return (
+    isRecord(value) &&
+    isGoogleServiceId(value.service) &&
+    typeof value.ok === 'boolean' &&
+    isString(value.status) &&
+    isString(value.message) &&
+    isString(value.checked_at) &&
+    (value.error_code === undefined || isNullableString(value.error_code))
+  );
+}
+
+function isGoogleServiceInput(value: unknown): value is GoogleServiceId {
+  return isGoogleServiceId(value);
 }
 
 function defaultMessageForStatus(status: number): string {
@@ -2254,6 +2473,123 @@ export class LiveAthenaApi implements AthenaApi {
     }
     const payload = await this.readJson(response);
     if (!isDocumentDeleteResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getGoogleStatus(
+    options: RequestOptions = {},
+  ): Promise<GoogleStatusResponse> {
+    const response = await this.fetchRaw('/google/status', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isGoogleStatusResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async startGoogleOAuth(
+    options: RequestOptions = {},
+  ): Promise<GoogleOAuthStartResponse> {
+    const response = await this.fetchRaw('/google/oauth/start', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isGoogleOAuthStartResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async disconnectGoogle(
+    options: RequestOptions = {},
+  ): Promise<GoogleDisconnectResponse> {
+    const response = await this.fetchRaw('/google/disconnect', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isGoogleDisconnectResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async updateGoogleConsent(
+    service: GoogleServiceId,
+    granted: boolean,
+    options: RequestOptions = {},
+  ): Promise<GoogleConsentResponse> {
+    const response = await this.fetchRaw('/google/consent', {
+      method: 'PUT',
+      body: { service, granted },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isGoogleConsentResponse(payload) || !isGoogleServiceInput(payload.service)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getGoogleAudit(
+    options: GoogleAuditOptions = {},
+  ): Promise<GoogleAuditResponse> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    if (options.service) {
+      params.set('service', options.service);
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/google/audit${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isGoogleAuditResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async checkGoogleService(
+    service: GoogleServiceId,
+    options: RequestOptions = {},
+  ): Promise<GoogleCheckResult> {
+    const response = await this.fetchRaw('/google/check', {
+      method: 'POST',
+      body: { service },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isGoogleCheckResult(payload) || !isGoogleServiceInput(payload.service)) {
       throw invalidResponse();
     }
     return payload;

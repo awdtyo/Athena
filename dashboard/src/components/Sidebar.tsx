@@ -12,6 +12,7 @@ import {
   CloseIcon,
   ConversationIcon,
   FilesIcon,
+  GoogleIcon,
   LogOutIcon,
   MemoryIcon,
   PlusIcon,
@@ -38,6 +39,7 @@ interface SidebarProps {
   onShowTasks: () => void;
   onShowResearch: () => void;
   onShowFiles: () => void;
+  onShowGoogle: () => void;
   onShowIntelligence: () => void;
   onShowMemory: () => void;
   onRetry: () => void;
@@ -116,6 +118,7 @@ export function Sidebar({
   onShowTasks,
   onShowResearch,
   onShowFiles,
+  onShowGoogle,
   onShowIntelligence,
   onShowMemory,
   onRetry,
@@ -191,6 +194,15 @@ export function Sidebar({
         >
           <FilesIcon size={16} />
           <span>Files</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'google' ? 'is-active' : ''}`}
+          onClick={onShowGoogle}
+          aria-current={activeView === 'google' ? 'page' : undefined}
+        >
+          <GoogleIcon size={16} />
+          <span>Google</span>
         </button>
         <button
           type="button"

@@ -18,6 +18,22 @@ from backend.app.passwords import validate_password_hash
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 PROVIDER_CREDENTIAL_FIELDS = frozenset({"groq_api_key", "gemini_api_key"})
+GOOGLE_READ_SERVICES: tuple[str, ...] = (
+    "gmail",
+    "calendar",
+    "classroom",
+    "drive",
+    "tasks",
+)
+GOOGLE_WRITE_FEATURES: tuple[str, ...] = (
+    "gmail_draft",
+    "gmail_send",
+    "calendar_write",
+    "drive_create",
+    "drive_organize",
+    "docs_write",
+    "tasks_write",
+)
 
 
 class Settings(BaseSettings):
@@ -131,6 +147,27 @@ class Settings(BaseSettings):
     )
 
     tool_approval_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+
+    # Google account integration (Phase 7). Disabled by default so a fresh
+    # install never contacts Google until the user configures an OAuth client.
+    google_enabled: bool = False
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_public_base_url: str = ""
+    google_redirect_path: str = "/google/oauth/callback"
+    google_token_file: Path = Field(default=Path("data/google/tokens.json"))
+    google_read_services: str = "calendar"
+    google_write_features: str = ""
+    google_consent_required: bool = True
+    google_oauth_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    google_api_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    google_max_results: int = Field(default=25, ge=1, le=100)
+    google_max_content_chars: int = Field(default=12000, ge=500, le=100000)
+    google_max_attachment_bytes: int = Field(
+        default=5 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024
+    )
+    google_allow_drive_delete: bool = False
+    google_ui_url: str | None = None
 
     @field_validator("host")
     @classmethod
@@ -320,6 +357,133 @@ class Settings(BaseSettings):
             return Path(cleaned) if cleaned else None
         return value
 
+    @field_validator("google_client_id", mode="before")
+    @classmethod
+    def _validate_google_client_id(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return None
+            if len(cleaned) > 300 or any(char.isspace() for char in cleaned):
+                raise ValueError("google_client_id must be a single value")
+            return cleaned
+        return value
+
+    @field_validator("google_client_secret", mode="before")
+    @classmethod
+    def _validate_google_client_secret(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if not isinstance(value, str):
+            raise ValueError("google_client_secret must be a string")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > 500 or any(char.isspace() for char in cleaned):
+            raise ValueError("google_client_secret must be a single value")
+        return SecretStr(cleaned)
+
+    @field_validator("google_public_base_url")
+    @classmethod
+    def _validate_google_public_base_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return ""
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("google_public_base_url must be an http(s) origin")
+        if parsed.username or parsed.password:
+            raise ValueError("google_public_base_url must not contain credentials")
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("google_public_base_url must not contain a path or query")
+        hostname = (parsed.hostname or "").lower()
+        loopback = hostname in {"127.0.0.1", "localhost", "::1"}
+        if parsed.scheme != "https" and not loopback:
+            raise ValueError(
+                "google_public_base_url must use HTTPS for non-loopback hosts"
+            )
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    @field_validator("google_redirect_path")
+    @classmethod
+    def _validate_google_redirect_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if (
+            not cleaned
+            or not cleaned.startswith("/")
+            or len(cleaned) > 200
+            or "?" in cleaned
+            or "#" in cleaned
+            or any(char.isspace() for char in cleaned)
+        ):
+            raise ValueError("google_redirect_path must be an absolute path")
+        return cleaned
+
+    @field_validator("google_read_services", "google_write_features", mode="before")
+    @classmethod
+    def _validate_google_feature_lists(cls, value: Any) -> Any:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Google feature lists must be comma-separated text")
+        items: list[str] = []
+        for raw in value.split(","):
+            item = raw.strip().lower()
+            if not item:
+                continue
+            if item not in items:
+                items.append(item)
+        return ",".join(items)
+
+    @field_validator("google_read_services")
+    @classmethod
+    def _validate_google_read_services(cls, value: str) -> str:
+        items = [item for item in value.split(",") if item]
+        unknown = [item for item in items if item not in GOOGLE_READ_SERVICES]
+        if unknown:
+            raise ValueError("google_read_services contains an unsupported service")
+        return value
+
+    @field_validator("google_write_features")
+    @classmethod
+    def _validate_google_write_features(cls, value: str) -> str:
+        items = [item for item in value.split(",") if item]
+        unknown = [item for item in items if item not in GOOGLE_WRITE_FEATURES]
+        if unknown:
+            raise ValueError("google_write_features contains an unsupported feature")
+        return value
+
+    @field_validator("google_token_file", mode="before")
+    @classmethod
+    def _validate_google_token_file(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("google_token_file must not be empty")
+            return Path(cleaned)
+        return value
+
+    @field_validator("google_ui_url", mode="before")
+    @classmethod
+    def _validate_google_ui_url(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("google_ui_url must be a URL")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("google_ui_url must be an http(s) URL")
+        if parsed.username or parsed.password:
+            raise ValueError("google_ui_url must not contain credentials")
+        return cleaned
+
     @property
     def allowed_host_list(self) -> list[str]:
         return [item.strip() for item in self.allowed_hosts.split(",") if item.strip()]
@@ -394,11 +558,49 @@ class Settings(BaseSettings):
                 paths.append(resolved)
         return tuple(paths)
 
+    @property
+    def google_read_service_list(self) -> list[str]:
+        return [item for item in self.google_read_services.split(",") if item]
+
+    @property
+    def google_write_feature_list(self) -> list[str]:
+        return [item for item in self.google_write_features.split(",") if item]
+
+    @property
+    def google_client_id_value(self) -> str | None:
+        if self.google_client_id is None:
+            return None
+        value = self.google_client_id.strip()
+        return value or None
+
+    @property
+    def google_client_secret_value(self) -> str | None:
+        if self.google_client_secret is None:
+            return None
+        value = self.google_client_secret.get_secret_value().strip()
+        return value or None
+
+    @property
+    def google_redirect_uri(self) -> str | None:
+        if not self.google_public_base_url:
+            return None
+        return f"{self.google_public_base_url}{self.google_redirect_path}"
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(
+            self.google_enabled
+            and self.google_client_id_value
+            and self.google_client_secret_value
+            and self.google_redirect_uri
+        )
+
     def credential_value(self, credential_name: str) -> str | None:
         """Resolve an allowlisted provider credential name safely."""
         mapping = {
             "groq_api_key": self.provider_api_key,
             "gemini_api_key": self.gemini_provider_api_key,
+            "google_client_secret": self.google_client_secret_value,
         }
         return mapping.get(credential_name)
 
@@ -421,6 +623,7 @@ class Settings(BaseSettings):
             self.voice_tts_api_key,
             self.tavily_api_key,
             self.brave_search_api_key,
+            self.google_client_secret,
         ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()

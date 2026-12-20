@@ -13,6 +13,10 @@ import type {
   FileProcessInput,
   FileRootsResponse,
   FileListResponse,
+  GoogleAuditAction,
+  GoogleCheckResult,
+  GoogleServiceId,
+  GoogleStatusResponse,
   IntelligenceResponse,
   Memory,
   MemoryCategory,
@@ -72,7 +76,8 @@ export type DashboardView =
   | 'research'
   | 'files'
   | 'intelligence'
-  | 'memory';
+  | 'memory'
+  | 'google';
 
 export interface MemoryFilters {
   query: string;
@@ -267,6 +272,26 @@ export function useAthenaApp(api: AthenaApi) {
   const [isSummarizingDocument, setIsSummarizingDocument] = useState(false);
   const [isDeletingDocumentId, setIsDeletingDocumentId] = useState<string | null>(null);
 
+  const [googleStatusInfo, setGoogleStatusInfo] =
+    useState<GoogleStatusResponse | null>(null);
+  const [googleLoadStatus, setGoogleLoadStatus] = useState<LoadStatus>('idle');
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [googleActionError, setGoogleActionError] = useState<string | null>(null);
+  const [googleNotice, setGoogleNotice] = useState<string | null>(null);
+  const [googleAudit, setGoogleAudit] = useState<GoogleAuditAction[]>([]);
+  const [googleAuditTotal, setGoogleAuditTotal] = useState(0);
+  const [googleAuditStatus, setGoogleAuditStatus] = useState<LoadStatus>('idle');
+  const [googleAuditError, setGoogleAuditError] = useState<string | null>(null);
+  const [isStartingGoogleOAuth, setIsStartingGoogleOAuth] = useState(false);
+  const [isDisconnectingGoogle, setIsDisconnectingGoogle] = useState(false);
+  const [googleConsentBusyService, setGoogleConsentBusyService] =
+    useState<GoogleServiceId | null>(null);
+  const [googleCheckBusyService, setGoogleCheckBusyService] =
+    useState<GoogleServiceId | null>(null);
+  const [googleCheckResults, setGoogleCheckResults] = useState<
+    Partial<Record<GoogleServiceId, GoogleCheckResult>>
+  >({});
+
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -298,6 +323,8 @@ export function useAthenaApp(api: AthenaApi) {
   const fileDirectoryRequestRef = useRef(0);
   const documentsRequestRef = useRef(0);
   const documentDetailRequestRef = useRef(0);
+  const googleRequestRef = useRef(0);
+  const googleAuditRequestRef = useRef(0);
   const researchSelectionInitializedRef = useRef(false);
   const selectedResearchSourceIdRef = useRef<string | null>(null);
   const selectedDocumentIdRef = useRef<string | null>(null);
@@ -546,6 +573,8 @@ export function useAthenaApp(api: AthenaApi) {
     fileDirectoryRequestRef.current += 1;
     documentsRequestRef.current += 1;
     documentDetailRequestRef.current += 1;
+    googleRequestRef.current += 1;
+    googleAuditRequestRef.current += 1;
     researchSelectionInitializedRef.current = false;
     selectedResearchSourceIdRef.current = null;
     selectedDocumentIdRef.current = null;
@@ -610,6 +639,20 @@ export function useAthenaApp(api: AthenaApi) {
     setDocumentSummary(null);
     setIsSummarizingDocument(false);
     setIsDeletingDocumentId(null);
+    setGoogleStatusInfo(null);
+    setGoogleLoadStatus('idle');
+    setGoogleError(null);
+    setGoogleActionError(null);
+    setGoogleNotice(null);
+    setGoogleAudit([]);
+    setGoogleAuditTotal(0);
+    setGoogleAuditStatus('idle');
+    setGoogleAuditError(null);
+    setIsStartingGoogleOAuth(false);
+    setIsDisconnectingGoogle(false);
+    setGoogleConsentBusyService(null);
+    setGoogleCheckBusyService(null);
+    setGoogleCheckResults({});
   }, [resetVoiceUi, stopVoiceResources]);
 
   const handleAccessError = useCallback(
@@ -635,6 +678,242 @@ export function useAthenaApp(api: AthenaApi) {
       return false;
     },
     [resetWorkspace],
+  );
+
+  const loadGoogleStatus = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++googleRequestRef.current;
+      if (!silent) {
+        setGoogleLoadStatus('loading');
+        setGoogleError(null);
+      }
+      try {
+        const payload = await api.getGoogleStatus({ signal });
+        if (requestId !== googleRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setGoogleStatusInfo(payload);
+        setGoogleLoadStatus('ready');
+        setGoogleError(null);
+      } catch (error) {
+        if (
+          requestId !== googleRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setGoogleError(errorMessage(error));
+        setGoogleLoadStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadGoogleAudit = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++googleAuditRequestRef.current;
+      if (!silent) {
+        setGoogleAuditStatus('loading');
+        setGoogleAuditError(null);
+      }
+      try {
+        const payload = await api.getGoogleAudit({ limit: 20, signal });
+        if (requestId !== googleAuditRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setGoogleAudit(payload.actions);
+        setGoogleAuditTotal(payload.total);
+        setGoogleAuditStatus('ready');
+        setGoogleAuditError(null);
+      } catch (error) {
+        if (
+          requestId !== googleAuditRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setGoogleAuditError(errorMessage(error));
+        setGoogleAuditStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'google') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadGoogleStatus({ signal: controller.signal });
+    void loadGoogleAudit({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadGoogleStatus, loadGoogleAudit]);
+
+  const refreshGoogle = useCallback(() => {
+    setGoogleActionError(null);
+    setGoogleNotice(null);
+    void loadGoogleStatus();
+    void loadGoogleAudit();
+  }, [loadGoogleAudit, loadGoogleStatus]);
+
+  const clearGoogleActionError = useCallback(
+    () => setGoogleActionError(null),
+    [],
+  );
+
+  const dismissGoogleNotice = useCallback(() => setGoogleNotice(null), []);
+
+  const connectGoogle = useCallback(async (): Promise<boolean> => {
+    setIsStartingGoogleOAuth(true);
+    setGoogleActionError(null);
+    setGoogleNotice(null);
+    try {
+      const result = await api.startGoogleOAuth();
+      if (api.mode === 'demo') {
+        const message =
+          'Demo mode: a synthetic Google authorization URL was generated; no network request or redirect was made.';
+        setGoogleNotice(message);
+        setAnnouncement(message);
+        await loadGoogleStatus({ silent: true });
+        await loadGoogleAudit({ silent: true });
+        return true;
+      }
+      let target: URL;
+      try {
+        target = new URL(result.authorization_url);
+      } catch {
+        setGoogleActionError(
+          'The backend returned an invalid Google authorization URL.',
+        );
+        return false;
+      }
+      if (target.protocol !== 'https:') {
+        setGoogleActionError(
+          'The Google authorization URL must use HTTPS. Connection was not started.',
+        );
+        return false;
+      }
+      setAnnouncement('Redirecting to Google to authorize ATHENA.');
+      window.location.assign(target.toString());
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setGoogleActionError(errorMessage(error));
+      return false;
+    } finally {
+      setIsStartingGoogleOAuth(false);
+    }
+  }, [api, handleAccessError, loadGoogleAudit, loadGoogleStatus]);
+
+  const disconnectGoogle = useCallback(async (): Promise<boolean> => {
+    setIsDisconnectingGoogle(true);
+    setGoogleActionError(null);
+    setGoogleNotice(null);
+    try {
+      const result = await api.disconnectGoogle();
+      setGoogleNotice(result.message);
+      setAnnouncement(result.message);
+      setGoogleCheckResults({});
+      await loadGoogleStatus({ silent: true });
+      await loadGoogleAudit({ silent: true });
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setGoogleActionError(errorMessage(error));
+      return false;
+    } finally {
+      setIsDisconnectingGoogle(false);
+    }
+  }, [api, handleAccessError, loadGoogleAudit, loadGoogleStatus]);
+
+  const updateGoogleConsent = useCallback(
+    async (service: GoogleServiceId, granted: boolean): Promise<boolean> => {
+      setGoogleConsentBusyService(service);
+      setGoogleActionError(null);
+      setGoogleNotice(null);
+      try {
+        const result = await api.updateGoogleConsent(service, granted);
+        const message = result.consent_granted
+          ? `Data-sharing consent granted for ${result.service}.`
+          : `Data-sharing consent withdrawn for ${result.service}.`;
+        setGoogleNotice(message);
+        setAnnouncement(message);
+        await loadGoogleStatus({ silent: true });
+        await loadGoogleAudit({ silent: true });
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setGoogleActionError(errorMessage(error));
+        return false;
+      } finally {
+        setGoogleConsentBusyService(null);
+      }
+    },
+    [api, handleAccessError, loadGoogleAudit, loadGoogleStatus],
+  );
+
+  const checkGoogleService = useCallback(
+    async (service: GoogleServiceId): Promise<GoogleCheckResult | null> => {
+      setGoogleCheckBusyService(service);
+      setGoogleActionError(null);
+      setGoogleNotice(null);
+      try {
+        const result = await api.checkGoogleService(service);
+        setGoogleCheckResults((previous) => ({
+          ...previous,
+          [service]: result,
+        }));
+        setGoogleNotice(result.message);
+        setAnnouncement(
+          result.ok
+            ? `Google service check succeeded for ${result.service}.`
+            : `Google service check failed for ${result.service}: ${result.message}`,
+        );
+        await loadGoogleAudit({ silent: true });
+        return result;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setGoogleActionError(errorMessage(error));
+        return null;
+      } finally {
+        setGoogleCheckBusyService(null);
+      }
+    },
+    [api, handleAccessError, loadGoogleAudit],
   );
 
   const fetchStatusSnapshot = useCallback(
@@ -1069,6 +1348,11 @@ export function useAthenaApp(api: AthenaApi) {
 
   const showFiles = useCallback(() => {
     setActiveView('files');
+    setSidebarOpen(false);
+  }, []);
+
+  const showGoogle = useCallback(() => {
+    setActiveView('google');
     setSidebarOpen(false);
   }, []);
 
@@ -3553,6 +3837,20 @@ export function useAthenaApp(api: AthenaApi) {
     documentSummary,
     isSummarizingDocument,
     isDeletingDocumentId,
+    googleStatusInfo,
+    googleLoadStatus,
+    googleError,
+    googleActionError,
+    googleNotice,
+    googleAudit,
+    googleAuditTotal,
+    googleAuditStatus,
+    googleAuditError,
+    isStartingGoogleOAuth,
+    isDisconnectingGoogle,
+    googleConsentBusyService,
+    googleCheckBusyService,
+    googleCheckResults,
     providerReady,
     databaseReady,
     authConfigured,
@@ -3592,6 +3890,7 @@ export function useAthenaApp(api: AthenaApi) {
     showTasks,
     showResearch,
     showFiles,
+    showGoogle,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,
@@ -3644,6 +3943,13 @@ export function useAthenaApp(api: AthenaApi) {
     analyzeDocument,
     summarizeDocument,
     deleteDocument,
+    refreshGoogle,
+    clearGoogleActionError,
+    dismissGoogleNotice,
+    connectGoogle,
+    disconnectGoogle,
+    updateGoogleConsent,
+    checkGoogleService,
     sendMessage,
     stopGeneration,
     dismissChatError,

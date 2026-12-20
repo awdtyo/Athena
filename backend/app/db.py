@@ -325,6 +325,48 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=5,
+        name="google_oauth_states_and_audit_log",
+        statements=(
+            """
+            CREATE TABLE google_oauth_states (
+                state_hash TEXT PRIMARY KEY,
+                code_verifier TEXT NOT NULL,
+                scopes TEXT NOT NULL,
+                redirect_uri TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX google_oauth_states_expiry_idx
+                ON google_oauth_states (expires_at)
+            """,
+            """
+            CREATE TABLE google_audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action TEXT NOT NULL,
+                service TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN (
+                    'success', 'failure', 'denied', 'pending'
+                )),
+                error_code TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX google_audit_log_created_idx
+                ON google_audit_log (created_at DESC)
+            """,
+            """
+            CREATE INDEX google_audit_log_service_idx
+                ON google_audit_log (service, created_at DESC)
+            """,
+        ),
+    ),
 )
 
 

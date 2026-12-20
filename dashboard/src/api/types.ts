@@ -926,6 +926,148 @@ export interface DocumentDeleteResponse {
   original_file_modified: false;
 }
 
+/* ---------- Phase 7: Google account integration ---------- */
+
+export type GoogleServiceId =
+  | 'gmail'
+  | 'calendar'
+  | 'classroom'
+  | 'drive'
+  | 'tasks';
+
+export type GoogleWriteFeatureId =
+  | 'gmail_draft'
+  | 'gmail_send'
+  | 'calendar_write'
+  | 'drive_create'
+  | 'drive_organize'
+  | 'docs_write'
+  | 'tasks_write';
+
+export type GoogleServiceState =
+  | 'not_configured'
+  | 'disabled'
+  | 'not_connected'
+  | 'needs_consent'
+  | 'needs_scope'
+  | 'ready';
+
+export interface GoogleAccount {
+  email: string | null;
+  sub: string | null;
+}
+
+export interface GoogleServiceWriteFeature {
+  id: GoogleWriteFeatureId;
+  enabled: boolean;
+  scopes: string[];
+  scope_descriptions: string[];
+  missing_scopes: string[];
+  requires_approval: boolean;
+}
+
+export interface GoogleWriteFeature extends GoogleServiceWriteFeature {
+  service: GoogleServiceId;
+  description: string;
+  available: boolean;
+  delete_enabled?: boolean;
+}
+
+export interface GoogleServiceStatus {
+  id: GoogleServiceId;
+  name: string;
+  read_enabled: boolean;
+  read_scopes: string[];
+  read_scope_descriptions: string[];
+  missing_read_scopes: string[];
+  scopes_granted: boolean;
+  write_features: GoogleServiceWriteFeature[];
+  limitation: string;
+  consent_granted: boolean;
+  consent_required: boolean;
+  read_available: boolean;
+  state: GoogleServiceState;
+}
+
+export interface GoogleStatusResponse {
+  enabled: boolean;
+  configured: boolean;
+  connected: boolean;
+  account: GoogleAccount | null;
+  expires_at: string | null;
+  token_expired: boolean;
+  token_store_error: boolean;
+  needs_reauth: boolean;
+  updated_at: string | null;
+  can_connect: boolean;
+  can_disconnect: boolean;
+  redirect_uri: string;
+  redirect_path: string;
+  read_services: GoogleServiceId[];
+  write_features: GoogleWriteFeature[];
+  required_scopes: string[];
+  granted_scopes: string[];
+  missing_scopes: string[];
+  scope_descriptions: Record<string, string>;
+  consent_required: boolean;
+  services: GoogleServiceStatus[];
+  limitations: Record<string, string>;
+  drive_delete_enabled: boolean;
+  notice: string | null;
+}
+
+export interface GoogleOAuthStartResponse {
+  authorization_url: string;
+  scopes: string[];
+  expires_in: number;
+}
+
+export interface GoogleDisconnectResponse {
+  connected: boolean;
+  local_tokens_deleted: boolean;
+  revoked: boolean;
+  revoke_status: string;
+  message: string;
+}
+
+export interface GoogleConsentResponse {
+  service: GoogleServiceId;
+  consent_granted: boolean;
+  consent_required: boolean;
+}
+
+export interface GoogleAuditAction {
+  id: number;
+  action: string;
+  service: string;
+  status: string;
+  error_code: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface GoogleAuditResponse {
+  actions: GoogleAuditAction[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface GoogleAuditOptions extends RequestOptions {
+  limit?: number;
+  offset?: number;
+  service?: GoogleServiceId | '';
+}
+
+export interface GoogleCheckResult {
+  service: GoogleServiceId;
+  ok: boolean;
+  status: string;
+  message: string;
+  checked_at: string;
+  error_code?: string | null;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
@@ -1044,4 +1186,17 @@ export interface AthenaApi {
     confirm: boolean,
     options?: RequestOptions,
   ): Promise<DocumentDeleteResponse>;
+  getGoogleStatus(options?: RequestOptions): Promise<GoogleStatusResponse>;
+  startGoogleOAuth(options?: RequestOptions): Promise<GoogleOAuthStartResponse>;
+  disconnectGoogle(options?: RequestOptions): Promise<GoogleDisconnectResponse>;
+  updateGoogleConsent(
+    service: GoogleServiceId,
+    granted: boolean,
+    options?: RequestOptions,
+  ): Promise<GoogleConsentResponse>;
+  getGoogleAudit(options?: GoogleAuditOptions): Promise<GoogleAuditResponse>;
+  checkGoogleService(
+    service: GoogleServiceId,
+    options?: RequestOptions,
+  ): Promise<GoogleCheckResult>;
 }

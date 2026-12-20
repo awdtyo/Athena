@@ -21,6 +21,7 @@ from backend.app.files import (
     LocalFileNotFoundError,
 )
 from backend.app.file_parsers import DocumentParseError
+from backend.app.google.errors import GoogleError, GoogleNotConfiguredError
 from backend.app.productivity import (
     ProductivityNotFoundError,
     ProductivityRuleError,
@@ -137,6 +138,7 @@ class ToolContext:
     research: ResearchService
     files: FileService
     settings: Any
+    google: Any = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,7 @@ class ToolSpec:
     parameters: dict[str, Any]
     handler: Callable[..., Any] | None = None
     summarizer: Callable[[ToolContext, dict[str, Any]], str] | None = None
+    availability: Callable[[ToolContext], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +194,10 @@ def _string(
 
 def _integer(*, minimum: int = 0, maximum: int = 1000) -> dict[str, Any]:
     return {"type": "integer", "minimum": minimum, "maximum": maximum}
+
+
+def _boolean() -> dict[str, Any]:
+    return {"type": "boolean"}
 
 
 # ---------------------------------------------------------------------------
@@ -391,6 +398,449 @@ def tool_delete_processed_document(
 
 
 # ---------------------------------------------------------------------------
+# Google integration tools: dynamic availability, narrow typed operations.
+# Write tools are approval-tier and pass confirm=True only after the registry
+# has verified the exact approved arguments.
+# ---------------------------------------------------------------------------
+
+
+def _google(context: ToolContext) -> Any:
+    if context.google is None:
+        raise GoogleNotConfiguredError("Google integration is not available.")
+    return context.google
+
+
+def tool_google_gmail_search(
+    context: ToolContext, *, query: str, max_results: int | None = None
+) -> dict[str, Any]:
+    """Search Gmail messages by query and return bounded metadata only."""
+    return _google(context).gmail_search(query=query, max_results=max_results)
+
+
+def tool_google_gmail_read_message(
+    context: ToolContext, *, message_id: str
+) -> dict[str, Any]:
+    """Read one Gmail message with a bounded text body."""
+    return _google(context).gmail_read_message(message_id=message_id)
+
+
+def tool_google_gmail_read_thread(
+    context: ToolContext, *, thread_id: str
+) -> dict[str, Any]:
+    """Read one Gmail thread with bounded messages and text."""
+    return _google(context).gmail_read_thread(thread_id=thread_id)
+
+
+def tool_google_gmail_read_attachment(
+    context: ToolContext,
+    *,
+    message_id: str,
+    attachment_id: str,
+    filename: str = "attachment",
+    mime_type: str = "",
+) -> dict[str, Any]:
+    """Read and extract bounded text from one Gmail attachment."""
+    return _google(context).gmail_read_attachment(
+        message_id=message_id,
+        attachment_id=attachment_id,
+        filename=filename,
+        mime_type=mime_type,
+    )
+
+
+def tool_google_gmail_create_draft(
+    context: ToolContext,
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    cc: str | None = None,
+    bcc: str | None = None,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    """Create a Gmail draft (does not send); requires explicit approval."""
+    return _google(context).gmail_create_draft(
+        to=to,
+        subject=subject,
+        body=body,
+        cc=cc,
+        bcc=bcc,
+        thread_id=thread_id,
+        confirm=True,
+    )
+
+
+def tool_google_gmail_send_message(
+    context: ToolContext,
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    cc: str | None = None,
+    bcc: str | None = None,
+) -> dict[str, Any]:
+    """Send a Gmail message; requires exact recipient, subject and body approval."""
+    return _google(context).gmail_send_message(
+        to=to,
+        subject=subject,
+        body=body,
+        cc=cc,
+        bcc=bcc,
+        confirm=True,
+    )
+
+
+def tool_google_calendar_list_calendars(
+    context: ToolContext, *, max_results: int | None = None
+) -> dict[str, Any]:
+    """List Google calendars visible to the connected account."""
+    return _google(context).calendar_list_calendars(max_results=max_results)
+
+
+def tool_google_calendar_list_events(
+    context: ToolContext,
+    *,
+    calendar_id: str = "primary",
+    time_min: str | None = None,
+    time_max: str | None = None,
+    query: str | None = None,
+    max_results: int | None = None,
+) -> dict[str, Any]:
+    """List Google Calendar events in a bounded time window."""
+    return _google(context).calendar_list_events(
+        calendar_id=calendar_id,
+        time_min=time_min,
+        time_max=time_max,
+        query=query,
+        max_results=max_results,
+    )
+
+
+def tool_google_calendar_get_event(
+    context: ToolContext, *, event_id: str, calendar_id: str = "primary"
+) -> dict[str, Any]:
+    """Read one Google Calendar event by identifier."""
+    return _google(context).calendar_get_event(
+        event_id=event_id, calendar_id=calendar_id
+    )
+
+
+def tool_google_calendar_find_conflicts(
+    context: ToolContext,
+    *,
+    time_min: str,
+    time_max: str,
+    calendar_id: str = "primary",
+) -> dict[str, Any]:
+    """Find Google Calendar events overlapping an interval."""
+    return _google(context).calendar_find_conflicts(
+        time_min=time_min, time_max=time_max, calendar_id=calendar_id
+    )
+
+
+def tool_google_calendar_suggest_study_slots(
+    context: ToolContext,
+    *,
+    duration_minutes: int,
+    after: str | None = None,
+    before: str | None = None,
+    days: int = 7,
+    calendar_id: str = "primary",
+    max_slots: int = 5,
+) -> dict[str, Any]:
+    """Suggest free daytime study slots from busy Google Calendar events."""
+    return _google(context).calendar_suggest_study_slots(
+        duration_minutes=duration_minutes,
+        after=after,
+        before=before,
+        days=days,
+        calendar_id=calendar_id,
+        max_slots=max_slots,
+    )
+
+
+def tool_google_calendar_create_event(
+    context: ToolContext,
+    *,
+    summary: str,
+    start: str,
+    end: str,
+    description: str | None = None,
+    location: str | None = None,
+    calendar_id: str = "primary",
+    attendees: str | None = None,
+) -> dict[str, Any]:
+    """Create a Google Calendar event; requires exact approval."""
+    return _google(context).calendar_create_event(
+        summary=summary,
+        start=start,
+        end=end,
+        description=description,
+        location=location,
+        calendar_id=calendar_id,
+        attendees=attendees,
+        confirm=True,
+    )
+
+
+def tool_google_calendar_update_event(
+    context: ToolContext,
+    *,
+    event_id: str,
+    calendar_id: str = "primary",
+    summary: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    description: str | None = None,
+    location: str | None = None,
+) -> dict[str, Any]:
+    """Update a Google Calendar event; requires exact approval."""
+    return _google(context).calendar_update_event(
+        event_id=event_id,
+        calendar_id=calendar_id,
+        summary=summary,
+        start=start,
+        end=end,
+        description=description,
+        location=location,
+        confirm=True,
+    )
+
+
+def tool_google_calendar_delete_event(
+    context: ToolContext, *, event_id: str, calendar_id: str = "primary"
+) -> dict[str, Any]:
+    """Delete a Google Calendar event; requires exact approval."""
+    return _google(context).calendar_delete_event(
+        event_id=event_id, calendar_id=calendar_id, confirm=True
+    )
+
+
+def tool_google_classroom_list_courses(
+    context: ToolContext,
+    *,
+    page_size: int | None = None,
+    course_state: str | None = None,
+) -> dict[str, Any]:
+    """List Google Classroom courses visible to the connected account."""
+    return _google(context).classroom_list_courses(
+        page_size=page_size, course_state=course_state
+    )
+
+
+def tool_google_classroom_list_announcements(
+    context: ToolContext, *, course_id: str, page_size: int | None = None
+) -> dict[str, Any]:
+    """List Google Classroom announcements for one course."""
+    return _google(context).classroom_list_announcements(
+        course_id=course_id, page_size=page_size
+    )
+
+
+def tool_google_classroom_list_coursework(
+    context: ToolContext, *, course_id: str, page_size: int | None = None
+) -> dict[str, Any]:
+    """List Google Classroom coursework for one course (no grades)."""
+    return _google(context).classroom_list_coursework(
+        course_id=course_id, page_size=page_size
+    )
+
+
+def tool_google_classroom_list_coursework_materials(
+    context: ToolContext, *, course_id: str, page_size: int | None = None
+) -> dict[str, Any]:
+    """List Google Classroom coursework materials for one course."""
+    return _google(context).classroom_list_coursework_materials(
+        course_id=course_id, page_size=page_size
+    )
+
+
+def tool_google_classroom_list_my_submissions(
+    context: ToolContext,
+    *,
+    course_id: str,
+    coursework_id: str,
+    page_size: int | None = None,
+) -> dict[str, Any]:
+    """List the user's own Google Classroom submission status (read-only)."""
+    return _google(context).classroom_list_my_submissions(
+        course_id=course_id, coursework_id=coursework_id, page_size=page_size
+    )
+
+
+def tool_google_drive_search_files(
+    context: ToolContext,
+    *,
+    query: str | None = None,
+    mime_type: str | None = None,
+    max_results: int | None = None,
+) -> dict[str, Any]:
+    """Search Google Drive file metadata without downloading content."""
+    return _google(context).drive_search_files(
+        query=query, mime_type=mime_type, max_results=max_results
+    )
+
+
+def tool_google_drive_get_file(
+    context: ToolContext, *, file_id: str
+) -> dict[str, Any]:
+    """Read metadata for one Google Drive file."""
+    return _google(context).drive_get_file(file_id=file_id)
+
+
+def tool_google_drive_read_file(
+    context: ToolContext, *, file_id: str, mime_type: str | None = None
+) -> dict[str, Any]:
+    """Read or export a supported Google Drive file as bounded text."""
+    return _google(context).drive_read_file(file_id=file_id, mime_type=mime_type)
+
+
+def tool_google_drive_create_text_file(
+    context: ToolContext,
+    *,
+    name: str,
+    content: str,
+    mime_type: str = "text/plain",
+    parent_id: str | None = None,
+) -> dict[str, Any]:
+    """Create a text file in Google Drive; requires exact approval."""
+    return _google(context).drive_create_text_file(
+        name=name,
+        content=content,
+        mime_type=mime_type,
+        parent_id=parent_id,
+        confirm=True,
+    )
+
+
+def tool_google_drive_create_google_doc(
+    context: ToolContext, *, name: str, content: str
+) -> dict[str, Any]:
+    """Create a Google Doc with text content; requires exact approval."""
+    return _google(context).drive_create_google_doc(
+        name=name, content=content, confirm=True
+    )
+
+
+def tool_google_docs_update_document(
+    context: ToolContext,
+    *,
+    document_id: str,
+    content: str,
+    mode: str = "append",
+) -> dict[str, Any]:
+    """Append to or replace text in a Google Doc; requires exact approval."""
+    return _google(context).docs_update_document(
+        document_id=document_id, content=content, mode=mode, confirm=True
+    )
+
+
+def tool_google_drive_move_file(
+    context: ToolContext, *, file_id: str, folder_id: str
+) -> dict[str, Any]:
+    """Move a Google Drive file to another folder; requires exact approval."""
+    return _google(context).drive_move_file(
+        file_id=file_id, folder_id=folder_id, confirm=True
+    )
+
+
+def tool_google_drive_delete_file(
+    context: ToolContext, *, file_id: str
+) -> dict[str, Any]:
+    """Delete a Google Drive file; requires opt-in and exact approval."""
+    return _google(context).drive_delete_file(file_id=file_id, confirm=True)
+
+
+def tool_google_tasks_list_tasklists(
+    context: ToolContext, *, max_results: int | None = None
+) -> dict[str, Any]:
+    """List Google Tasks task lists (separate from ATHENA tasks)."""
+    return _google(context).tasks_list_tasklists(max_results=max_results)
+
+
+def tool_google_tasks_list_tasks(
+    context: ToolContext,
+    *,
+    tasklist_id: str,
+    show_completed: bool | None = None,
+    max_results: int | None = None,
+) -> dict[str, Any]:
+    """List Google Tasks in one task list."""
+    return _google(context).tasks_list_tasks(
+        tasklist_id=tasklist_id,
+        show_completed=show_completed,
+        max_results=max_results,
+    )
+
+
+def tool_google_tasks_get_task(
+    context: ToolContext, *, tasklist_id: str, task_id: str
+) -> dict[str, Any]:
+    """Read one Google Task by identifier."""
+    return _google(context).tasks_get_task(
+        tasklist_id=tasklist_id, task_id=task_id
+    )
+
+
+def tool_google_tasks_create_task(
+    context: ToolContext,
+    *,
+    tasklist_id: str,
+    title: str,
+    notes: str | None = None,
+    due: str | None = None,
+) -> dict[str, Any]:
+    """Create a Google Task; requires exact approval."""
+    return _google(context).tasks_create_task(
+        tasklist_id=tasklist_id,
+        title=title,
+        notes=notes,
+        due=due,
+        confirm=True,
+    )
+
+
+def tool_google_tasks_update_task(
+    context: ToolContext,
+    *,
+    tasklist_id: str,
+    task_id: str,
+    title: str | None = None,
+    notes: str | None = None,
+    due: str | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Update a Google Task; requires exact approval."""
+    return _google(context).tasks_update_task(
+        tasklist_id=tasklist_id,
+        task_id=task_id,
+        title=title,
+        notes=notes,
+        due=due,
+        status=status,
+        confirm=True,
+    )
+
+
+def tool_google_tasks_complete_task(
+    context: ToolContext, *, tasklist_id: str, task_id: str
+) -> dict[str, Any]:
+    """Mark a Google Task completed; requires exact approval."""
+    return _google(context).tasks_complete_task(
+        tasklist_id=tasklist_id, task_id=task_id, confirm=True
+    )
+
+
+def tool_google_tasks_delete_task(
+    context: ToolContext, *, tasklist_id: str, task_id: str
+) -> dict[str, Any]:
+    """Delete a Google Task; requires exact approval."""
+    return _google(context).tasks_delete_task(
+        tasklist_id=tasklist_id, task_id=task_id, confirm=True
+    )
+
+
+# ---------------------------------------------------------------------------
 # Summarizers for approval records (safe, concise previews of the exact action)
 # ---------------------------------------------------------------------------
 
@@ -461,6 +911,203 @@ def _summary_delete_processed_document(
         f"Delete processed document record '{_short(document['display_name'], 100)}' "
         f"({document_id}). The original local file will not be changed."
     )
+
+
+def _summary_google_gmail_draft(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    extras = []
+    if args.get("cc"):
+        extras.append(f"cc {_short(str(args['cc']), 120)}")
+    if args.get("bcc"):
+        extras.append(f"bcc {_short(str(args['bcc']), 120)}")
+    extra_text = f" ({', '.join(extras)})" if extras else ""
+    thread_text = (
+        f", in thread {args['thread_id']}" if args.get("thread_id") else ""
+    )
+    return (
+        f"Create Gmail draft (does not send) to {_short(str(args.get('to', '')), 160)}"
+        f"{extra_text}, subject '{_short(str(args.get('subject', '')), 120)}'"
+        f"{thread_text}. Body: {_short(str(args.get('body', '')), 260)}"
+    )
+
+
+def _summary_google_gmail_send(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    extras = []
+    if args.get("cc"):
+        extras.append(f"cc {_short(str(args['cc']), 100)}")
+    if args.get("bcc"):
+        extras.append(f"bcc {_short(str(args['bcc']), 100)}")
+    extra_text = f" ({', '.join(extras)})" if extras else ""
+    return (
+        f"Send email from the connected Gmail account to "
+        f"{_short(str(args.get('to', '')), 140)}{extra_text}, "
+        f"subject '{_short(str(args.get('subject', '')), 100)}'. "
+        f"Body: {_short(str(args.get('body', '')), 240)}"
+    )
+
+
+def _summary_google_calendar_create(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    parts = [
+        f"Create Calendar event '{_short(str(args.get('summary', '')), 120)}'",
+        f"from {args.get('start')} to {args.get('end')}",
+        f"on calendar {args.get('calendar_id') or 'primary'}",
+    ]
+    if args.get("location"):
+        parts.append(f"at {_short(str(args['location']), 120)}")
+    if args.get("attendees"):
+        parts.append(f"with attendees {_short(str(args['attendees']), 160)}")
+    if args.get("description"):
+        parts.append(f"description: {_short(str(args['description']), 160)}")
+    return ". ".join(parts) + "."
+
+
+def _summary_google_calendar_update(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    changes: list[str] = []
+    if args.get("summary") is not None:
+        changes.append(f"summary='{_short(str(args['summary']), 100)}'")
+    if args.get("start") is not None:
+        changes.append(f"start={args['start']}")
+    if args.get("end") is not None:
+        changes.append(f"end={args['end']}")
+    if args.get("description") is not None:
+        changes.append(f"description={_short(str(args['description']), 120)}")
+    if args.get("location") is not None:
+        changes.append(f"location={_short(str(args['location']), 100)}")
+    return (
+        f"Update Calendar event {args.get('event_id')} on calendar "
+        f"{args.get('calendar_id') or 'primary'}: " + "; ".join(changes) + "."
+    )
+
+
+def _summary_google_calendar_delete(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return (
+        f"Delete Calendar event {args.get('event_id')} from calendar "
+        f"{args.get('calendar_id') or 'primary'}."
+    )
+
+
+def _summary_google_drive_create_text(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    parent = args.get("parent_id")
+    parent_text = f" in folder {parent}" if parent else ""
+    return (
+        f"Create Drive file '{_short(str(args.get('name', '')), 140)}' "
+        f"({args.get('mime_type') or 'text/plain'}){parent_text} with "
+        f"{len(str(args.get('content', '')))} characters: "
+        f"{_short(str(args.get('content', '')), 220)}"
+    )
+
+
+def _summary_google_docs_create(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return (
+        f"Create Google Doc '{_short(str(args.get('name', '')), 140)}' with "
+        f"{len(str(args.get('content', '')))} characters: "
+        f"{_short(str(args.get('content', '')), 240)}"
+    )
+
+
+def _summary_google_docs_update(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return (
+        f"{'Replace' if args.get('mode', 'append') == 'replace' else 'Append'} "
+        f"content in Google Doc {args.get('document_id')} "
+        f"({len(str(args.get('content', '')))} characters): "
+        f"{_short(str(args.get('content', '')), 260)}"
+    )
+
+
+def _summary_google_drive_move(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return (
+        f"Move Drive file {args.get('file_id')} into folder "
+        f"{args.get('folder_id')}."
+    )
+
+
+def _summary_google_drive_delete(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return f"Delete Drive file {args.get('file_id')}. This removes the file."
+
+
+def _summary_google_tasks_create(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    extras = []
+    if args.get("notes"):
+        extras.append(f"notes: {_short(str(args['notes']), 160)}")
+    if args.get("due"):
+        extras.append(f"due {args['due']}")
+    extra_text = f" ({'; '.join(extras)})" if extras else ""
+    return (
+        f"Create Google Task '{_short(str(args.get('title', '')), 140)}' in "
+        f"task list {args.get('tasklist_id')}{extra_text}."
+    )
+
+
+def _summary_google_tasks_update(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    changes: list[str] = []
+    if args.get("title") is not None:
+        changes.append(f"title='{_short(str(args['title']), 100)}'")
+    if args.get("notes") is not None:
+        changes.append(f"notes={_short(str(args['notes']), 120)}")
+    if args.get("due") is not None:
+        changes.append(f"due={args['due']}")
+    if args.get("status") is not None:
+        changes.append(f"status={args['status']}")
+    return (
+        f"Update Google Task {args.get('task_id')} in task list "
+        f"{args.get('tasklist_id')}: " + "; ".join(changes) + "."
+    )
+
+
+def _summary_google_tasks_complete(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return (
+        f"Mark Google Task {args.get('task_id')} in task list "
+        f"{args.get('tasklist_id')} completed."
+    )
+
+
+def _summary_google_tasks_delete(
+    context: ToolContext, args: dict[str, Any]
+) -> str:
+    return (
+        f"Delete Google Task {args.get('task_id')} from task list "
+        f"{args.get('tasklist_id')}."
+    )
+
+
+def _google_available(
+    service: str, feature: str | None = None
+) -> Callable[[ToolContext], bool]:
+    def check(context: ToolContext) -> bool:
+        google = context.google
+        if google is None:
+            return False
+        try:
+            return bool(google.is_available(service, feature))
+        except Exception:
+            return False
+
+    return check
 
 
 class ToolRegistry:
@@ -804,12 +1451,535 @@ class ToolRegistry:
             ),
             None,
         )
+        self._register_google_tools()
+
+    def _register_google_tools(self) -> None:
+        """Register Google tools; availability hides them until configured."""
+
+        def add(
+            name: str,
+            description: str,
+            *,
+            tier: str,
+            properties: dict[str, Any],
+            required: list[str] | None = None,
+            handler: Callable[..., Any],
+            service: str,
+            feature: str | None = None,
+            summarizer: Callable[[ToolContext, dict[str, Any]], str] | None = None,
+        ) -> None:
+            self._register(
+                ToolSpec(
+                    name=name,
+                    description=description,
+                    tier=tier,
+                    parameters=_schema_object(properties, required=required),
+                    handler=handler,
+                    summarizer=summarizer,
+                    availability=_google_available(service, feature),
+                )
+            )
+
+        # Gmail
+        add(
+            "google_gmail_search",
+            "Search Gmail messages by query and return bounded metadata.",
+            tier="free",
+            properties={
+                "query": _string(max_length=500),
+                "max_results": _integer(minimum=1, maximum=100),
+            },
+            required=["query"],
+            handler=tool_google_gmail_search,
+            service="gmail",
+        )
+        add(
+            "google_gmail_read_message",
+            "Read one Gmail message with a bounded text body (read-only).",
+            tier="free",
+            properties={"message_id": _string(max_length=512)},
+            required=["message_id"],
+            handler=tool_google_gmail_read_message,
+            service="gmail",
+        )
+        add(
+            "google_gmail_read_thread",
+            "Read one Gmail thread with bounded messages and text (read-only).",
+            tier="free",
+            properties={"thread_id": _string(max_length=512)},
+            required=["thread_id"],
+            handler=tool_google_gmail_read_thread,
+            service="gmail",
+        )
+        add(
+            "google_gmail_read_attachment",
+            "Read and extract bounded text from one Gmail attachment.",
+            tier="free",
+            properties={
+                "message_id": _string(max_length=512),
+                "attachment_id": _string(max_length=512),
+                "filename": _string(max_length=255, min_length=0),
+                "mime_type": _string(max_length=200, min_length=0),
+            },
+            required=["message_id", "attachment_id"],
+            handler=tool_google_gmail_read_attachment,
+            service="gmail",
+        )
+
+        # Calendar
+        add(
+            "google_calendar_list_calendars",
+            "List Google calendars visible to the connected account.",
+            tier="free",
+            properties={"max_results": _integer(minimum=1, maximum=250)},
+            handler=tool_google_calendar_list_calendars,
+            service="calendar",
+        )
+        add(
+            "google_calendar_list_events",
+            "List Google Calendar events in a bounded time window.",
+            tier="free",
+            properties={
+                "calendar_id": _string(max_length=300),
+                "time_min": _string(max_length=64),
+                "time_max": _string(max_length=64),
+                "query": _string(max_length=500),
+                "max_results": _integer(minimum=1, maximum=250),
+            },
+            handler=tool_google_calendar_list_events,
+            service="calendar",
+        )
+        add(
+            "google_calendar_get_event",
+            "Read one Google Calendar event by identifier.",
+            tier="free",
+            properties={
+                "event_id": _string(max_length=512),
+                "calendar_id": _string(max_length=300),
+            },
+            required=["event_id"],
+            handler=tool_google_calendar_get_event,
+            service="calendar",
+        )
+        add(
+            "google_calendar_find_conflicts",
+            "Find Google Calendar events overlapping an interval.",
+            tier="free",
+            properties={
+                "time_min": _string(max_length=64),
+                "time_max": _string(max_length=64),
+                "calendar_id": _string(max_length=300),
+            },
+            required=["time_min", "time_max"],
+            handler=tool_google_calendar_find_conflicts,
+            service="calendar",
+        )
+        add(
+            "google_calendar_suggest_study_slots",
+            "Suggest free daytime study slots from busy Calendar events.",
+            tier="free",
+            properties={
+                "duration_minutes": _integer(minimum=15, maximum=480),
+                "after": _string(max_length=64),
+                "before": _string(max_length=64),
+                "days": _integer(minimum=1, maximum=14),
+                "calendar_id": _string(max_length=300),
+                "max_slots": _integer(minimum=1, maximum=10),
+            },
+            required=["duration_minutes"],
+            handler=tool_google_calendar_suggest_study_slots,
+            service="calendar",
+        )
+
+        # Classroom (read-only)
+        add(
+            "google_classroom_list_courses",
+            "List Google Classroom courses visible to the connected account.",
+            tier="free",
+            properties={
+                "page_size": _integer(minimum=1, maximum=100),
+                "course_state": _string(
+                    max_length=32,
+                    enum=[
+                        "ACTIVE",
+                        "ARCHIVED",
+                        "PROVISIONED",
+                        "DECLINED",
+                        "SUSPENDED",
+                    ],
+                ),
+            },
+            handler=tool_google_classroom_list_courses,
+            service="classroom",
+        )
+        add(
+            "google_classroom_list_announcements",
+            "List Google Classroom announcements for one course (read-only).",
+            tier="free",
+            properties={
+                "course_id": _string(max_length=512),
+                "page_size": _integer(minimum=1, maximum=100),
+            },
+            required=["course_id"],
+            handler=tool_google_classroom_list_announcements,
+            service="classroom",
+        )
+        add(
+            "google_classroom_list_coursework",
+            "List Google Classroom coursework for one course (read-only, no grades).",
+            tier="free",
+            properties={
+                "course_id": _string(max_length=512),
+                "page_size": _integer(minimum=1, maximum=100),
+            },
+            required=["course_id"],
+            handler=tool_google_classroom_list_coursework,
+            service="classroom",
+        )
+        add(
+            "google_classroom_list_coursework_materials",
+            "List Google Classroom coursework materials for one course.",
+            tier="free",
+            properties={
+                "course_id": _string(max_length=512),
+                "page_size": _integer(minimum=1, maximum=100),
+            },
+            required=["course_id"],
+            handler=tool_google_classroom_list_coursework_materials,
+            service="classroom",
+        )
+        add(
+            "google_classroom_list_my_submissions",
+            "List the user's own Classroom submission status (read-only).",
+            tier="free",
+            properties={
+                "course_id": _string(max_length=512),
+                "coursework_id": _string(max_length=512),
+                "page_size": _integer(minimum=1, maximum=100),
+            },
+            required=["course_id", "coursework_id"],
+            handler=tool_google_classroom_list_my_submissions,
+            service="classroom",
+        )
+
+        # Drive / Docs (read)
+        add(
+            "google_drive_search_files",
+            "Search Google Drive file metadata without downloading content.",
+            tier="free",
+            properties={
+                "query": _string(max_length=500),
+                "mime_type": _string(max_length=200),
+                "max_results": _integer(minimum=1, maximum=100),
+            },
+            handler=tool_google_drive_search_files,
+            service="drive",
+        )
+        add(
+            "google_drive_get_file",
+            "Read metadata for one Google Drive file.",
+            tier="free",
+            properties={"file_id": _string(max_length=512)},
+            required=["file_id"],
+            handler=tool_google_drive_get_file,
+            service="drive",
+        )
+        add(
+            "google_drive_read_file",
+            "Read or export a supported Google Drive file as bounded text.",
+            tier="free",
+            properties={
+                "file_id": _string(max_length=512),
+                "mime_type": _string(max_length=200),
+            },
+            required=["file_id"],
+            handler=tool_google_drive_read_file,
+            service="drive",
+        )
+
+        # Google Tasks (read)
+        add(
+            "google_tasks_list_tasklists",
+            "List Google Tasks task lists (separate from ATHENA tasks).",
+            tier="free",
+            properties={"max_results": _integer(minimum=1, maximum=100)},
+            handler=tool_google_tasks_list_tasklists,
+            service="tasks",
+        )
+        add(
+            "google_tasks_list_tasks",
+            "List Google Tasks in one task list (separate from ATHENA tasks).",
+            tier="free",
+            properties={
+                "tasklist_id": _string(max_length=512),
+                "show_completed": _boolean(),
+                "max_results": _integer(minimum=1, maximum=100),
+            },
+            required=["tasklist_id"],
+            handler=tool_google_tasks_list_tasks,
+            service="tasks",
+        )
+        add(
+            "google_tasks_get_task",
+            "Read one Google Task by identifier (separate from ATHENA tasks).",
+            tier="free",
+            properties={
+                "tasklist_id": _string(max_length=512),
+                "task_id": _string(max_length=512),
+            },
+            required=["tasklist_id", "task_id"],
+            handler=tool_google_tasks_get_task,
+            service="tasks",
+        )
+
+        # Gmail writes (approval)
+        add(
+            "google_gmail_create_draft",
+            "Create a Gmail draft (does not send). Requires exact approval.",
+            tier="approval",
+            properties={
+                "to": _string(max_length=2000),
+                "subject": _string(max_length=500, min_length=0),
+                "body": _string(max_length=100000, min_length=0),
+                "cc": _string(max_length=2000, min_length=0),
+                "bcc": _string(max_length=2000, min_length=0),
+                "thread_id": _string(max_length=512),
+            },
+            required=["to", "subject", "body"],
+            handler=tool_google_gmail_create_draft,
+            service="gmail",
+            feature="gmail_draft",
+            summarizer=_summary_google_gmail_draft,
+        )
+        add(
+            "google_gmail_send_message",
+            (
+                "Send an email from the connected Gmail account. Requires "
+                "exact approval of recipient, subject and body."
+            ),
+            tier="approval",
+            properties={
+                "to": _string(max_length=2000),
+                "subject": _string(max_length=500, min_length=0),
+                "body": _string(max_length=100000, min_length=0),
+                "cc": _string(max_length=2000, min_length=0),
+                "bcc": _string(max_length=2000, min_length=0),
+            },
+            required=["to", "subject", "body"],
+            handler=tool_google_gmail_send_message,
+            service="gmail",
+            feature="gmail_send",
+            summarizer=_summary_google_gmail_send,
+        )
+
+        # Calendar writes (approval)
+        add(
+            "google_calendar_create_event",
+            "Create a Google Calendar event. Requires exact approval.",
+            tier="approval",
+            properties={
+                "summary": _string(max_length=300),
+                "start": _string(max_length=64),
+                "end": _string(max_length=64),
+                "description": _string(max_length=5000, min_length=0),
+                "location": _string(max_length=500, min_length=0),
+                "calendar_id": _string(max_length=300),
+                "attendees": _string(max_length=2000, min_length=0),
+            },
+            required=["summary", "start", "end"],
+            handler=tool_google_calendar_create_event,
+            service="calendar",
+            feature="calendar_write",
+            summarizer=_summary_google_calendar_create,
+        )
+        add(
+            "google_calendar_update_event",
+            "Update a Google Calendar event. Requires exact approval.",
+            tier="approval",
+            properties={
+                "event_id": _string(max_length=512),
+                "calendar_id": _string(max_length=300),
+                "summary": _string(max_length=300),
+                "start": _string(max_length=64),
+                "end": _string(max_length=64),
+                "description": _string(max_length=5000, min_length=0),
+                "location": _string(max_length=500, min_length=0),
+            },
+            required=["event_id"],
+            handler=tool_google_calendar_update_event,
+            service="calendar",
+            feature="calendar_write",
+            summarizer=_summary_google_calendar_update,
+        )
+        add(
+            "google_calendar_delete_event",
+            "Delete a Google Calendar event. Requires exact approval.",
+            tier="approval",
+            properties={
+                "event_id": _string(max_length=512),
+                "calendar_id": _string(max_length=300),
+            },
+            required=["event_id"],
+            handler=tool_google_calendar_delete_event,
+            service="calendar",
+            feature="calendar_write",
+            summarizer=_summary_google_calendar_delete,
+        )
+
+        # Drive / Docs writes (approval)
+        add(
+            "google_drive_create_text_file",
+            "Create a text file in Google Drive. Requires exact approval.",
+            tier="approval",
+            properties={
+                "name": _string(max_length=255),
+                "content": _string(max_length=200000, min_length=0),
+                "mime_type": _string(max_length=100),
+                "parent_id": _string(max_length=512),
+            },
+            required=["name", "content"],
+            handler=tool_google_drive_create_text_file,
+            service="drive",
+            feature="drive_create",
+            summarizer=_summary_google_drive_create_text,
+        )
+        add(
+            "google_drive_create_google_doc",
+            "Create a Google Doc with text content. Requires exact approval.",
+            tier="approval",
+            properties={
+                "name": _string(max_length=256),
+                "content": _string(max_length=200000, min_length=0),
+            },
+            required=["name", "content"],
+            handler=tool_google_drive_create_google_doc,
+            service="drive",
+            feature="docs_write",
+            summarizer=_summary_google_docs_create,
+        )
+        add(
+            "google_docs_update_document",
+            "Append to or replace text in a Google Doc. Requires exact approval.",
+            tier="approval",
+            properties={
+                "document_id": _string(max_length=512),
+                "content": _string(max_length=200000, min_length=0),
+                "mode": _string(max_length=20, enum=["append", "replace"]),
+            },
+            required=["document_id", "content"],
+            handler=tool_google_docs_update_document,
+            service="drive",
+            feature="docs_write",
+            summarizer=_summary_google_docs_update,
+        )
+        add(
+            "google_drive_move_file",
+            "Move a Google Drive file to another folder. Requires exact approval.",
+            tier="approval",
+            properties={
+                "file_id": _string(max_length=512),
+                "folder_id": _string(max_length=512),
+            },
+            required=["file_id", "folder_id"],
+            handler=tool_google_drive_move_file,
+            service="drive",
+            feature="drive_organize",
+            summarizer=_summary_google_drive_move,
+        )
+        add(
+            "google_drive_delete_file",
+            (
+                "Delete a Google Drive file. Requires explicit Drive delete "
+                "opt-in and exact approval."
+            ),
+            tier="approval",
+            properties={"file_id": _string(max_length=512)},
+            required=["file_id"],
+            handler=tool_google_drive_delete_file,
+            service="drive",
+            feature="drive_delete",
+            summarizer=_summary_google_drive_delete,
+        )
+
+        # Google Tasks writes (approval)
+        add(
+            "google_tasks_create_task",
+            "Create a Google Task. Requires exact approval.",
+            tier="approval",
+            properties={
+                "tasklist_id": _string(max_length=512),
+                "title": _string(max_length=1024),
+                "notes": _string(max_length=8000, min_length=0),
+                "due": _string(max_length=64),
+            },
+            required=["tasklist_id", "title"],
+            handler=tool_google_tasks_create_task,
+            service="tasks",
+            feature="tasks_write",
+            summarizer=_summary_google_tasks_create,
+        )
+        add(
+            "google_tasks_update_task",
+            "Update a Google Task. Requires exact approval.",
+            tier="approval",
+            properties={
+                "tasklist_id": _string(max_length=512),
+                "task_id": _string(max_length=512),
+                "title": _string(max_length=1024),
+                "notes": _string(max_length=8000, min_length=0),
+                "due": _string(max_length=64),
+                "status": _string(
+                    max_length=20, enum=["needsAction", "completed"]
+                ),
+            },
+            required=["tasklist_id", "task_id"],
+            handler=tool_google_tasks_update_task,
+            service="tasks",
+            feature="tasks_write",
+            summarizer=_summary_google_tasks_update,
+        )
+        add(
+            "google_tasks_complete_task",
+            "Mark a Google Task completed. Requires exact approval.",
+            tier="approval",
+            properties={
+                "tasklist_id": _string(max_length=512),
+                "task_id": _string(max_length=512),
+            },
+            required=["tasklist_id", "task_id"],
+            handler=tool_google_tasks_complete_task,
+            service="tasks",
+            feature="tasks_write",
+            summarizer=_summary_google_tasks_complete,
+        )
+        add(
+            "google_tasks_delete_task",
+            "Delete a Google Task. Requires exact approval.",
+            tier="approval",
+            properties={
+                "tasklist_id": _string(max_length=512),
+                "task_id": _string(max_length=512),
+            },
+            required=["tasklist_id", "task_id"],
+            handler=tool_google_tasks_delete_task,
+            service="tasks",
+            feature="tasks_write",
+            summarizer=_summary_google_tasks_delete,
+        )
+
+    def _is_available(self, spec: ToolSpec) -> bool:
+        if spec.availability is None:
+            return True
+        try:
+            return bool(spec.availability(self.context))
+        except Exception:
+            return False
 
     def get(self, name: Any) -> ToolDefinition:
         if not isinstance(name, str) or not name.strip():
             raise ToolNotFoundError()
         definition = self._tools.get(name.strip())
-        if definition is None:
+        if definition is None or not self._is_available(definition.spec):
             raise ToolNotFoundError()
         return definition
 
@@ -818,6 +1988,8 @@ class ToolRegistry:
         model_tools: list[dict[str, Any]] = []
         for definition in self._tools.values():
             spec = definition.spec
+            if not self._is_available(spec):
+                continue
             exposed = spec.tier == "free"
             tools.append(
                 {
@@ -975,6 +2147,11 @@ async def _invoke_tool(
         mapped = ToolExecutionError(exc.public_message)
         mapped.code = exc.code
         mapped.status_code = getattr(exc, "status_code", 502)
+        raise mapped from exc
+    except GoogleError as exc:
+        mapped = ToolExecutionError(exc.public_message)
+        mapped.code = exc.code
+        mapped.status_code = exc.status_code
         raise mapped from exc
     except ResearchError as exc:
         raise ToolExecutionError(str(exc)) from exc
@@ -1451,6 +2628,11 @@ class ToolApprovalNotApprovedError(ToolError):
 def _map_summary_error(exc: Exception) -> ToolError:
     if isinstance(exc, ToolError):
         return exc
+    if isinstance(exc, GoogleError):
+        mapped = ToolExecutionError(exc.public_message)
+        mapped.code = exc.code
+        mapped.status_code = exc.status_code
+        return mapped
     if isinstance(
         exc,
         (

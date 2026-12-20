@@ -21,6 +21,17 @@ import type {
   FileListResponse,
   FileProcessInput,
   FileRootsResponse,
+  GoogleAuditAction,
+  GoogleAuditOptions,
+  GoogleAuditResponse,
+  GoogleCheckResult,
+  GoogleConsentResponse,
+  GoogleDisconnectResponse,
+  GoogleOAuthStartResponse,
+  GoogleServiceId,
+  GoogleServiceStatus,
+  GoogleStatusResponse,
+  GoogleWriteFeature,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -558,6 +569,246 @@ export const fakeDocumentSummary: DocumentSummaryResponse = {
   document_chars: 48,
   truncated: false,
   attribution: null,
+};
+
+const fakeGoogleCalendarScopes = [
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+  'https://www.googleapis.com/auth/calendar.events.readonly',
+];
+const fakeGoogleBaseScopes = [
+  'openid',
+  'https://www.googleapis.com/auth/userinfo.email',
+];
+const fakeGoogleRequiredScopes = [
+  ...fakeGoogleBaseScopes,
+  ...fakeGoogleCalendarScopes,
+];
+
+function makeFakeGoogleWriteFeatures(): GoogleWriteFeature[] {
+  const definitions: Array<{
+    id: GoogleWriteFeature['id'];
+    service: GoogleServiceId;
+    description: string;
+    scopes: string[];
+  }> = [
+    {
+      id: 'gmail_draft',
+      service: 'gmail',
+      description: 'Create Gmail drafts (does not send).',
+      scopes: ['https://www.googleapis.com/auth/gmail.compose'],
+    },
+    {
+      id: 'gmail_send',
+      service: 'gmail',
+      description: 'Send email from the connected account after exact approval.',
+      scopes: ['https://www.googleapis.com/auth/gmail.send'],
+    },
+    {
+      id: 'calendar_write',
+      service: 'calendar',
+      description: 'Create, update or delete Calendar events after exact approval.',
+      scopes: ['https://www.googleapis.com/auth/calendar.events'],
+    },
+    {
+      id: 'drive_create',
+      service: 'drive',
+      description: 'Create text files in Google Drive after exact approval.',
+      scopes: ['https://www.googleapis.com/auth/drive.file'],
+    },
+    {
+      id: 'drive_organize',
+      service: 'drive',
+      description:
+        'Move Drive files after exact approval; delete only when explicitly allowed.',
+      scopes: ['https://www.googleapis.com/auth/drive.file'],
+    },
+    {
+      id: 'docs_write',
+      service: 'drive',
+      description: 'Create and edit Google Docs after exact approval.',
+      scopes: [
+        'https://www.googleapis.com/auth/documents',
+        'https://www.googleapis.com/auth/drive.file',
+      ],
+    },
+    {
+      id: 'tasks_write',
+      service: 'tasks',
+      description:
+        'Create, update, complete or delete Google Tasks after exact approval.',
+      scopes: ['https://www.googleapis.com/auth/tasks'],
+    },
+  ];
+  return definitions.map((definition) => ({
+    ...definition,
+    scopes: [...definition.scopes],
+    enabled: false,
+    scope_descriptions: definition.scopes.map(
+      (scope) => `Synthetic scope description for ${scope}`,
+    ),
+    missing_scopes: [...definition.scopes],
+    requires_approval: true,
+    available: false,
+    ...(definition.id === 'drive_organize' ? { delete_enabled: false } : {}),
+  }));
+}
+
+const fakeGoogleCalendarScopesDescriptions: Record<string, string> = {
+  openid: 'Confirm your Google account identity.',
+  'https://www.googleapis.com/auth/userinfo.email':
+    'View your primary Google Account email address.',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly':
+    'View your list of Google calendars.',
+  'https://www.googleapis.com/auth/calendar.events.readonly':
+    'View events on your Google calendars.',
+};
+
+function makeFakeGoogleServices(): GoogleServiceStatus[] {
+  const ids: GoogleServiceId[] = [
+    'gmail',
+    'calendar',
+    'classroom',
+    'drive',
+    'tasks',
+  ];
+  const limitations: Record<GoogleServiceId, string> = {
+    gmail:
+      'Restricted scope; Google may require OAuth verification and a security assessment for external production apps.',
+    calendar:
+      'Read access is limited to calendars and events. Creating or editing events requires the separate calendar_write feature and exact approval.',
+    classroom:
+      'Classroom availability depends on account type, role, institution or admin settings, granted scopes and API exposure. ATHENA is read-only.',
+    drive:
+      'Restricted scopes; Google may require verification and a security assessment for external production apps. Drive indexing is not implemented.',
+    tasks:
+      'Google Tasks are separate from ATHENA-native tasks. Nothing is synced automatically in either direction.',
+  };
+  const readScopes: Record<GoogleServiceId, string[]> = {
+    gmail: ['https://www.googleapis.com/auth/gmail.readonly'],
+    calendar: [...fakeGoogleCalendarScopes],
+    classroom: [
+      'https://www.googleapis.com/auth/classroom.courses.readonly',
+    ],
+    drive: ['https://www.googleapis.com/auth/drive.metadata.readonly'],
+    tasks: ['https://www.googleapis.com/auth/tasks.readonly'],
+  };
+  const writeFeatures = makeFakeGoogleWriteFeatures();
+  return ids.map((id) => {
+    const readEnabled = id === 'calendar';
+    const scopes = readScopes[id];
+    return {
+      id,
+      name: id[0].toUpperCase() + id.slice(1),
+      read_enabled: readEnabled,
+      read_scopes: [...scopes],
+      read_scope_descriptions: scopes.map(
+        (scope) => fakeGoogleCalendarScopesDescriptions[scope] ?? `Synthetic scope description for ${scope}`,
+      ),
+      missing_read_scopes: readEnabled
+        ? []
+        : scopes.filter((scope) => !fakeGoogleRequiredScopes.includes(scope)),
+      scopes_granted: readEnabled,
+      write_features: writeFeatures
+        .filter((feature) => feature.service === id)
+        .map((feature) => ({
+          id: feature.id,
+          enabled: feature.enabled,
+          scopes: [...feature.scopes],
+          scope_descriptions: [...feature.scope_descriptions],
+          missing_scopes: [...feature.missing_scopes],
+          requires_approval: feature.requires_approval,
+        })),
+      limitation: limitations[id],
+      consent_granted: readEnabled,
+      consent_required: true,
+      read_available: readEnabled,
+      state: readEnabled ? 'ready' : 'disabled',
+    };
+  });
+}
+
+export const fakeGoogleStatus: GoogleStatusResponse = {
+  enabled: true,
+  configured: true,
+  connected: true,
+  account: {
+    email: 'synthetic.student@example.test',
+    sub: 'synthetic-google-sub-123',
+  },
+  expires_at: '2026-12-17T11:00:00.000Z',
+  token_expired: false,
+  token_store_error: false,
+  needs_reauth: false,
+  updated_at: NOW_ISO,
+  can_connect: true,
+  can_disconnect: true,
+  redirect_uri: 'https://athena.example.test/google/oauth/callback',
+  redirect_path: '/google/oauth/callback',
+  read_services: ['calendar'],
+  write_features: makeFakeGoogleWriteFeatures(),
+  required_scopes: [...fakeGoogleRequiredScopes],
+  granted_scopes: [...fakeGoogleRequiredScopes],
+  missing_scopes: [],
+  scope_descriptions: { ...fakeGoogleCalendarScopesDescriptions },
+  consent_required: true,
+  services: makeFakeGoogleServices(),
+  limitations: {
+    gmail:
+      'Restricted scope; Google may require OAuth verification and a security assessment for external production apps.',
+    calendar:
+      'Read access is limited to calendars and events. Creating or editing events requires the separate calendar_write feature and exact approval.',
+    classroom:
+      'Classroom availability depends on account type, role, institution or admin settings, granted scopes and API exposure. ATHENA is read-only.',
+    drive:
+      'Restricted scopes; Google may require verification and a security assessment for external production apps. Drive indexing is not implemented.',
+    tasks:
+      'Google Tasks are separate from ATHENA-native tasks. Nothing is synced automatically in either direction.',
+  },
+  drive_delete_enabled: false,
+  notice: null,
+};
+
+export function cloneGoogleStatus(
+  status: GoogleStatusResponse = fakeGoogleStatus,
+): GoogleStatusResponse {
+  return {
+    ...status,
+    account: status.account ? { ...status.account } : null,
+    read_services: [...status.read_services],
+    write_features: status.write_features.map((feature) => ({
+      ...feature,
+      scopes: [...feature.scopes],
+      scope_descriptions: [...feature.scope_descriptions],
+      missing_scopes: [...feature.missing_scopes],
+    })),
+    required_scopes: [...status.required_scopes],
+    granted_scopes: [...status.granted_scopes],
+    missing_scopes: [...status.missing_scopes],
+    scope_descriptions: { ...status.scope_descriptions },
+    services: status.services.map((service) => ({
+      ...service,
+      read_scopes: [...service.read_scopes],
+      read_scope_descriptions: [...service.read_scope_descriptions],
+      missing_read_scopes: [...service.missing_read_scopes],
+      write_features: service.write_features.map((feature) => ({
+        ...feature,
+        scopes: [...feature.scopes],
+        scope_descriptions: [...feature.scope_descriptions],
+        missing_scopes: [...feature.missing_scopes],
+      })),
+    })),
+    limitations: { ...status.limitations },
+  };
+}
+
+export const fakeGoogleAuditAction: GoogleAuditAction = {
+  id: 2,
+  action: 'calendar_check',
+  service: 'calendar',
+  status: 'success',
+  error_code: null,
+  metadata: { synthetic: true },
+  created_at: NOW_ISO,
 };
 
 export class FakeAthenaApi implements AthenaApi {
@@ -1128,6 +1379,77 @@ export class FakeAthenaApi implements AthenaApi {
         original_file_modified: false,
       };
     },
+  );
+
+  getGoogleStatus = vi.fn(
+    async (_options?: RequestOptions): Promise<GoogleStatusResponse> =>
+      cloneGoogleStatus(),
+  );
+
+  startGoogleOAuth = vi.fn(
+    async (_options?: RequestOptions): Promise<GoogleOAuthStartResponse> => ({
+      authorization_url:
+        'https://google.example.invalid/o/oauth2/v2/auth?state=synthetic-state',
+      scopes: [...fakeGoogleRequiredScopes],
+      expires_in: 600,
+    }),
+  );
+
+  disconnectGoogle = vi.fn(
+    async (_options?: RequestOptions): Promise<GoogleDisconnectResponse> => ({
+      connected: false,
+      local_tokens_deleted: true,
+      revoked: true,
+      revoke_status: 'revoked',
+      message: 'Disconnected. Google confirmed the grant was revoked.',
+    }),
+  );
+
+  updateGoogleConsent = vi.fn(
+    async (
+      service: GoogleServiceId,
+      granted: boolean,
+      _options?: RequestOptions,
+    ): Promise<GoogleConsentResponse> => ({
+      service,
+      consent_granted: granted,
+      consent_required: true,
+    }),
+  );
+
+  getGoogleAudit = vi.fn(
+    async (options: GoogleAuditOptions = {}): Promise<GoogleAuditResponse> => {
+      const actions = [{ ...fakeGoogleAuditAction, metadata: { synthetic: true } }].filter(
+        (action) => !options.service || action.service === options.service,
+      );
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? 50;
+      return {
+        actions: actions.slice(offset, offset + limit),
+        total: actions.length,
+        limit,
+        offset,
+      };
+    },
+  );
+
+  checkGoogleService = vi.fn(
+    async (
+      service: GoogleServiceId,
+      _options?: RequestOptions,
+    ): Promise<GoogleCheckResult> => ({
+      service,
+      ok: service === 'calendar',
+      status: service === 'calendar' ? 'available' : 'unavailable',
+      message:
+        service === 'calendar'
+          ? 'Google responded successfully for this service.'
+          : 'Synthetic demo check: this service is not enabled and available.',
+      checked_at: NOW_ISO,
+      ...(service === 'calendar'
+        ? {}
+        : { error_code: 'google_service_disabled' }),
+    }),
   );
 
   constructor(mode: DashboardMode = 'live') {
