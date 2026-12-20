@@ -18,6 +18,7 @@ import {
   PlusIcon,
   ResearchIcon,
   SparkIcon,
+  SystemIcon,
   TaskIcon,
 } from './Icons';
 
@@ -42,6 +43,7 @@ interface SidebarProps {
   onShowGoogle: () => void;
   onShowIntelligence: () => void;
   onShowMemory: () => void;
+  onShowSystem: () => void;
   onRetry: () => void;
   onClose: () => void;
   onLogout: () => void;
@@ -121,6 +123,7 @@ export function Sidebar({
   onShowGoogle,
   onShowIntelligence,
   onShowMemory,
+  onShowSystem,
   onRetry,
   onClose,
   onLogout,
@@ -221,6 +224,15 @@ export function Sidebar({
         >
           <SparkIcon size={16} />
           <span>Intelligence</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'system' ? 'is-active' : ''}`}
+          onClick={onShowSystem}
+          aria-current={activeView === 'system' ? 'page' : undefined}
+        >
+          <SystemIcon size={16} />
+          <span>System</span>
         </button>
       </nav>
 

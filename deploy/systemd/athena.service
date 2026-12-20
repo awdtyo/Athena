@@ -1,0 +1,42 @@
+[Unit]
+Description=ATHENA local-first personal AI assistant
+Documentation=file:/mnt/seafile/athena/docs/pi-deployment.md
+After=network-online.target local-fs.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/seafile
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=athena
+Group=athena
+WorkingDirectory=/mnt/seafile/athena
+EnvironmentFile=/mnt/seafile/athena/.env
+Environment=ATHENA_ENVIRONMENT=production
+Environment=ATHENA_REQUIRE_STORAGE_MOUNT=true
+Environment=ATHENA_STORAGE_MOUNT_PATH=/mnt/seafile
+Environment=ATHENA_STORAGE_MOUNTINFO_FILE=/proc/self/mountinfo
+Environment=ATHENA_DATA_DIR=/mnt/seafile/athena/data
+Environment=ATHENA_LOG_DIR=/mnt/seafile/athena/logs
+Environment=ATHENA_BACKUP_DIR=/mnt/seafile/athena/backups
+ExecStart=/mnt/seafile/athena/.venv/bin/python -m backend
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+SyslogIdentifier=athena
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/mnt/seafile/athena/data /mnt/seafile/athena/logs /mnt/seafile/athena/backups
+
+[Install]
+WantedBy=multi-user.target

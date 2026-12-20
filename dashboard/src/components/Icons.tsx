@@ -251,6 +251,15 @@ export function GoogleIcon(props: IconProps) {
   );
 }
 
+export function SystemIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.5" y="4.5" width="17" height="12" rx="2.5" />
+      <path d="M8 20h8M12 16.5V20M7 10.5h2.5l1.5-3 2 6 1.5-3H17" />
+    </IconBase>
+  );
+}
+
 export function BrandMark({ size = 34, className }: IconProps) {
   return (
     <svg

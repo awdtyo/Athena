@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import sys
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -103,6 +104,18 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def file_logging_allowed(settings: Any) -> tuple[bool, str | None]:
+    """Return whether file logging is safe given available disk space."""
+    try:
+        free_bytes = shutil.disk_usage(settings.log_dir).free
+    except OSError:
+        return False, "log_disk_unavailable"
+    minimum = int(getattr(settings, "disk_min_free_bytes", 0))
+    if minimum > 0 and free_bytes <= minimum:
+        return False, "low_disk_space"
+    return True, None
+
+
 def configure_logging(settings: Any) -> logging.Logger:
     """Configure the 'athena' logger for structured stderr/file output."""
     logger = logging.getLogger("athena")
@@ -124,13 +137,20 @@ def configure_logging(settings: Any) -> logging.Logger:
 
     if settings.log_to_file:
         settings.log_dir.mkdir(parents=True, exist_ok=True)
-        file_handler = RotatingFileHandler(
-            settings.log_dir / "athena.log",
-            maxBytes=5 * 1024 * 1024,
-            backupCount=3,
-            encoding="utf-8",
-        )
-        file_handler.setFormatter(formatter)
-        logger.addHandler(file_handler)
+        allowed, reason = file_logging_allowed(settings)
+        if allowed:
+            file_handler = RotatingFileHandler(
+                settings.log_dir / "athena.log",
+                maxBytes=int(getattr(settings, "log_max_bytes", 5 * 1024 * 1024)),
+                backupCount=int(getattr(settings, "log_backup_count", 3)),
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(formatter)
+            logger.addHandler(file_handler)
+        else:
+            logger.warning(
+                "file_logging_disabled",
+                extra={"fields": {"reason": reason}},
+            )
 
     return logger

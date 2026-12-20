@@ -40,6 +40,7 @@ import type {
   ResearchStatusResponse,
   ResearchSynthesisResponse,
   RoutingMode,
+  SystemStatusResponse,
   TaskCategory,
   TaskCreateInput,
   TaskItem,
@@ -77,7 +78,8 @@ export type DashboardView =
   | 'files'
   | 'intelligence'
   | 'memory'
-  | 'google';
+  | 'google'
+  | 'system';
 
 export interface MemoryFilters {
   query: string;
@@ -292,6 +294,11 @@ export function useAthenaApp(api: AthenaApi) {
     Partial<Record<GoogleServiceId, GoogleCheckResult>>
   >({});
 
+  const [systemStatusInfo, setSystemStatusInfo] =
+    useState<SystemStatusResponse | null>(null);
+  const [systemLoadStatus, setSystemLoadStatus] = useState<LoadStatus>('idle');
+  const [systemError, setSystemError] = useState<string | null>(null);
+
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -325,6 +332,7 @@ export function useAthenaApp(api: AthenaApi) {
   const documentDetailRequestRef = useRef(0);
   const googleRequestRef = useRef(0);
   const googleAuditRequestRef = useRef(0);
+  const systemRequestRef = useRef(0);
   const researchSelectionInitializedRef = useRef(false);
   const selectedResearchSourceIdRef = useRef<string | null>(null);
   const selectedDocumentIdRef = useRef<string | null>(null);
@@ -575,6 +583,7 @@ export function useAthenaApp(api: AthenaApi) {
     documentDetailRequestRef.current += 1;
     googleRequestRef.current += 1;
     googleAuditRequestRef.current += 1;
+    systemRequestRef.current += 1;
     researchSelectionInitializedRef.current = false;
     selectedResearchSourceIdRef.current = null;
     selectedDocumentIdRef.current = null;
@@ -653,6 +662,9 @@ export function useAthenaApp(api: AthenaApi) {
     setGoogleConsentBusyService(null);
     setGoogleCheckBusyService(null);
     setGoogleCheckResults({});
+    setSystemStatusInfo(null);
+    setSystemLoadStatus('idle');
+    setSystemError(null);
   }, [resetVoiceUi, stopVoiceResources]);
 
   const handleAccessError = useCallback(
@@ -915,6 +927,61 @@ export function useAthenaApp(api: AthenaApi) {
     },
     [api, handleAccessError, loadGoogleAudit],
   );
+
+  const loadSystemStatus = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++systemRequestRef.current;
+      if (!silent) {
+        setSystemLoadStatus('loading');
+        setSystemError(null);
+      }
+      try {
+        const payload = await api.getSystemStatus({ signal });
+        if (requestId !== systemRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSystemStatusInfo(payload);
+        setSystemLoadStatus('ready');
+        setSystemError(null);
+      } catch (error) {
+        if (
+          requestId !== systemRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setSystemError(errorMessage(error));
+        setSystemLoadStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'system') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSystemStatus({ signal: controller.signal });
+    const timer = window.setInterval(() => {
+      void loadSystemStatus({ silent: true });
+    }, 10_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [authStatus, activeView, loadSystemStatus]);
+
+  const refreshSystem = useCallback(() => {
+    void loadSystemStatus();
+  }, [loadSystemStatus]);
 
   const fetchStatusSnapshot = useCallback(
     async (signal?: AbortSignal): Promise<ReadyResponse> => {
@@ -1353,6 +1420,11 @@ export function useAthenaApp(api: AthenaApi) {
 
   const showGoogle = useCallback(() => {
     setActiveView('google');
+    setSidebarOpen(false);
+  }, []);
+
+  const showSystem = useCallback(() => {
+    setActiveView('system');
     setSidebarOpen(false);
   }, []);
 
@@ -3851,6 +3923,9 @@ export function useAthenaApp(api: AthenaApi) {
     googleConsentBusyService,
     googleCheckBusyService,
     googleCheckResults,
+    systemStatusInfo,
+    systemLoadStatus,
+    systemError,
     providerReady,
     databaseReady,
     authConfigured,
@@ -3891,6 +3966,7 @@ export function useAthenaApp(api: AthenaApi) {
     showResearch,
     showFiles,
     showGoogle,
+    showSystem,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,
@@ -3950,6 +4026,7 @@ export function useAthenaApp(api: AthenaApi) {
     disconnectGoogle,
     updateGoogleConsent,
     checkGoogleService,
+    refreshSystem,
     sendMessage,
     stopGeneration,
     dismissChatError,

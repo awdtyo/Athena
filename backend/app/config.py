@@ -10,13 +10,20 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from backend.app.passwords import validate_password_hash
 
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]*\.service$")
 PROVIDER_CREDENTIAL_FIELDS = frozenset({"groq_api_key", "gemini_api_key"})
 GOOGLE_READ_SERVICES: tuple[str, ...] = (
     "gmail",
@@ -169,6 +176,24 @@ class Settings(BaseSettings):
     google_allow_drive_delete: bool = False
     google_ui_url: str | None = None
 
+    # Phase 8: monitoring, storage mount safety, logging limits and backups.
+    storage_mount_path: Path | None = Path("/mnt/seafile")
+    require_storage_mount: bool = False
+    storage_mountinfo_file: Path = Field(default=Path("/proc/self/mountinfo"))
+    backup_dir: Path = Field(default=Path("backups"))
+    backup_stale_hours: int = Field(default=48, ge=1, le=24 * 365)
+    disk_warning_percent: int = Field(default=85, ge=1, le=100)
+    disk_critical_percent: int = Field(default=95, ge=1, le=100)
+    disk_min_free_bytes: int = Field(default=256 * 1024 * 1024, ge=0)
+    log_max_bytes: int = Field(
+        default=5 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024
+    )
+    log_backup_count: int = Field(default=3, ge=0, le=20)
+    service_name: str = "athena.service"
+    service_status_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    monitoring_stale_seconds: int = Field(default=30, ge=5, le=3600)
+    wake_word_enabled: bool = False
+
     @field_validator("host")
     @classmethod
     def _validate_host(cls, value: str) -> str:
@@ -212,6 +237,8 @@ class Settings(BaseSettings):
         "log_dir",
         "models_config_file",
         "identity_config_file",
+        "backup_dir",
+        "storage_mountinfo_file",
         mode="before",
     )
     @classmethod
@@ -222,6 +249,31 @@ class Settings(BaseSettings):
                 raise ValueError("directory path must not be empty")
             return Path(cleaned)
         return value
+
+    @field_validator("storage_mount_path", mode="before")
+    @classmethod
+    def _validate_optional_mount_path(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return Path(cleaned) if cleaned else None
+        return value
+
+    @field_validator("service_name")
+    @classmethod
+    def _validate_service_name(cls, value: str) -> str:
+        if not _SERVICE_NAME_RE.fullmatch(value):
+            raise ValueError("service_name must be a safe systemd .service unit name")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_disk_thresholds(self) -> "Settings":
+        if self.disk_critical_percent < self.disk_warning_percent:
+            raise ValueError(
+                "disk_critical_percent must be greater than or equal to disk_warning_percent"
+            )
+        return self
 
     @field_validator("allowed_hosts")
     @classmethod

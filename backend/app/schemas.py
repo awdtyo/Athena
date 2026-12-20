@@ -218,3 +218,10 @@ class GoogleCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     service: GoogleServiceName
+
+
+class SystemRestartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service: str = Field(min_length=1, max_length=128)
+    confirm: bool = False

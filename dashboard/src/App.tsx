@@ -15,6 +15,7 @@ import { IntelligencePage } from './components/IntelligencePage';
 import { LoginScreen } from './components/LoginScreen';
 import { MemoryPage } from './components/MemoryPage';
 import { ResearchPage } from './components/ResearchPage';
+import { SystemPage } from './components/SystemPage';
 import { TasksPage } from './components/TasksPage';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
@@ -74,6 +75,7 @@ export function App({ api }: AppProps) {
   const isResearch = app.activeView === 'research';
   const isFiles = app.activeView === 'files';
   const isGoogle = app.activeView === 'google';
+  const isSystem = app.activeView === 'system';
   const isConversation =
     !isIntelligence &&
     !isMemory &&
@@ -81,6 +83,7 @@ export function App({ api }: AppProps) {
     !isResearch &&
     !isFiles &&
     !isGoogle &&
+    !isSystem &&
     app.activeConversationId !== null;
   const title = isIntelligence
     ? 'Intelligence'
@@ -94,9 +97,11 @@ export function App({ api }: AppProps) {
             ? 'Files'
             : isGoogle
               ? 'Google'
-              : isConversation
-                ? (app.activeConversation?.title ?? 'Conversation')
-                : 'New conversation';
+              : isSystem
+                ? 'System'
+                : isConversation
+                  ? (app.activeConversation?.title ?? 'Conversation')
+                  : 'New conversation';
   const eyebrow = isIntelligence
     ? 'Model routing'
     : isMemory
@@ -109,9 +114,11 @@ export function App({ api }: AppProps) {
             ? 'Allowlisted files'
             : isGoogle
               ? 'Connected services'
-              : isConversation
-                ? 'Conversation'
-                : 'Chat';
+              : isSystem
+                ? 'Monitoring and reliability'
+                : isConversation
+                  ? 'Conversation'
+                  : 'Chat';
   const providerReason = provider?.reason ?? null;
   const providerBannerTitle =
     providerReason === 'invalid_model_registry'
@@ -186,6 +193,7 @@ export function App({ api }: AppProps) {
         onShowGoogle={app.showGoogle}
         onShowIntelligence={app.showIntelligence}
         onShowMemory={app.showMemory}
+        onShowSystem={app.showSystem}
         onRetry={app.retryConversations}
         onClose={app.closeSidebar}
         onLogout={() => {
@@ -378,6 +386,14 @@ export function App({ api }: AppProps) {
               onAnalyzeDocument={app.analyzeDocument}
               onSummarizeDocument={app.summarizeDocument}
               onDeleteDocument={app.deleteDocument}
+            />
+          ) : isSystem ? (
+            <SystemPage
+              mode={app.mode}
+              statusInfo={app.systemStatusInfo}
+              status={app.systemLoadStatus}
+              error={app.systemError}
+              onRefresh={app.refreshSystem}
             />
           ) : isGoogle ? (
             <GooglePage

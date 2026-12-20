@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily ATHENA SQLite backup timer
+Documentation=file:/mnt/seafile/athena/docs/pi-deployment.md
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=15m
+Unit=athena-backup.service
+
+[Install]
+WantedBy=timers.target

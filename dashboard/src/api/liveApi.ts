@@ -82,6 +82,7 @@ import type {
   StreamMessageOptions,
   StreamVoiceTurnOptions,
   SupportedFileFormat,
+  SystemStatusResponse,
   TaskCreateInput,
   TaskItem,
   TaskListOptions,
@@ -1125,6 +1126,163 @@ function isGoogleCheckResult(value: unknown): value is GoogleCheckResult {
 
 function isGoogleServiceInput(value: unknown): value is GoogleServiceId {
   return isGoogleServiceId(value);
+}
+
+function isSystemCpuInfo(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.available === 'boolean' &&
+    isNullableNumber(value.usage_percent) &&
+    isNullableNumber(value.cores) &&
+    (value.load_average === null ||
+      (Array.isArray(value.load_average) &&
+        value.load_average.every(isFiniteNumber))) &&
+    isNullableString(value.reason)
+  );
+}
+
+function isSystemMemoryInfo(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.available === 'boolean' &&
+    isNullableNumber(value.total_bytes) &&
+    isNullableNumber(value.used_bytes) &&
+    isNullableNumber(value.available_bytes) &&
+    isNullableNumber(value.usage_percent) &&
+    isNullableNumber(value.swap_total_bytes) &&
+    isNullableNumber(value.swap_used_bytes) &&
+    isNullableNumber(value.swap_usage_percent) &&
+    isNullableString(value.reason)
+  );
+}
+
+function isSystemDiskInfo(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.label) &&
+    isString(value.mount_path) &&
+    typeof value.exists === 'boolean' &&
+    typeof value.mounted === 'boolean' &&
+    typeof value.writable === 'boolean' &&
+    typeof value.available === 'boolean' &&
+    isString(value.status) &&
+    isNullableNumber(value.total_bytes) &&
+    isNullableNumber(value.used_bytes) &&
+    isNullableNumber(value.free_bytes) &&
+    isNullableNumber(value.usage_percent) &&
+    isNullableString(value.reason)
+  );
+}
+
+function isSystemStatusResponse(value: unknown): value is SystemStatusResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const platform = value.platform;
+  const temperature = value.temperature;
+  const throttling = value.throttling;
+  const network = value.network;
+  const backend = value.backend;
+  const service = value.service;
+  const database = value.database;
+  const backups = value.backups;
+  const wakeWord = value.wake_word;
+  const restart = value.restart;
+  return (
+    isString(value.generated_at) &&
+    isFiniteNumber(value.stale_after_seconds) &&
+    isRecord(platform) &&
+    isString(platform.system) &&
+    isString(platform.machine) &&
+    typeof platform.is_raspberry_pi === 'boolean' &&
+    isNullableString(platform.model) &&
+    isSystemCpuInfo(value.cpu) &&
+    isSystemMemoryInfo(value.memory) &&
+    Array.isArray(value.disks) &&
+    value.disks.every(isSystemDiskInfo) &&
+    isRecord(temperature) &&
+    typeof temperature.available === 'boolean' &&
+    isNullableNumber(temperature.celsius) &&
+    isNullableString(temperature.source) &&
+    isNullableString(temperature.reason) &&
+    isRecord(throttling) &&
+    typeof throttling.available === 'boolean' &&
+    isNullableString(throttling.raw) &&
+    isStringArray(throttling.flags) &&
+    (throttling.current === null || typeof throttling.current === 'boolean') &&
+    (throttling.occurred === null || typeof throttling.occurred === 'boolean') &&
+    isNullableString(throttling.reason) &&
+    isRecord(network) &&
+    typeof network.available === 'boolean' &&
+    Array.isArray(network.interfaces) &&
+    network.interfaces.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.name) &&
+        isString(item.state) &&
+        typeof item.up === 'boolean',
+    ) &&
+    isNullableString(network.reason) &&
+    isRecord(backend) &&
+    isString(backend.status) &&
+    isString(backend.version) &&
+    isString(backend.started_at) &&
+    isFiniteNumber(backend.uptime_seconds) &&
+    isString(backend.bind_host) &&
+    isFiniteNumber(backend.bind_port) &&
+    typeof backend.database_ok === 'boolean' &&
+    typeof backend.auth_configured === 'boolean' &&
+    typeof backend.provider_configured === 'boolean' &&
+    typeof backend.scheduler_enabled === 'boolean' &&
+    isStringArray(backend.reasons) &&
+    isRecord(service) &&
+    isString(service.name) &&
+    typeof service.available === 'boolean' &&
+    isNullableString(service.load_state) &&
+    isNullableString(service.active_state) &&
+    isNullableString(service.sub_state) &&
+    isNullableString(service.unit_file_state) &&
+    isNullableNumber(service.main_pid) &&
+    isNullableString(service.active_enter_timestamp) &&
+    isNullableString(service.active_exit_timestamp) &&
+    isNullableNumber(service.restarts) &&
+    isNullableString(service.reason) &&
+    isRecord(database) &&
+    typeof database.available === 'boolean' &&
+    isNullableNumber(database.schema_version) &&
+    isFiniteNumber(database.expected_schema_version) &&
+    isNullableNumber(database.size_bytes) &&
+    isNullableString(database.reason) &&
+    isRecord(backups) &&
+    typeof backups.available === 'boolean' &&
+    isString(backups.status) &&
+    isFiniteNumber(backups.count) &&
+    (backups.latest === null ||
+      (isRecord(backups.latest) &&
+        isString(backups.latest.name) &&
+        isString(backups.latest.created_at) &&
+        isFiniteNumber(backups.latest.size_bytes) &&
+        isFiniteNumber(backups.latest.age_seconds) &&
+        typeof backups.latest.checksum_present === 'boolean')) &&
+    isFiniteNumber(backups.stale_after_hours) &&
+    isNullableString(backups.reason) &&
+    isRecord(wakeWord) &&
+    typeof wakeWord.implemented === 'boolean' &&
+    typeof wakeWord.enabled === 'boolean' &&
+    typeof wakeWord.listening === 'boolean' &&
+    isString(wakeWord.status) &&
+    isString(wakeWord.reason) &&
+    isString(wakeWord.candidate) &&
+    isString(wakeWord.extension_point) &&
+    isString(wakeWord.evaluation_document) &&
+    isRecord(restart) &&
+    typeof restart.allowed === 'boolean' &&
+    typeof restart.requires_confirmation === 'boolean' &&
+    isString(restart.service) &&
+    isString(restart.reason) &&
+    isString(restart.manual_command)
+  );
 }
 
 function defaultMessageForStatus(status: number): string {
@@ -2590,6 +2748,22 @@ export class LiveAthenaApi implements AthenaApi {
     }
     const payload = await this.readJson(response);
     if (!isGoogleCheckResult(payload) || !isGoogleServiceInput(payload.service)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getSystemStatus(
+    options: RequestOptions = {},
+  ): Promise<SystemStatusResponse> {
+    const response = await this.fetchRaw('/system/status', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isSystemStatusResponse(payload)) {
       throw invalidResponse();
     }
     return payload;

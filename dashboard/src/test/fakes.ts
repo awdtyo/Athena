@@ -50,6 +50,7 @@ import type {
   ResearchSynthesizeInput,
   ResearchSynthesisResponse,
   SupportedFileFormat,
+  SystemStatusResponse,
   TaskCreateInput,
   TaskItem,
   TaskListOptions,
@@ -811,6 +812,186 @@ export const fakeGoogleAuditAction: GoogleAuditAction = {
   created_at: NOW_ISO,
 };
 
+export const fakeSystemStatus: SystemStatusResponse = {
+  generated_at: NOW_ISO,
+  stale_after_seconds: 30,
+  platform: {
+    system: 'linux',
+    machine: 'x86_64',
+    is_raspberry_pi: false,
+    model: null,
+  },
+  cpu: {
+    available: true,
+    usage_percent: 18.5,
+    cores: 4,
+    load_average: [0.4, 0.3, 0.2],
+    reason: null,
+  },
+  memory: {
+    available: true,
+    total_bytes: 4 * 1024 * 1024 * 1024,
+    used_bytes: 1288490188,
+    available_bytes: 3006477108,
+    usage_percent: 30,
+    swap_total_bytes: 512 * 1024 * 1024,
+    swap_used_bytes: 0,
+    swap_usage_percent: 0,
+    reason: null,
+  },
+  disks: [
+    {
+      id: 'root',
+      label: 'Root filesystem',
+      mount_path: '/',
+      exists: true,
+      mounted: true,
+      writable: true,
+      available: true,
+      status: 'ok',
+      total_bytes: 32 * 1024 * 1024 * 1024,
+      used_bytes: 12 * 1024 * 1024 * 1024,
+      free_bytes: 20 * 1024 * 1024 * 1024,
+      usage_percent: 37.5,
+      reason: null,
+    },
+    {
+      id: 'data',
+      label: 'Data mount',
+      mount_path: '/mnt/seafile',
+      exists: true,
+      mounted: true,
+      writable: true,
+      available: true,
+      status: 'ok',
+      total_bytes: 512 * 1024 * 1024 * 1024,
+      used_bytes: 128 * 1024 * 1024 * 1024,
+      free_bytes: 384 * 1024 * 1024 * 1024,
+      usage_percent: 25,
+      reason: null,
+    },
+  ],
+  temperature: {
+    available: true,
+    celsius: 47.8,
+    source: 'thermal_zone0',
+    reason: null,
+  },
+  throttling: {
+    available: true,
+    raw: '0x0',
+    flags: [],
+    current: false,
+    occurred: false,
+    reason: null,
+  },
+  network: {
+    available: true,
+    interfaces: [
+      { name: 'eth0', state: 'up', up: true },
+      { name: 'lo', state: 'unknown', up: false },
+    ],
+    reason: null,
+  },
+  backend: {
+    status: 'ok',
+    version: '0.1.0',
+    started_at: NOW_ISO,
+    uptime_seconds: 3600,
+    bind_host: '127.0.0.1',
+    bind_port: 8000,
+    database_ok: true,
+    auth_configured: true,
+    provider_configured: true,
+    scheduler_enabled: true,
+    reasons: [],
+  },
+  service: {
+    name: 'athena.service',
+    available: true,
+    load_state: 'loaded',
+    active_state: 'active',
+    sub_state: 'running',
+    unit_file_state: 'enabled',
+    main_pid: 4242,
+    active_enter_timestamp: NOW_ISO,
+    active_exit_timestamp: null,
+    restarts: 0,
+    reason: null,
+  },
+  database: {
+    available: true,
+    schema_version: 5,
+    expected_schema_version: 5,
+    size_bytes: 2 * 1024 * 1024,
+    reason: null,
+  },
+  backups: {
+    available: true,
+    status: 'ok',
+    count: 3,
+    latest: {
+      name: 'athena-20261217T033000Z.db',
+      created_at: '2026-12-17T03:30:00.000Z',
+      size_bytes: 2 * 1024 * 1024,
+      age_seconds: 23400,
+      checksum_present: true,
+    },
+    stale_after_hours: 48,
+    reason: null,
+  },
+  wake_word: {
+    implemented: false,
+    enabled: false,
+    listening: false,
+    status: 'deferred',
+    reason: 'wake_word_runtime_deferred',
+    candidate: 'openWakeWord',
+    extension_point: 'backend.app.wake_word.WakeWordDetector',
+    evaluation_document: 'docs/wake-word-evaluation.md',
+  },
+  restart: {
+    allowed: false,
+    requires_confirmation: true,
+    service: 'athena.service',
+    reason: 'restart_disabled',
+    manual_command: 'sudo systemctl restart athena.service',
+  },
+};
+
+export function cloneSystemStatus(
+  status: SystemStatusResponse = fakeSystemStatus,
+): SystemStatusResponse {
+  return {
+    ...status,
+    platform: { ...status.platform },
+    cpu: {
+      ...status.cpu,
+      load_average: status.cpu.load_average ? [...status.cpu.load_average] : null,
+    },
+    memory: { ...status.memory },
+    disks: status.disks.map((disk) => ({ ...disk })),
+    temperature: { ...status.temperature },
+    throttling: {
+      ...status.throttling,
+      flags: [...status.throttling.flags],
+    },
+    network: {
+      ...status.network,
+      interfaces: status.network.interfaces.map((item) => ({ ...item })),
+    },
+    backend: { ...status.backend, reasons: [...status.backend.reasons] },
+    service: { ...status.service },
+    database: { ...status.database },
+    backups: {
+      ...status.backups,
+      latest: status.backups.latest ? { ...status.backups.latest } : null,
+    },
+    wake_word: { ...status.wake_word },
+    restart: { ...status.restart },
+  };
+}
+
 export class FakeAthenaApi implements AthenaApi {
   readonly mode: DashboardMode;
 
@@ -1450,6 +1631,11 @@ export class FakeAthenaApi implements AthenaApi {
         ? {}
         : { error_code: 'google_service_disabled' }),
     }),
+  );
+
+  getSystemStatus = vi.fn(
+    async (_options?: RequestOptions): Promise<SystemStatusResponse> =>
+      cloneSystemStatus(),
   );
 
   constructor(mode: DashboardMode = 'live') {

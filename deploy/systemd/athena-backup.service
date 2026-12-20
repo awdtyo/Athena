@@ -1,0 +1,20 @@
+[Unit]
+Description=Back up the ATHENA SQLite database
+Documentation=file:/mnt/seafile/athena/docs/pi-deployment.md
+After=local-fs.target
+RequiresMountsFor=/mnt/seafile
+
+[Service]
+Type=oneshot
+User=athena
+Group=athena
+WorkingDirectory=/mnt/seafile/athena
+ExecStart=/mnt/seafile/athena/.venv/bin/python /mnt/seafile/athena/scripts/backup_sqlite.py --database /mnt/seafile/athena/data/athena.db --backup-dir /mnt/seafile/athena/backups --keep 14 --min-free-bytes 268435456
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/seafile/athena/backups /mnt/seafile/athena/data

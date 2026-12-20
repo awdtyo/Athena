@@ -1068,6 +1068,171 @@ export interface GoogleCheckResult {
   error_code?: string | null;
 }
 
+/* ---------- Phase 8: system monitoring ---------- */
+
+export type SystemMetricStatus = 'ok' | 'warning' | 'critical' | 'unavailable';
+
+export interface SystemPlatformInfo {
+  system: string;
+  machine: string;
+  is_raspberry_pi: boolean;
+  model: string | null;
+}
+
+export interface SystemCpuInfo {
+  available: boolean;
+  usage_percent: number | null;
+  cores: number | null;
+  load_average: number[] | null;
+  reason: string | null;
+}
+
+export interface SystemMemoryInfo {
+  available: boolean;
+  total_bytes: number | null;
+  used_bytes: number | null;
+  available_bytes: number | null;
+  usage_percent: number | null;
+  swap_total_bytes: number | null;
+  swap_used_bytes: number | null;
+  swap_usage_percent: number | null;
+  reason: string | null;
+}
+
+export interface SystemDiskInfo {
+  id: string;
+  label: string;
+  mount_path: string;
+  exists: boolean;
+  mounted: boolean;
+  writable: boolean;
+  available: boolean;
+  status: SystemMetricStatus | string;
+  total_bytes: number | null;
+  used_bytes: number | null;
+  free_bytes: number | null;
+  usage_percent: number | null;
+  reason: string | null;
+}
+
+export interface SystemTemperatureInfo {
+  available: boolean;
+  celsius: number | null;
+  source: string | null;
+  reason: string | null;
+}
+
+export interface SystemThrottlingInfo {
+  available: boolean;
+  raw: string | null;
+  flags: string[];
+  current: boolean | null;
+  occurred: boolean | null;
+  reason: string | null;
+}
+
+export interface SystemNetworkInterface {
+  name: string;
+  state: string;
+  up: boolean;
+}
+
+export interface SystemNetworkInfo {
+  available: boolean;
+  interfaces: SystemNetworkInterface[];
+  reason: string | null;
+}
+
+export interface SystemBackendInfo {
+  status: string;
+  version: string;
+  started_at: string;
+  uptime_seconds: number;
+  bind_host: string;
+  bind_port: number;
+  database_ok: boolean;
+  auth_configured: boolean;
+  provider_configured: boolean;
+  scheduler_enabled: boolean;
+  reasons: string[];
+}
+
+export interface SystemServiceInfo {
+  name: string;
+  available: boolean;
+  load_state: string | null;
+  active_state: string | null;
+  sub_state: string | null;
+  unit_file_state: string | null;
+  main_pid: number | null;
+  active_enter_timestamp: string | null;
+  active_exit_timestamp: string | null;
+  restarts: number | null;
+  reason: string | null;
+}
+
+export interface SystemDatabaseInfo {
+  available: boolean;
+  schema_version: number | null;
+  expected_schema_version: number;
+  size_bytes: number | null;
+  reason: string | null;
+}
+
+export interface SystemBackupLatest {
+  name: string;
+  created_at: string;
+  size_bytes: number;
+  age_seconds: number;
+  checksum_present: boolean;
+}
+
+export interface SystemBackupsInfo {
+  available: boolean;
+  status: string;
+  count: number;
+  latest: SystemBackupLatest | null;
+  stale_after_hours: number;
+  reason: string | null;
+}
+
+export interface SystemWakeWordInfo {
+  implemented: boolean;
+  enabled: boolean;
+  listening: boolean;
+  status: string;
+  reason: string;
+  candidate: string;
+  extension_point: string;
+  evaluation_document: string;
+}
+
+export interface SystemRestartInfo {
+  allowed: boolean;
+  requires_confirmation: boolean;
+  service: string;
+  reason: string;
+  manual_command: string;
+}
+
+export interface SystemStatusResponse {
+  generated_at: string;
+  stale_after_seconds: number;
+  platform: SystemPlatformInfo;
+  cpu: SystemCpuInfo;
+  memory: SystemMemoryInfo;
+  disks: SystemDiskInfo[];
+  temperature: SystemTemperatureInfo;
+  throttling: SystemThrottlingInfo;
+  network: SystemNetworkInfo;
+  backend: SystemBackendInfo;
+  service: SystemServiceInfo;
+  database: SystemDatabaseInfo;
+  backups: SystemBackupsInfo;
+  wake_word: SystemWakeWordInfo;
+  restart: SystemRestartInfo;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
@@ -1199,4 +1364,5 @@ export interface AthenaApi {
     service: GoogleServiceId,
     options?: RequestOptions,
   ): Promise<GoogleCheckResult>;
+  getSystemStatus(options?: RequestOptions): Promise<SystemStatusResponse>;
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -51,14 +52,18 @@ from backend.app.routes import (
     memories,
     productivity,
     research,
+    system,
     tools,
     voice,
 )
 from backend.app.routing import ModelRouter
 from backend.app.routing_repository import RoutingRepository
 from backend.app.search import SearchProvider, build_search_provider
+from backend.app.storage_guard import StorageMountError, ensure_storage_ready
+from backend.app.system_monitor import SystemMonitor
 from backend.app.tools import ToolContext, ToolRegistry, ToolService
 from backend.app.tools_repository import ToolApprovalsRepository
+from backend.app.wake_word import build_wake_word_detector
 from backend.app.web_research import WebFetcher
 from backend.llm import LLMProvider, build_provider
 from backend.llm.registry import ModelRegistry, ModelRegistryError
@@ -82,11 +87,16 @@ def create_app(
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
+    try:
+        ensure_storage_ready(settings)
+    except StorageMountError as exc:
+        raise RuntimeError(exc.code) from exc
     configure_logging(settings)
     logger = logging.getLogger("athena")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> Any:
+        app.state.started_at = datetime.now(timezone.utc)
         try:
             identity_config = load_identity_config(settings.identity_config_file)
         except IdentityConfigError as exc:
@@ -262,6 +272,16 @@ def create_app(
         app.state.tool_registry = tool_registry
         app.state.tools = tool_service
 
+        wake_word = build_wake_word_detector(settings)
+        system_monitor = SystemMonitor(
+            settings,
+            database,
+            started_at=app.state.started_at,
+            wake_word=wake_word,
+        )
+        app.state.wake_word = wake_word
+        app.state.system = system_monitor
+
         logger.info(
             "startup_complete",
             extra={
@@ -273,6 +293,7 @@ def create_app(
                     "search_configured": active_search_provider.is_configured,
                     "file_root_count": len(settings.file_allowed_root_paths),
                     "scheduler_enabled": settings.scheduler_enabled,
+                    "wake_word_status": wake_word.status().get("status"),
                 }
             },
         )
@@ -379,4 +400,5 @@ def create_app(
     app.include_router(files.router)
     app.include_router(tools.router)
     app.include_router(google.router)
+    app.include_router(system.router)
     return app
