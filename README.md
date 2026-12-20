@@ -1,40 +1,199 @@
 # ATHENA
 
-ATHENA is a zero-cost, local-first personal AI assistant. The stack is a React + TypeScript dashboard, a FastAPI backend, and local SQLite persistence. `AGENTS.md` and `PROJECT_SPEC.md` define the project rules and requirements.
+ATHENA is a zero-cost, local-first personal AI assistant for one user. It combines a React + TypeScript dashboard with a FastAPI backend and local SQLite persistence, designed for a laptop-first workflow with Raspberry Pi deployment constraints in mind.
 
-## Status
+ATHENA is private by default: the backend binds to `127.0.0.1`, secrets stay in a gitignored `.env` or protected credential files, external content is treated as untrusted, and state-changing tools are enforced in backend code rather than prompt instructions alone.
 
-Phase 8 — wake word, system monitoring and reliability builds on the Phase 7 backend/dashboard (chat, routing, memory, voice, tasks/reminders/briefings, research, allowlisted files, tool approvals and Google integration) with read-only host monitoring (`GET /system/status`), a System dashboard page, an opt-in storage mount guard for production startup, bounded log rotation and low-disk protection, tested SQLite backup/restore scripts, and hardened systemd unit templates. Dashboard-triggered service restarts are disabled by default and always refused by the backend (`403 restart_disabled`); restart manually over SSH. Wake-word runtime is explicitly deferred with a documented evaluation and a clean backend extension point; ATHENA does not listen to a microphone in the background. Pi deployment, systemd installation and backup/restore commands are documented for manual review in `docs/pi-deployment.md`; no Pi commands, privileged changes, systemd installation or mount/fstab/firewall/Tailscale changes were executed during implementation. Phase 8 is implemented and awaiting review; onboarding, profile/settings, Telegram, GitHub and computer control are not implemented. Earlier Phase 7 details remain in `docs/google-oauth-setup.md` and the component READMEs.
+## Features
+
+- **Streaming chat with configurable routing** — OpenAI-compatible provider adapters, a non-secret model registry restricted to free-tier models, automatic fallback with retryable/non-retryable handling, manual model selection, per-conversation overrides and one-request temporary overrides. Groq is the enabled free default; Google Gemini is optional and disabled by default.
+- **Long-term memory** — SQLite + FTS5 memory store with categories, provenance, correction history, supersession, bounded prompt injection, export and secret-like content rejection. Memories are only created on explicit user intent or user actions, never silently by the model.
+- **Push-to-talk voice** — explicit browser microphone capture, cloud STT (Groq Whisper), and browser `speechSynthesis` TTS by default with optional Groq Orpheus TTS. The same conversation engine handles text and voice; no background listening and no audio persistence.
+- **Tasks, reminders and briefings** — persisted task CRUD/search, timezone-aware reminders with at-most-once delivery recovery across restarts, and deterministic daily/weekly briefings.
+- **Source-linked web research** — Tavily or Brave search, SSRF-safe page fetching/extraction, locally stored sources, and synthesis that uses only successfully fetched sources with validated `[S#]` citations.
+- **Allowlisted file intelligence** — read-only access inside explicitly configured roots for text, Markdown, CSV/TSV, PDF, DOCX, XLSX and PPTX files, with local search, table analysis, local extractive summaries and consent-gated external summaries.
+- **Tool approval registry** — typed tools with Free / Approval / Blocked safety tiers enforced before execution. Approval tools are excluded from the model's executable tool list and require exact-argument approval; blocked tools such as shell commands can never execute.
+- **Official Google integration (disabled by default)** — OAuth 2.0 with PKCE, per-service consent, least-privilege scopes, protected token storage and safe audit logging for Gmail, Calendar, Classroom (read-only), Drive/Docs and Google Tasks. Read access is opt-in; all write features are disabled by default and require separate opt-in plus exact approval.
+- **System monitoring and reliability** — a read-only System dashboard page and `GET /system/status` endpoint for host/backend/service/database/backup health, stale/unavailable states, a production storage mount guard, bounded rotating logs with low-disk protection, tested SQLite backup/restore scripts and hardened systemd unit templates. Dashboard-triggered restart is intentionally disabled; restart manually over SSH.
+- **Wake-word extension point (runtime deferred)** — a documented `WakeWordDetector` contract and honest `deferred` status. ATHENA does not open a microphone or listen in the background.
+
+## Architecture
+
+| Layer | Technology | Responsibility |
+| --- | --- | --- |
+| Dashboard | React 19, TypeScript, Vite | Chat, voice, tasks, research, files, memory, Google, routing and system monitoring UI |
+| Backend | Python 3.11+, FastAPI, Pydantic, httpx | Authentication, conversation engine, routing, memory, tools, integrations, monitoring and backup helpers |
+| Persistence | SQLite (WAL, versioned migrations) | Conversations, messages, memories, tasks, reminders, research sources, processed documents, approvals, sessions, Google audit and app settings |
+| Deployment | systemd templates, Tailscale Serve (optional) | Unprivileged Pi service, mount-ready startup, log/disk protection and private HTTPS access for your own devices |
+
+Provider, Google, speech and search credentials live only in the backend environment or protected credential files. The dashboard never holds API keys, OAuth secrets or session secrets in browser storage.
+
+## Quick start
+
+### Requirements
+
+- Python 3.11+ with a project-local virtual environment (`.venv`)
+- Node.js `^20.19.0` or `>=22.12.0` for the dashboard
+- No paid services are required; verify current free-tier limits and data-handling terms before enabling a provider
+
+### 1. Backend setup
+
+From the repository root:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+cp .env.example .env
+.venv/bin/python scripts/hash_password.py
+```
+
+Set at least the auth password hash and one LLM provider key in `.env`. For local development with the dashboard:
+
+```dotenv
+ATHENA_HOST=127.0.0.1
+ATHENA_PORT=8000
+ATHENA_ALLOWED_ORIGINS=http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://127.0.0.1:4173
+```
+
+Start the backend:
+
+```bash
+.venv/bin/python -m backend
+```
+
+### 2. Dashboard setup
+
+In another terminal:
+
+```bash
+cd dashboard
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173` and sign in with the local password. Use the same hostname for the dashboard and API so the `SameSite=Strict` session cookie is sent (`127.0.0.1` for both, or the same Tailscale MagicDNS name for both).
+
+### Demo mode
+
+To explore the UI without a backend or provider calls:
+
+```bash
+cd dashboard
+VITE_ATHENA_DEMO_MODE=true npm run dev
+```
+
+Demo mode uses synthetic data only and clearly labels synthetic chat, Google and system metrics.
+
+## Configuration
+
+Copy `.env.example` to `.env` and fill in local values. `.env` is gitignored; never commit secrets, databases, logs, backups or build artifacts.
+
+Key configuration areas:
+
+- **Core:** `ATHENA_HOST`, `ATHENA_PORT`, `ATHENA_ALLOWED_HOSTS`, `ATHENA_ALLOWED_ORIGINS`, `ATHENA_SESSION_COOKIE_SECURE`, `ATHENA_AUTH_PASSWORD_HASH`
+- **Providers and routing:** `ATHENA_GROQ_API_KEY`, optional `ATHENA_GEMINI_API_KEY`, `ATHENA_MODELS_CONFIG_FILE`, routing attempts/cooldown
+- **Voice:** `ATHENA_VOICE_ENABLED`, STT/TTS provider settings, upload/session/recording bounds
+- **Memory/identity:** `config/identity.yaml`, memory bounds and search score
+- **Research/files:** search provider keys, `ATHENA_FILE_ALLOWED_ROOTS` (empty disables file access), parser and consent bounds
+- **Google:** `ATHENA_GOOGLE_ENABLED=false` by default, client credentials, read-service and write-feature opt-ins, consent and token-file settings
+- **Monitoring/reliability:** storage mount path and guard, backup directory/freshness, disk thresholds, log rotation limits, service name and stale threshold
+
+See `backend/README.md` for the complete setting reference, provider verification notes and API summary.
+
+## Private remote access with Tailscale
+
+For access from your own phone or laptop away from home, use private Tailscale Serve HTTPS in front of loopback services. Keep `ATHENA_HOST=127.0.0.1`, configure the exact MagicDNS hostname in `ATHENA_ALLOWED_HOSTS` and the HTTPS origins in `ATHENA_ALLOWED_ORIGINS`, set `ATHENA_SESSION_COOKIE_SECURE=true`, build the dashboard with `VITE_ATHENA_API_BASE_URL` pointing at the HTTPS API URL, and proxy both services with Tailscale Serve.
+
+Tailscale Funnel, public hosting and router port forwarding are not configured by this project. Remote microphone/voice features require HTTPS, which Tailscale Serve provides for your tailnet.
+
+## Raspberry Pi deployment and operations
+
+The intended Pi location is `/mnt/seafile/athena`, avoiding the Pi root filesystem for runtime data. The production systemd unit runs the backend as an unprivileged `athena` user, waits for `/mnt/seafile`, enables the storage mount guard, bounds restart attempts and limits writable paths.
+
+- **Manual deployment guide:** `docs/pi-deployment.md`
+- **Unit templates:** `deploy/systemd/athena.service`, optional `athena-backup.service` and `athena-backup.timer`
+- **Monitoring:** authenticated `GET /system/status` and the dashboard **System** page. Metrics come from local `/proc`/`/sys`, filesystem statistics, mountinfo and narrow fixed-argument probes. Missing data is shown as unavailable with a safe reason; nothing is estimated or fabricated.
+- **Restart policy:** dashboard-triggered restarts are disabled and the backend endpoint always refuses with `403 restart_disabled` and never runs a subprocess. Restart manually with `sudo systemctl restart athena.service`.
+- **Backup/restore:**
+
+```bash
+.venv/bin/python scripts/backup_sqlite.py \
+  --database data/athena.db \
+  --backup-dir backups \
+  --keep 14 \
+  --min-free-bytes 268435456
+
+.venv/bin/python scripts/restore_sqlite.py \
+  --backup backups/athena-YYYYMMDDTHHMMSSZ.db \
+  --target /path/to/new/athena.db
+```
+
+Backups use SQLite's online backup API, `PRAGMA integrity_check`, SHA-256 sidecars and private permissions; retention and free-space reserve are enforced. Restore verifies the checksum/integrity and only writes to a new separate path; it never overwrites an existing database.
+
+Systemd installation, Pi user/ownership setup and backup/restore commands are documented for manual review and execution. The project does not modify `/etc/fstab`, mount units, firewall rules or Tailscale ACLs.
+
+## Wake-word status
+
+Wake-word runtime is deferred. `backend/app/wake_word.py` defines the extension point, and the System page/API report `deferred` with `listening: false`. Setting `ATHENA_WAKE_WORD_ENABLED=true` does not start listening.
+
+See `docs/wake-word-evaluation.md` for the openWakeWord/alternative comparison, why browser and mobile background listening is not assumed, the native-app/dedicated-microphone requirement, and future Pi benchmark criteria.
+
+## Security and privacy
+
+- Backend defaults to loopback `127.0.0.1`; single-user password authentication uses `HttpOnly`, `SameSite=Strict` session cookies.
+- Host/Origin allowlists and CSRF-resistant state-changing requests protect local and private remote access.
+- Secrets are redacted from structured logs and never returned in API responses or frontend assets.
+- External email, calendar, web, file and Google content is untrusted data and cannot independently authorize or trigger tools.
+- Safety tiers and exact-argument approval are enforced in executable backend code immediately before tool execution.
+- Voice audio is held only for the request and is not persisted or logged; speech credentials stay server-side.
+- Google tokens live only in a protected gitignored file, never in SQLite, logs, browser storage or API responses.
+- Offline tests use temporary databases and mocked external services. Live provider, Google, Pi and hardware checks are separate, opt-in manual steps.
+
+## Testing
+
+Backend offline suite:
+
+```bash
+.venv/bin/python -m pytest backend/tests -q
+```
+
+Dashboard checks:
+
+```bash
+cd dashboard
+npm test -- --run
+npm run lint
+npm run typecheck
+npm run build
+```
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `backend/` | FastAPI backend, SQLite persistence, auth, chat/routing, memory, voice, productivity, research, file parsing, tool approvals, Google integration adapters/OAuth and Phase 8 monitoring/backup/mount-guard/wake-word extension modules |
-| `dashboard/` | Canonical React + TypeScript dashboard for chat, voice, tasks, research, files, memory, Google integrations, routing and System monitoring |
-| `config/` | Non-secret configuration and templates |
-| `data/` | Local runtime data; `memory/` and `conversations/` contents are gitignored |
-| `logs/` | Runtime logs; contents are gitignored |
-| `scripts/` | Local development and maintenance scripts, including SQLite backup/restore scripts |
-| `backups/` | Local backups; contents are gitignored |
-| `deploy/` | systemd unit templates for Pi deployment (`athena.service`, optional backup service/timer); not installed automatically |
-| `docs/` | Project documentation |
+| `backend/` | FastAPI app, routes, services, adapters, monitoring/backup/mount-guard/wake-word modules and tests |
+| `dashboard/` | Canonical React + TypeScript dashboard |
+| `config/` | Non-secret identity and model registry configuration |
+| `scripts/` | Password hashing and SQLite backup/restore scripts |
+| `deploy/` | systemd unit templates for manual Pi deployment |
+| `docs/` | Deployment, Google OAuth setup, wake-word evaluation and development layout |
+| `data/`, `logs/`, `backups/` | Local runtime data/logs/backups; contents are gitignored |
 
-The project is developed on the laptop but must respect Raspberry Pi deployment constraints. The intended Pi location is `/mnt/seafile/athena`, which avoids filling the Pi's root filesystem. Code will be copied to the Pi after development; do not assume a terminal command runs on the Pi.
+## Documentation
 
-## Local files
+- `docs/pi-deployment.md` — manual Pi deployment, mount guard, logging/disk protection, monitoring, backups and safe shutdown
+- `docs/wake-word-evaluation.md` — wake-word candidate evaluation, limitations and deferred extension point
+- `docs/google-oauth-setup.md` — Google Cloud OAuth setup, scopes and privacy notes
+- `docs/development-layout.md` — directory purposes and laptop-side vs Pi-side checks
+- `backend/README.md` — backend configuration, API reference, provider notes and tests
+- `dashboard/README.md` — dashboard setup, demo mode, scripts and API usage
+- `AGENTS.md` and `PROJECT_SPEC.md` — project rules and specification
 
-- Copy `.env.example` to `.env` and fill in local values. `.env` is gitignored; never commit secrets.
-- Do not commit databases, logs, backups, caches, or dependency/build artifacts.
-- See `docs/development-layout.md` for directory purposes and laptop-side vs Pi-side command checks.
-- For local development, start the backend on `127.0.0.1:8000`, add the exact dashboard origin (`http://127.0.0.1:5173` for dev, `http://127.0.0.1:4173` for preview) to `ATHENA_ALLOWED_ORIGINS`, then run `cd dashboard && npm install && npm run dev`. See `dashboard/README.md` for demo mode, scripts and tests.
-- For phone/laptop access over the internet without router port forwarding, use private Tailscale HTTPS (Tailscale Serve). Keep `ATHENA_HOST=127.0.0.1`, set the exact MagicDNS hostname in `ATHENA_ALLOWED_HOSTS` and the HTTPS origins in `ATHENA_ALLOWED_ORIGINS`, set `ATHENA_SESSION_COOKIE_SECURE=true`, point `VITE_ATHENA_API_BASE_URL` at the HTTPS API URL, and follow the commands in `backend/README.md` and `dashboard/README.md`. Tailscale Funnel/public exposure is not enabled and requires explicit approval.
-- Voice push-to-talk requires an explicit microphone click and a browser secure context: `http://127.0.0.1` locally or private HTTPS via Tailscale Serve on phones/laptops. Speech credentials stay in the backend `.env`; the browser holds no speech provider keys. Text chat remains available when voice providers are not configured. See `backend/README.md` and `dashboard/README.md` for voice configuration, privacy notes and manual checks.
-- The voice pipeline adds no Pi-specific audio packages or dedicated microphone requirement: capture and playback stay in the browser, and the backend forwards uploaded audio to the configured cloud STT/TTS provider. Laptop and Pi install/test commands remain in `backend/README.md` and `docs/development-layout.md`.
-- Local file intelligence is disabled until `ATHENA_FILE_ALLOWED_ROOTS` lists one or more absolute directories (separated by `os.pathsep`). Only files inside those roots are readable; original files are never modified. External document summarization requires explicit per-request consent (`confirm_external: true`) and processed-record deletion requires confirmation (`confirm: true`).
-- Web research requires a configured Tavily or Brave key for search. Opening/reading pages uses SSRF-safe public HTTP(S) checks and stores extracted text locally; synthesis uses only successfully fetched sources and treats their content as untrusted. Review the provider privacy notes in `backend/README.md` before sending search queries.
-- Google integration is disabled by default (`ATHENA_GOOGLE_ENABLED=false`). Follow `docs/google-oauth-setup.md` to create a Google Cloud **Web application** OAuth client, configure the exact HTTPS redirect URI (for example via private Tailscale Serve to the loopback backend), and set client credentials in `.env` only. Gmail, Calendar, Classroom, Drive/Docs and Google Tasks read access is opt-in per service; Classroom is read-only; all write features are disabled by default and require separate opt-in plus exact approval. Tokens are stored in a protected gitignored file, never in SQLite, logs, API responses or the browser.
-- Phase 8 system monitoring is read-only (`GET /system/status` and the dashboard System page). Missing sensors, mounts, commands or service state are shown as unavailable with safe reasons instead of estimated values. Demo mode shows clearly synthetic metrics. Service restart is disabled by default and has no backend subprocess path; use `sudo systemctl restart athena.service` over SSH manually.
-- Production Pi deployment templates live in `deploy/systemd/`. The production unit uses the unprivileged `athena` user, waits for `/mnt/seafile`, enables the storage mount guard, bounds restart attempts and limits writable paths. Read `docs/pi-deployment.md` and review every command before running anything on the Pi. Do not edit `/etc/fstab`, mount units, firewall or Tailscale ACLs as part of this project.
-- Backups are manual unless the optional timer units are installed after review: `.venv/bin/python scripts/backup_sqlite.py --database data/athena.db --backup-dir backups --keep 14 --min-free-bytes 268435456`. Restore verifies the checksum and integrity and only writes to a new separate location with `scripts/restore_sqlite.py`; it never overwrites an existing database. See `docs/pi-deployment.md` for Pi-side commands and disk/safe-shutdown guidance.
-- Wake-word runtime is deferred in Phase 8. ATHENA does not capture microphone audio in the background; `backend/app/wake_word.py` is the extension point and `docs/wake-word-evaluation.md` records the candidate comparison, browser/mobile limitations and future Pi benchmark criteria. Setting `ATHENA_WAKE_WORD_ENABLED=true` does not start listening.
+## Current limitations
+
+- Onboarding, full profile/settings, Telegram, GitHub and computer-control interfaces are not implemented.
+- Wake-word runtime is deferred; there is no background microphone listener.
+- Google write features are disabled by default and require explicit configuration and approval.
+- No local large-model inference is planned for the target hardware; inference uses verified free-tier cloud providers unless a paid option is explicitly approved.
+- The systemd templates run the backend only; the dashboard is built and served separately as documented in `dashboard/README.md`.
+- Real Pi metrics, systemd installation and Pi-side backup/restore require manual verification on the Raspberry Pi.
