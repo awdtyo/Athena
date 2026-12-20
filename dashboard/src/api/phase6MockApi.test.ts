@@ -1,0 +1,273 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MockAthenaApi } from './mockApi';
+
+const fixedNow = () => new Date('2026-12-17T10:00:00.000Z');
+
+describe('MockAthenaApi Phase 6 productivity', () => {
+  it('creates, filters, completes and archives synthetic tasks and reminders', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Demo mode must not contact the network'));
+
+    const created = await api.createTask({
+      title: 'Synthetic demo task',
+      description: 'Synthetic description',
+      priority: 'high',
+      due_at: '2026-12-18T09:00:00.000Z',
+    });
+    expect(created.title).toBe('Synthetic demo task');
+    expect(created.status).toBe('open');
+
+    const filtered = await api.listTasks({ query: 'Synthetic demo task' });
+    expect(filtered.total).toBe(1);
+    expect(filtered.tasks[0].id).toBe(created.id);
+
+    const completed = await api.completeTask(created.id);
+    expect(completed.status).toBe('done');
+    expect(completed.completed_at).not.toBeNull();
+
+    const archived = await api.archiveTask(created.id);
+    expect(archived.status).toBe('archived');
+
+    await expect(
+      api.updateTask(created.id, { title: 'Cannot edit archived' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'invalid_productivity_state',
+    });
+    await expect(api.completeTask(created.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'invalid_productivity_state',
+    });
+    await expect(
+      api.createTask({ title: 'Bad due', due_at: '2026-12-18T09:00:00' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'invalid_productivity_request',
+    });
+
+    const reminder = await api.createReminder({
+      title: 'Synthetic reminder',
+      remind_at: '2026-12-18T09:00:00.000Z',
+      timezone: 'Asia/Kolkata',
+      recurrence: 'daily',
+      task_id: created.id,
+    });
+    expect(reminder.status).toBe('pending');
+    const cancelled = await api.cancelReminder(reminder.id);
+    expect(cancelled.status).toBe('cancelled');
+
+    await expect(api.cancelReminder('reminder-3')).rejects.toMatchObject({
+      status: 409,
+      code: 'invalid_productivity_state',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('builds synthetic briefings in the requested timezone', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const daily = await api.getDailyBriefing({ timezone: 'Asia/Kolkata' });
+    expect(daily.briefing_type).toBe('daily');
+    expect(daily.timezone).toBe('Asia/Kolkata');
+    expect(daily.summary).toContain('Daily briefing');
+    expect(daily.counts.overdue_tasks).toBeGreaterThan(0);
+    expect(daily.tasks_due.length).toBeGreaterThan(0);
+
+    const weekly = await api.getWeeklyBriefing({ timezone: 'UTC' });
+    expect(weekly.briefing_type).toBe('weekly');
+    expect(weekly.timezone).toBe('UTC');
+    expect(weekly.summary).toContain('Weekly briefing');
+
+    await expect(
+      api.getDailyBriefing({ timezone: 'Not/AZone' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'invalid_productivity_request',
+    });
+  });
+});
+
+describe('MockAthenaApi Phase 6 research', () => {
+  it('keeps snippets unverified, fetches pages locally, and synthesizes only fetched sources', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const search = await api.researchSearch({
+      query: 'synthetic study methods',
+      max_results: 2,
+    });
+    expect(search.result_count).toBe(2);
+    expect(search.results.every((item) => item.status === 'unverified')).toBe(
+      true,
+    );
+    expect(search.results[0].excerpt).toBe('');
+
+    const sourceId = search.results[0].id;
+    await expect(
+      api.synthesizeResearch({ source_ids: [sourceId] }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'source_not_read',
+    });
+
+    const read = await api.researchRead(search.results[0].url);
+    expect(read.read).toBe(true);
+    expect(read.source.status).toBe('fetched');
+    expect(read.source.text).toContain('Synthetic demo page');
+
+    const synthesis = await api.synthesizeResearch({
+      question: 'What does the synthetic page say?',
+      source_ids: [sourceId],
+    });
+    expect(synthesis.grounding).toEqual({
+      only_fetched_sources_used: true,
+      untrusted_source_content: true,
+    });
+    expect(synthesis.citations).toHaveLength(1);
+    expect(synthesis.citations[0].marker).toBe('[S1]');
+    expect(synthesis.answer).toContain('[S1]');
+  });
+
+  it('rejects private URLs and reports failed fetches without claiming success', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    await expect(api.researchRead('http://127.0.0.1/admin')).rejects.toMatchObject({
+      status: 422,
+      code: 'url_not_allowed',
+    });
+    await expect(api.researchRead('http://localhost:8000/')).rejects.toMatchObject({
+      status: 422,
+      code: 'url_not_allowed',
+    });
+
+    await expect(
+      api.researchRead('https://offline.athena.invalid/missing-page'),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'fetch_failed',
+    });
+
+    const sources = await api.listResearchSources({ status: 'failed' });
+    expect(sources.sources.length).toBeGreaterThanOrEqual(1);
+    expect(sources.sources.every((item) => item.readable === false)).toBe(true);
+    expect(sources.sources.every((item) => item.text === undefined)).toBe(true);
+  });
+});
+
+describe('MockAthenaApi Phase 6 files', () => {
+  it('browses allowlisted roots, processes supported files and rejects unsafe requests', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const roots = await api.listFileRoots();
+    expect(roots.enabled).toBe(true);
+    expect(roots.roots.some((root) => !root.available)).toBe(true);
+
+    const listing = await api.listFiles({ rootId: 'root-demo-notes' });
+    expect(listing.entries.some((entry) => entry.kind === 'directory')).toBe(
+      true,
+    );
+    const reports = await api.listFiles({
+      rootId: 'root-demo-notes',
+      relativePath: 'reports',
+    });
+    const unsupported = reports.entries.find(
+      (entry) => entry.name === 'archive.zip',
+    );
+    expect(unsupported).toMatchObject({ supported: false });
+
+    await expect(
+      api.processFile({
+        root_id: 'root-demo-notes',
+        relative_path: 'reports/archive.zip',
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'unsupported_file_type' });
+
+    await expect(
+      api.processFile({
+        root_id: 'root-demo-notes',
+        relative_path: '../secret.txt',
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'file_path_not_allowed' });
+
+    await expect(
+      api.processFile({
+        root_id: 'root-demo-notes',
+        relative_path: 'reports/huge-notes.txt',
+      }),
+    ).rejects.toMatchObject({ status: 413, code: 'file_too_large' });
+
+    await expect(
+      api.listFiles({ rootId: 'root-demo-archive' }),
+    ).rejects.toMatchObject({ status: 409, code: 'file_root_unavailable' });
+
+    const processed = await api.processFile({
+      root_id: 'root-demo-notes',
+      relative_path: 'reports/budget.csv',
+    });
+    expect(processed.document.display_name).toBe('budget.csv');
+    expect(processed.document).not.toHaveProperty('extracted_text');
+
+    const detail = await api.getDocument(processed.document.id);
+    expect(detail.document.extracted_text).toContain('Books');
+    expect(detail.document.tables).toHaveLength(1);
+  });
+
+  it('requires explicit consent for external summaries and confirmation for record deletion', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const documents = await api.listDocuments();
+    expect(documents.total).toBeGreaterThanOrEqual(1);
+    expect(documents.documents[0]).not.toHaveProperty('extracted_text');
+
+    const local = await api.summarizeDocument({
+      document_id: 'demo-document-1',
+      mode: 'local',
+    });
+    expect(local.external_processing).toBe(false);
+    expect(local.sent_chars).toBe(0);
+
+    await expect(
+      api.summarizeDocument({
+        document_id: 'demo-document-1',
+        mode: 'external',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'external_processing_consent_required',
+    });
+
+    const external = await api.summarizeDocument({
+      document_id: 'demo-document-1',
+      mode: 'external',
+      confirm_external: true,
+    });
+    expect(external.external_processing).toBe(true);
+    expect(external.consent_confirmed).toBe(true);
+    expect(external.notice).toContain('no document text was sent');
+
+    const analysis = await api.analyzeDocument({
+      document_id: 'demo-document-2',
+      table_index: 0,
+      operation: 'aggregate',
+      function: 'sum',
+      column: 'amount',
+      group_by: 'category',
+    });
+    expect(analysis.operation).toBe('aggregate');
+    if (analysis.operation === 'aggregate') {
+      expect(analysis.groups.length).toBeGreaterThan(0);
+    }
+
+    await expect(
+      api.deleteDocument('demo-document-1', false),
+    ).rejects.toMatchObject({ status: 409, code: 'confirmation_required' });
+
+    const deleted = await api.deleteDocument('demo-document-1', true);
+    expect(deleted.original_file_modified).toBe(false);
+    await expect(api.getDocument('demo-document-1')).rejects.toMatchObject({
+      status: 404,
+      code: 'document_not_found',
+    });
+  });
+});

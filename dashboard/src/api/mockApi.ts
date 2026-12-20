@@ -1,6 +1,26 @@
 import type {
   AthenaApi,
+  AggregateFunction,
+  Briefing,
+  BriefingOptions,
   Conversation,
+  DocumentAnalysisResponse,
+  DocumentAnalyzeInput,
+  DocumentColumnDescription,
+  DocumentDeleteResponse,
+  DocumentDetailResponse,
+  DocumentSearchInput,
+  DocumentSearchResponse,
+  DocumentsListOptions,
+  DocumentsResponse,
+  DocumentSummarizeInput,
+  DocumentSummaryResponse,
+  FileListOptions,
+  FileListResponse,
+  FileProcessInput,
+  FileRoot,
+  FileRootsResponse,
+  FileEntry,
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
@@ -18,15 +38,38 @@ import type {
   ModelHealth,
   ModelInfo,
   ModelTestResult,
+  ProcessedDocument,
+  ProcessedDocumentDetail,
+  ProcessFileResponse,
   ProviderInfo,
   ReadyResponse,
+  Reminder,
+  ReminderCreateInput,
+  ReminderListOptions,
+  ReminderListResponse,
   RequestOptions,
+  ResearchReadResponse,
+  ResearchSearchInput,
+  ResearchSearchResponse,
+  ResearchSource,
+  ResearchSourceResponse,
+  ResearchSourcesOptions,
+  ResearchSourcesResponse,
+  ResearchStatusResponse,
+  ResearchSynthesizeInput,
+  ResearchSynthesisResponse,
   RoutingMode,
   RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
+  SupportedFileFormat,
+  TaskCreateInput,
+  TaskItem,
+  TaskListOptions,
+  TaskListResponse,
   TaskRouteInfo,
+  TaskUpdateInput,
   VoiceCancelResponse,
   VoiceStreamEvent,
 } from './types';
@@ -140,6 +183,622 @@ function syntheticReply(content: string): string {
   ].join('\n\n');
 }
 
+const MOCK_DEFAULT_TIMEZONE = 'Asia/Kolkata';
+const MOCK_TASK_STATUSES: readonly TaskItem['status'][] = [
+  'open',
+  'in_progress',
+  'done',
+  'archived',
+];
+const MOCK_TASK_PRIORITIES: readonly TaskItem['priority'][] = [
+  'low',
+  'medium',
+  'high',
+  'urgent',
+];
+const MOCK_REMINDER_RECURRENCES: readonly Reminder['recurrence'][] = [
+  'none',
+  'daily',
+  'weekly',
+  'monthly',
+];
+const MOCK_REMINDER_STATUSES: readonly Reminder['status'][] = [
+  'pending',
+  'delivered',
+  'cancelled',
+];
+const MOCK_RESEARCH_STATUSES: readonly ResearchSource['status'][] = [
+  'unverified',
+  'fetched',
+  'failed',
+];
+const MOCK_AGGREGATE_FUNCTIONS: readonly AggregateFunction[] = [
+  'count',
+  'sum',
+  'avg',
+  'min',
+  'max',
+];
+const MOCK_SUPPORTED_FORMATS: readonly SupportedFileFormat[] = [
+  { extension: '.txt', media_type: 'text/plain', parser: 'text' },
+  { extension: '.text', media_type: 'text/plain', parser: 'text' },
+  { extension: '.log', media_type: 'text/plain', parser: 'text' },
+  { extension: '.md', media_type: 'text/markdown', parser: 'markdown' },
+  { extension: '.markdown', media_type: 'text/markdown', parser: 'markdown' },
+  { extension: '.csv', media_type: 'text/csv', parser: 'csv' },
+  {
+    extension: '.tsv',
+    media_type: 'text/tab-separated-values',
+    parser: 'tsv',
+  },
+  { extension: '.pdf', media_type: 'application/pdf', parser: 'pdf' },
+  {
+    extension: '.docx',
+    media_type:
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    parser: 'docx',
+  },
+  {
+    extension: '.xlsx',
+    media_type:
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    parser: 'xlsx',
+  },
+  {
+    extension: '.pptx',
+    media_type:
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    parser: 'pptx',
+  },
+];
+const MOCK_DEFAULT_SYNTHESIS_QUESTION =
+  'Summarize the sources, compare their key findings, and note disagreements or uncertainty.';
+const MOCK_FILE_MAX_BYTES = 5 * 1024 * 1024;
+
+function mockError(status: number, code: string, message: string): ApiError {
+  return new ApiError({ status, code, message });
+}
+
+function isAwareIsoTimestamp(value: string): boolean {
+  const cleaned = value.trim();
+  if (
+    !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(
+      cleaned,
+    )
+  ) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(cleaned));
+}
+
+function parseMockAwareTimestamp(value: string, fieldName: string): number {
+  if (!isAwareIsoTimestamp(value)) {
+    throw mockError(
+      422,
+      'invalid_productivity_request',
+      `${fieldName} must be a valid ISO-8601 timestamp with a timezone offset.`,
+    );
+  }
+  return Date.parse(value);
+}
+
+function normalizeMockTimezone(value: string | null | undefined): string {
+  const candidate = (value ?? MOCK_DEFAULT_TIMEZONE).trim();
+  if (!candidate) {
+    throw mockError(
+      422,
+      'invalid_productivity_request',
+      'timezone must not be empty.',
+    );
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    throw mockError(
+      422,
+      'invalid_productivity_request',
+      'timezone must be a valid IANA timezone.',
+    );
+  }
+}
+
+function normalizeMockRelativePath(value: string): string {
+  if (typeof value !== 'string') {
+    throw mockError(422, 'invalid_file_request', 'relative_path must be text.');
+  }
+  const raw = value.trim();
+  if (!raw) {
+    return '';
+  }
+  if (
+    raw.length > 1024 ||
+    raw.includes('\0') ||
+    raw.includes('\\') ||
+    raw.startsWith('/') ||
+    raw.startsWith('~') ||
+    /^[A-Za-z]:/.test(raw)
+  ) {
+    throw mockError(
+      422,
+      'file_path_not_allowed',
+      'That file path is not allowed.',
+    );
+  }
+  const cleaned: string[] = [];
+  for (const segment of raw.split('/')) {
+    if (!segment || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      throw mockError(
+        422,
+        'file_path_not_allowed',
+        'Path traversal is not allowed.',
+      );
+    }
+    cleaned.push(segment);
+  }
+  return cleaned.join('/');
+}
+
+function mockExtensionOf(name: string): string {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) {
+    return '';
+  }
+  return name.slice(dot).toLowerCase();
+}
+
+function mockFormatFor(extension: string): SupportedFileFormat | undefined {
+  return MOCK_SUPPORTED_FORMATS.find((item) => item.extension === extension);
+}
+
+function mockNowLocalParts(ms: number, timezone: string) {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const values: Record<string, number> = {};
+  for (const part of formatter.formatToParts(new Date(ms))) {
+    if (part.type !== 'literal') {
+      values[part.type] = Number(part.value);
+    }
+  }
+  return {
+    year: values.year,
+    month: values.month,
+    day: values.day,
+    hour: values.hour,
+    minute: values.minute,
+    second: values.second,
+  };
+}
+
+function mockZonedWallTimeToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  timezone: string,
+): number {
+  const targetAsUtc = Date.UTC(year, month - 1, day, 0, 0, 0);
+  const parts = mockNowLocalParts(targetAsUtc, timezone);
+  const localAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+  );
+  return targetAsUtc - (localAsUtc - targetAsUtc);
+}
+
+function mockIsoDateLabel(year: number, month: number, day: number): string {
+  return `${year.toString().padStart(4, '0')}-${month
+    .toString()
+    .padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
+}
+
+function cloneTask(task: TaskItem): TaskItem {
+  return { ...task };
+}
+
+function cloneReminder(reminder: Reminder): Reminder {
+  return { ...reminder };
+}
+
+function publicResearchSource(source: ResearchSource): ResearchSource {
+  return {
+    id: source.id,
+    url: source.url,
+    title: source.title,
+    domain: source.domain,
+    snippet: source.snippet,
+    status: source.status,
+    readable: source.readable,
+    fetched_at: source.fetched_at,
+    content_type: source.content_type,
+    word_count: source.word_count,
+    error_code: source.error_code,
+    excerpt: source.excerpt,
+    created_at: source.created_at,
+    updated_at: source.updated_at,
+  };
+}
+
+function detailResearchSource(source: ResearchSource): ResearchSource {
+  return {
+    ...publicResearchSource(source),
+    text: source.text ?? '',
+  };
+}
+
+function cloneProcessedDocument(
+  document: ProcessedDocumentDetail,
+): ProcessedDocument {
+  return {
+    id: document.id,
+    root_id: document.root_id,
+    root_available: document.root_available,
+    relative_path: document.relative_path,
+    display_name: document.display_name,
+    extension: document.extension,
+    media_type: document.media_type,
+    size_bytes: document.size_bytes,
+    source_modified_at: document.source_modified_at,
+    word_count: document.word_count,
+    char_count: document.char_count,
+    has_text: document.has_text,
+    status: document.status,
+    metadata: { ...document.metadata },
+    warnings: [...document.warnings],
+    table_count: document.table_count,
+    table_summaries: document.table_summaries.map((item) => ({ ...item })),
+    created_at: document.created_at,
+  };
+}
+
+function cloneDocumentDetail(
+  document: ProcessedDocumentDetail,
+): ProcessedDocumentDetail {
+  return {
+    ...cloneProcessedDocument(document),
+    extracted_text: document.extracted_text,
+    excerpt: document.excerpt,
+    tables: document.tables.map((table) => ({
+      ...table,
+      columns: [...table.columns],
+      rows: table.rows.map((row) => [...row]),
+    })),
+  };
+}
+
+interface MockFileDefinition {
+  relativePath: string;
+  sizeBytes: number;
+  modifiedOffsetMs: number;
+  content: string;
+  tables?: ProcessedDocumentDetail['tables'];
+  warnings?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+function mockDemoFileDefinitions(): MockFileDefinition[] {
+  const budgetRows = [
+    ['Books', '120', 'planned'],
+    ['Software', '45', 'planned'],
+    ['Books', '30', 'purchased'],
+    ['Travel', '80', 'planned'],
+  ];
+  const budgetColumns = ['category', 'amount', 'status'];
+  const budgetTable = {
+    name: 'budget.csv',
+    columns: budgetColumns,
+    rows: budgetRows,
+    row_count: budgetRows.length,
+    column_count: budgetColumns.length,
+    truncated: false,
+  };
+  const exportRows = [
+    ['January', '100'],
+    ['February', '140'],
+    ['March', '125'],
+  ];
+  const exportColumns = ['month', 'total'];
+  const exportTable = {
+    name: 'Sheet1',
+    columns: exportColumns,
+    rows: exportRows,
+    row_count: exportRows.length,
+    column_count: exportColumns.length,
+    truncated: false,
+  };
+  const budgetContent = [
+    budgetColumns.join(','),
+    ...budgetRows.map((row) => row.join(',')),
+  ].join('\n');
+  const exportContent = [
+    exportColumns.join(','),
+    ...exportRows.map((row) => row.join(',')),
+  ].join('\n');
+  return [
+    {
+      relativePath: 'README.md',
+      sizeBytes: 512,
+      modifiedOffsetMs: -3 * 60 * 60_000,
+      content:
+        '# Synthetic demo workspace\n\nThis directory tree is generated locally in demo mode. It contains no real files, personal data, or private documents.',
+      metadata: { format: 'markdown', heading_count: 1 },
+    },
+    {
+      relativePath: 'notes/plan.md',
+      sizeBytes: 780,
+      modifiedOffsetMs: -2 * 60 * 60_000,
+      content:
+        '# Synthetic weekly plan\n\nReview the demo research notes. Organize a small study routine with two focused sessions and one short review block. This is illustrative demo content, not a real schedule.',
+      metadata: { format: 'markdown', heading_count: 1 },
+    },
+    {
+      relativePath: 'notes/ideas.txt',
+      sizeBytes: 320,
+      modifiedOffsetMs: -90 * 60_000,
+      content:
+        'Synthetic idea note: keep a short checklist and review progress at the end of each demo session.',
+      metadata: { format: 'text', line_count: 1 },
+    },
+    {
+      relativePath: 'notes/draft.docx',
+      sizeBytes: 2048,
+      modifiedOffsetMs: -45 * 60_000,
+      content:
+        'Synthetic DOCX draft about time management. It mentions planning a weekly routine, taking short breaks, and reviewing unfinished items. Some formatting in the synthetic draft is intentionally omitted.',
+      warnings: ['partial_formatting_ignored'],
+      metadata: { format: 'docx', paragraphs: 2 },
+    },
+    {
+      relativePath: 'reports/budget.csv',
+      sizeBytes: 160,
+      modifiedOffsetMs: -60 * 60_000,
+      content: budgetContent,
+      tables: [budgetTable],
+      metadata: {
+        format: 'csv',
+        row_count: budgetRows.length,
+        column_count: budgetColumns.length,
+        truncated: false,
+      },
+    },
+    {
+      relativePath: 'reports/export.xlsx',
+      sizeBytes: 4096,
+      modifiedOffsetMs: -30 * 60_000,
+      content: exportContent,
+      tables: [exportTable],
+      metadata: {
+        format: 'xlsx',
+        sheet_count: 1,
+        row_count: exportRows.length,
+        column_count: exportColumns.length,
+        truncated: false,
+      },
+    },
+    {
+      relativePath: 'reports/slides.pptx',
+      sizeBytes: 6144,
+      modifiedOffsetMs: -25 * 60_000,
+      content:
+        'Synthetic slide deck overview.\n\nSlide 1: Demo agenda.\nSlide 2: Synthetic summary points.',
+      metadata: { format: 'pptx', slides: 2 },
+    },
+    {
+      relativePath: 'reports/archive.zip',
+      sizeBytes: 2048,
+      modifiedOffsetMs: -20 * 60_000,
+      content: '',
+    },
+    {
+      relativePath: 'reports/huge-notes.txt',
+      sizeBytes: MOCK_FILE_MAX_BYTES + 1024,
+      modifiedOffsetMs: -15 * 60_000,
+      content: 'Synthetic oversized file placeholder.',
+    },
+  ];
+}
+
+const MOCK_DEMO_FILES = mockDemoFileDefinitions();
+
+function mockRelativeParent(relativePath: string): string {
+  const index = relativePath.lastIndexOf('/');
+  return index < 0 ? '' : relativePath.slice(0, index);
+}
+
+function mockDirectoryEntries(directory: string, nowMs: number): FileEntry[] {
+  const entries: FileEntry[] = [];
+  for (const definition of MOCK_DEMO_FILES) {
+    const parent = mockRelativeParent(definition.relativePath);
+    if (parent === directory) {
+      const name =
+        definition.relativePath.split('/').at(-1) ?? definition.relativePath;
+      const extension = mockExtensionOf(name);
+      const info = mockFormatFor(extension);
+      entries.push({
+        name,
+        relative_path: definition.relativePath,
+        kind: 'file',
+        extension: extension || null,
+        media_type: info?.media_type ?? null,
+        supported: Boolean(info),
+        size_bytes: definition.sizeBytes,
+        modified_at: new Date(
+          nowMs + definition.modifiedOffsetMs,
+        ).toISOString(),
+      });
+    }
+  }
+  return entries;
+}
+
+function mockSubdirectories(directory: string): string[] {
+  const prefix = directory ? `${directory}/` : '';
+  const names = new Set<string>();
+  for (const definition of MOCK_DEMO_FILES) {
+    if (!definition.relativePath.startsWith(prefix)) {
+      continue;
+    }
+    const rest = definition.relativePath.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    if (slash > 0) {
+      names.add(rest.slice(0, slash));
+    }
+  }
+  return [...names].sort();
+}
+
+function mockDirectoryExists(directory: string): boolean {
+  if (!directory) {
+    return true;
+  }
+  const prefix = `${directory}/`;
+  return MOCK_DEMO_FILES.some((item) => item.relativePath.startsWith(prefix));
+}
+
+function mockFileDefinition(relativePath: string): MockFileDefinition | null {
+  return (
+    MOCK_DEMO_FILES.find((item) => item.relativePath === relativePath) ?? null
+  );
+}
+
+function mockParseNumber(value: string): number | null {
+  const cleaned = value.trim().replace(/,/g, '');
+  if (!cleaned) {
+    return null;
+  }
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function mockResolveColumn(
+  columns: string[],
+  name: string | null | undefined,
+  fieldName: string,
+): string {
+  if (typeof name !== 'string' || !name.trim()) {
+    throw mockError(
+      422,
+      'invalid_file_request',
+      `${fieldName} must be a column name.`,
+    );
+  }
+  const target = name.trim();
+  if (columns.includes(target)) {
+    return target;
+  }
+  const match = columns.find(
+    (column) => column.toLowerCase() === target.toLowerCase(),
+  );
+  if (match) {
+    return match;
+  }
+  throw mockError(422, 'invalid_file_request', `Unknown column: ${fieldName}.`);
+}
+
+function mockFindResearchSource(
+  sources: Map<string, ResearchSource>,
+  url: string,
+): ResearchSource | null {
+  for (const source of sources.values()) {
+    if (source.url === url) {
+      return source;
+    }
+  }
+  return null;
+}
+
+function mockIsPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === '::1' ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) {
+    return false;
+  }
+  const parts = match.slice(1).map(Number);
+  if (parts.some((part) => part > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+function mockParseResearchUrl(value: string): URL {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'url must be a valid public http(s) URL.',
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'url must be a valid public http(s) URL.',
+    );
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw mockError(
+      422,
+      'url_not_allowed',
+      'Only public http(s) URLs can be read.',
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw mockError(
+      422,
+      'url_not_allowed',
+      'URLs with embedded credentials are not allowed.',
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || mockIsPrivateHost(host)) {
+    throw mockError(
+      422,
+      'url_not_allowed',
+      'Local and private network addresses are not allowed.',
+    );
+  }
+  return parsed;
+}
+
 /**
  * Isolated, in-memory adapter for UI development and tests.
  * It is only selected when VITE_ATHENA_DEMO_MODE=true and never talks to the
@@ -156,6 +815,10 @@ export class MockAthenaApi implements AthenaApi {
   private readonly memoryHistory = new Map<string, MemoryHistoryEntry[]>();
   private readonly modelHealth = new Map<string, ModelHealth>();
   private readonly customTaskRoutes = new Map<string, string[]>();
+  private readonly tasks = new Map<string, TaskItem>();
+  private readonly reminders = new Map<string, Reminder>();
+  private readonly researchSources = new Map<string, ResearchSource>();
+  private readonly documents = new Map<string, ProcessedDocumentDetail>();
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
   private routingUpdatedAt: string | null = null;
@@ -163,6 +826,10 @@ export class MockAthenaApi implements AthenaApi {
   private memorySequence = 0;
   private historySequence = 0;
   private voiceSequence = 0;
+  private taskSequence = 0;
+  private reminderSequence = 0;
+  private researchSequence = 0;
+  private documentSequence = 0;
   private readonly cancelledVoiceSessions = new Set<string>();
 
   constructor(options: MockAthenaApiOptions = {}) {
@@ -173,6 +840,7 @@ export class MockAthenaApi implements AthenaApi {
       this.modelHealth.set(key, unknownHealth(key));
     }
     this.seedDemoData();
+    this.seedPhase6Data();
   }
 
   private demoProviders(): ProviderInfo[] {
@@ -351,6 +1019,286 @@ export class MockAthenaApi implements AthenaApi {
       });
     }
     return { model: ordered, routeMode: 'auto' };
+  }
+
+  private seedPhase6Data(): void {
+    const nowMs = this.now().getTime();
+    const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+
+    const seededTasks: TaskItem[] = [
+      {
+        id: 'task-1',
+        title: 'Demo task: outline the week',
+        description:
+          'Synthetic example task used to preview priorities, due dates and briefings.',
+        status: 'open',
+        priority: 'high',
+        due_at: iso(2 * 60 * 60_000),
+        source: 'demo',
+        created_at: iso(-24 * 60 * 60_000),
+        updated_at: iso(-2 * 60 * 60_000),
+        completed_at: null,
+        archived_at: null,
+      },
+      {
+        id: 'task-2',
+        title: 'Demo task: review synthetic research notes',
+        description:
+          'Synthetic overdue task used to preview reminder and briefing states.',
+        status: 'in_progress',
+        priority: 'medium',
+        due_at: iso(-3 * 60 * 60_000),
+        source: 'demo',
+        created_at: iso(-26 * 60 * 60_000),
+        updated_at: iso(-3 * 60 * 60_000),
+        completed_at: null,
+        archived_at: null,
+      },
+      {
+        id: 'task-3',
+        title: 'Demo task: tidy demo notes',
+        description: 'Synthetic completed task used to preview completion state.',
+        status: 'done',
+        priority: 'low',
+        due_at: iso(-24 * 60 * 60_000),
+        source: 'demo',
+        created_at: iso(-30 * 60 * 60_000),
+        updated_at: iso(-2 * 60 * 60_000),
+        completed_at: iso(-2 * 60 * 60_000),
+        archived_at: null,
+      },
+      {
+        id: 'task-4',
+        title: 'Demo task: archived example',
+        description: 'Synthetic archived task. Archived tasks cannot be edited.',
+        status: 'archived',
+        priority: 'low',
+        due_at: null,
+        source: 'demo',
+        created_at: iso(-48 * 60 * 60_000),
+        updated_at: iso(-5 * 60 * 60_000),
+        completed_at: null,
+        archived_at: iso(-5 * 60 * 60_000),
+      },
+    ];
+    for (const task of seededTasks) {
+      this.tasks.set(task.id, task);
+    }
+
+    const seededReminders: Reminder[] = [
+      {
+        id: 'reminder-1',
+        title: 'Demo reminder: check the plan',
+        note: 'Synthetic reminder note for previewing upcoming reminders.',
+        remind_at: iso(60 * 60_000),
+        timezone: MOCK_DEFAULT_TIMEZONE,
+        recurrence: 'daily',
+        status: 'pending',
+        task_id: 'task-1',
+        source: 'demo',
+        created_at: iso(-2 * 60 * 60_000),
+        updated_at: iso(-2 * 60 * 60_000),
+        last_fired_at: null,
+        delivered_at: null,
+        fire_count: 0,
+      },
+      {
+        id: 'reminder-2',
+        title: 'Demo reminder: overdue follow-up',
+        note: 'Synthetic overdue reminder for briefing previews.',
+        remind_at: iso(-30 * 60_000),
+        timezone: MOCK_DEFAULT_TIMEZONE,
+        recurrence: 'none',
+        status: 'pending',
+        task_id: 'task-2',
+        source: 'demo',
+        created_at: iso(-6 * 60 * 60_000),
+        updated_at: iso(-6 * 60 * 60_000),
+        last_fired_at: null,
+        delivered_at: null,
+        fire_count: 0,
+      },
+      {
+        id: 'reminder-3',
+        title: 'Demo reminder: delivered example',
+        note: 'Synthetic delivered reminder. Delivered reminders cannot be cancelled.',
+        remind_at: iso(-4 * 60 * 60_000),
+        timezone: MOCK_DEFAULT_TIMEZONE,
+        recurrence: 'none',
+        status: 'delivered',
+        task_id: null,
+        source: 'demo',
+        created_at: iso(-10 * 60 * 60_000),
+        updated_at: iso(-4 * 60 * 60_000),
+        last_fired_at: iso(-4 * 60 * 60_000),
+        delivered_at: iso(-4 * 60 * 60_000),
+        fire_count: 1,
+      },
+      {
+        id: 'reminder-4',
+        title: 'Demo reminder: cancelled example',
+        note: 'Synthetic cancelled reminder for previewing reminder states.',
+        remind_at: iso(4 * 60 * 60_000),
+        timezone: MOCK_DEFAULT_TIMEZONE,
+        recurrence: 'weekly',
+        status: 'cancelled',
+        task_id: null,
+        source: 'demo',
+        created_at: iso(-12 * 60 * 60_000),
+        updated_at: iso(-8 * 60 * 60_000),
+        last_fired_at: null,
+        delivered_at: null,
+        fire_count: 0,
+      },
+    ];
+    for (const reminder of seededReminders) {
+      this.reminders.set(reminder.id, reminder);
+    }
+
+    const fetchedText =
+      'Synthetic demo article about focused study sessions. It suggests splitting work into short blocks, taking regular breaks, and reviewing progress at the end of a session. This text is synthetic and was not fetched from the web.';
+    const seededSources: ResearchSource[] = [
+      {
+        id: 'demo-source-1',
+        url: 'https://demo.athena.invalid/articles/focus-guide',
+        title: 'Synthetic guide: focused study sessions',
+        domain: 'demo.athena.invalid',
+        snippet: 'Synthetic snippet about short focus blocks and regular breaks.',
+        status: 'fetched',
+        readable: true,
+        fetched_at: iso(-60 * 60_000),
+        content_type: 'text/html',
+        word_count: fetchedText.split(/\s+/).length,
+        error_code: null,
+        excerpt: fetchedText.slice(0, 400),
+        created_at: iso(-70 * 60_000),
+        updated_at: iso(-60 * 60_000),
+        text: fetchedText,
+      },
+      {
+        id: 'demo-source-2',
+        url: 'https://offline.athena.invalid/notes/missing-page',
+        title: 'Synthetic unavailable page',
+        domain: 'offline.athena.invalid',
+        snippet: 'Synthetic search snippet for a page that could not be opened.',
+        status: 'failed',
+        readable: false,
+        fetched_at: null,
+        content_type: '',
+        word_count: 0,
+        error_code: 'fetch_failed',
+        excerpt: '',
+        created_at: iso(-50 * 60_000),
+        updated_at: iso(-48 * 60_000),
+      },
+      {
+        id: 'demo-source-3',
+        url: 'https://demo.athena.invalid/articles/time-blocking',
+        title: 'Synthetic overview: time blocking',
+        domain: 'demo.athena.invalid',
+        snippet:
+          'Synthetic unverified snippet. Open the page before using it as a source.',
+        status: 'unverified',
+        readable: false,
+        fetched_at: null,
+        content_type: '',
+        word_count: 0,
+        error_code: null,
+        excerpt: '',
+        created_at: iso(-40 * 60_000),
+        updated_at: iso(-40 * 60_000),
+      },
+    ];
+    for (const source of seededSources) {
+      this.researchSources.set(source.id, source);
+    }
+
+    const seededDocuments: Array<[string, number]> = [
+      ['notes/plan.md', -2 * 60 * 60_000],
+      ['reports/budget.csv', -60 * 60_000],
+      ['notes/draft.docx', -30 * 60_000],
+    ];
+    for (const [relativePath, offsetMs] of seededDocuments) {
+      const definition = mockFileDefinition(relativePath);
+      if (!definition) {
+        continue;
+      }
+      const document = this.buildMockDocument(
+        'root-demo-notes',
+        definition,
+        iso(offsetMs),
+      );
+      this.documents.set(document.id, document);
+    }
+  }
+
+  private buildMockDocument(
+    rootId: string,
+    definition: MockFileDefinition,
+    createdAt: string,
+  ): ProcessedDocumentDetail {
+    this.documentSequence += 1;
+    const extension = mockExtensionOf(definition.relativePath);
+    const info = mockFormatFor(extension);
+    if (!info) {
+      throw mockError(
+        422,
+        'unsupported_file_type',
+        'This file type is not supported.',
+      );
+    }
+    const tables = (definition.tables ?? []).map((table) => ({
+      ...table,
+      columns: [...table.columns],
+      rows: table.rows.map((row) => [...row]),
+    }));
+    const warnings = [...(definition.warnings ?? [])];
+    const content = definition.content;
+    const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+    const name =
+      definition.relativePath.split('/').at(-1) ?? definition.relativePath;
+    return {
+      id: `demo-document-${this.documentSequence}`,
+      root_id: rootId,
+      root_available: rootId === 'root-demo-notes',
+      relative_path: definition.relativePath,
+      display_name: name,
+      extension,
+      media_type: info.media_type,
+      size_bytes: definition.sizeBytes,
+      source_modified_at: new Date(
+        this.now().getTime() + definition.modifiedOffsetMs,
+      ).toISOString(),
+      word_count: words,
+      char_count: content.length,
+      has_text: content.trim().length > 0,
+      status: warnings.length > 0 ? 'processed_with_warnings' : 'processed',
+      metadata: { ...(definition.metadata ?? {}) },
+      warnings,
+      table_count: tables.length,
+      table_summaries: tables.map((table, index) => ({
+        index,
+        name: table.name,
+        row_count: table.row_count,
+        column_count: table.column_count,
+        truncated: table.truncated,
+      })),
+      created_at: createdAt,
+      extracted_text: content,
+      excerpt: content.slice(0, 400).replace(/\s+/g, ' ').trim(),
+      tables,
+    };
+  }
+
+  private mockSyntheticAttribution(taskCategory: string) {
+    return {
+      model_key: 'demo-balanced',
+      provider_id: DEMO_PROVIDER_ID,
+      model_id: 'synthetic-balanced',
+      route_mode: 'auto',
+      task_category: taskCategory,
+      fallback_used: false,
+    };
   }
 
   private seedDemoData(): void {
@@ -1428,6 +2376,1754 @@ export class MockAthenaApi implements AthenaApi {
     await abortableDelay(this.latencyMs, options.signal);
     this.cancelledVoiceSessions.add(sessionId);
     return { session_id: sessionId, cancelled: true };
+  }
+
+  async listTasks(options: TaskListOptions = {}): Promise<TaskListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const query = options.query?.trim() ?? '';
+    if (query.length > 200) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'query must be 200 characters or fewer.',
+      );
+    }
+    if (options.status && !MOCK_TASK_STATUSES.includes(options.status)) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'Unknown task status.',
+      );
+    }
+    if (options.priority && !MOCK_TASK_PRIORITIES.includes(options.priority)) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'Unknown task priority.',
+      );
+    }
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'limit must be between 1 and 100.',
+      );
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'offset must be a non-negative integer.',
+      );
+    }
+    const loweredQuery = query.toLowerCase();
+    const statusRank: Record<TaskItem['status'], number> = {
+      open: 0,
+      in_progress: 1,
+      done: 2,
+      archived: 3,
+    };
+    const filtered = [...this.tasks.values()].filter((task) => {
+      if (options.status && task.status !== options.status) {
+        return false;
+      }
+      if (options.priority && task.priority !== options.priority) {
+        return false;
+      }
+      if (
+        loweredQuery &&
+        !`${task.title}\n${task.description}`
+          .toLowerCase()
+          .includes(loweredQuery)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    filtered.sort((a, b) => {
+      const byStatus = statusRank[a.status] - statusRank[b.status];
+      if (byStatus !== 0) {
+        return byStatus;
+      }
+      if (!a.due_at && b.due_at) {
+        return 1;
+      }
+      if (a.due_at && !b.due_at) {
+        return -1;
+      }
+      const byDue = (a.due_at ?? '').localeCompare(b.due_at ?? '');
+      if (byDue !== 0) {
+        return byDue;
+      }
+      return b.updated_at.localeCompare(a.updated_at);
+    });
+    return {
+      tasks: filtered.slice(offset, offset + limit).map(cloneTask),
+      total: filtered.length,
+    };
+  }
+
+  async createTask(
+    input: TaskCreateInput,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const title = input.title.trim();
+    if (!title || title.length > 200) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'title must contain between 1 and 200 characters.',
+      );
+    }
+    const description = (input.description ?? '').trim();
+    if (description.length > 4000) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'description must be 4000 characters or fewer.',
+      );
+    }
+    const priority = input.priority ?? 'medium';
+    if (!MOCK_TASK_PRIORITIES.includes(priority)) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'Unknown task priority.',
+      );
+    }
+    let dueAt: string | null = null;
+    if (input.due_at !== undefined && input.due_at !== null) {
+      dueAt = new Date(
+        parseMockAwareTimestamp(input.due_at, 'due_at'),
+      ).toISOString();
+    }
+    this.taskSequence += 1;
+    const timestamp = this.now().toISOString();
+    const task: TaskItem = {
+      id: `demo-task-${this.taskSequence}`,
+      title,
+      description,
+      status: 'open',
+      priority,
+      due_at: dueAt,
+      source: 'user',
+      created_at: timestamp,
+      updated_at: timestamp,
+      completed_at: null,
+      archived_at: null,
+    };
+    this.tasks.set(task.id, task);
+    return cloneTask(task);
+  }
+
+  async updateTask(
+    taskId: string,
+    input: TaskUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const task = this.tasks.get(taskId);
+    if (!task) {
+      throw mockError(404, 'task_not_found', 'Record not found.');
+    }
+    const hasChanges =
+      input.title !== undefined ||
+      input.description !== undefined ||
+      input.priority !== undefined ||
+      input.due_at !== undefined ||
+      input.status !== undefined;
+    if (task.status === 'archived' && hasChanges) {
+      throw mockError(
+        409,
+        'invalid_productivity_state',
+        'Archived tasks cannot be updated.',
+      );
+    }
+    if (!hasChanges) {
+      return cloneTask(task);
+    }
+    if (input.status !== undefined) {
+      if (!MOCK_TASK_STATUSES.includes(input.status)) {
+        throw mockError(
+          422,
+          'invalid_productivity_request',
+          'Unknown task status.',
+        );
+      }
+      if (task.status === 'archived' && input.status !== 'archived') {
+        throw mockError(
+          409,
+          'invalid_productivity_state',
+          'Archived tasks cannot be restored.',
+        );
+      }
+    }
+    if (input.title !== undefined) {
+      const title = input.title.trim();
+      if (!title || title.length > 200) {
+        throw mockError(
+          422,
+          'invalid_productivity_request',
+          'title must contain between 1 and 200 characters.',
+        );
+      }
+      task.title = title;
+    }
+    if (input.description !== undefined) {
+      const description = input.description.trim();
+      if (description.length > 4000) {
+        throw mockError(
+          422,
+          'invalid_productivity_request',
+          'description must be 4000 characters or fewer.',
+        );
+      }
+      task.description = description;
+    }
+    if (input.priority !== undefined) {
+      if (!MOCK_TASK_PRIORITIES.includes(input.priority)) {
+        throw mockError(
+          422,
+          'invalid_productivity_request',
+          'Unknown task priority.',
+        );
+      }
+      task.priority = input.priority;
+    }
+    if (input.due_at !== undefined) {
+      task.due_at =
+        input.due_at === null
+          ? null
+          : new Date(
+              parseMockAwareTimestamp(input.due_at, 'due_at'),
+            ).toISOString();
+    }
+    const timestamp = this.now().toISOString();
+    if (input.status !== undefined) {
+      const status = input.status;
+      if (status === 'archived' && task.status !== 'archived') {
+        task.archived_at = timestamp;
+      }
+      if (status === 'done') {
+        task.completed_at =
+          task.status === 'done' ? task.completed_at ?? timestamp : timestamp;
+      } else {
+        task.completed_at = null;
+      }
+      task.status = status;
+    }
+    task.updated_at = timestamp;
+    return cloneTask(task);
+  }
+
+  async completeTask(
+    taskId: string,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const task = this.tasks.get(taskId);
+    if (!task) {
+      throw mockError(404, 'task_not_found', 'Record not found.');
+    }
+    if (task.status === 'archived') {
+      throw mockError(
+        409,
+        'invalid_productivity_state',
+        'Archived tasks cannot be completed.',
+      );
+    }
+    if (task.status === 'done') {
+      return cloneTask(task);
+    }
+    const timestamp = this.now().toISOString();
+    task.status = 'done';
+    task.completed_at = timestamp;
+    task.updated_at = timestamp;
+    return cloneTask(task);
+  }
+
+  async archiveTask(
+    taskId: string,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const task = this.tasks.get(taskId);
+    if (!task) {
+      throw mockError(404, 'task_not_found', 'Record not found.');
+    }
+    if (task.status === 'archived') {
+      return cloneTask(task);
+    }
+    const timestamp = this.now().toISOString();
+    task.status = 'archived';
+    task.archived_at = timestamp;
+    task.updated_at = timestamp;
+    return cloneTask(task);
+  }
+
+  async listReminders(
+    options: ReminderListOptions = {},
+  ): Promise<ReminderListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (options.status && !MOCK_REMINDER_STATUSES.includes(options.status)) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'Unknown reminder status.',
+      );
+    }
+    let beforeMs: number | null = null;
+    if (options.upcoming_before?.trim()) {
+      beforeMs = parseMockAwareTimestamp(
+        options.upcoming_before,
+        'upcoming_before',
+      );
+    }
+    const limit = options.limit ?? 100;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'limit must be between 1 and 200.',
+      );
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'offset must be a non-negative integer.',
+      );
+    }
+    const filtered = [...this.reminders.values()].filter((reminder) => {
+      if (options.status && reminder.status !== options.status) {
+        return false;
+      }
+      if (
+        beforeMs !== null &&
+        Date.parse(reminder.remind_at) > beforeMs
+      ) {
+        return false;
+      }
+      return true;
+    });
+    filtered.sort((a, b) => {
+      const byStatus =
+        (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1);
+      if (byStatus !== 0) {
+        return byStatus;
+      }
+      const byTime = a.remind_at.localeCompare(b.remind_at);
+      if (byTime !== 0) {
+        return byTime;
+      }
+      return b.updated_at.localeCompare(a.updated_at);
+    });
+    return {
+      reminders: filtered.slice(offset, offset + limit).map(cloneReminder),
+      total: filtered.length,
+    };
+  }
+
+  async createReminder(
+    input: ReminderCreateInput,
+    options: RequestOptions = {},
+  ): Promise<Reminder> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const title = input.title.trim();
+    if (!title || title.length > 200) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'title must contain between 1 and 200 characters.',
+      );
+    }
+    const note = (input.note ?? '').trim();
+    if (note.length > 2000) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'note must be 2000 characters or fewer.',
+      );
+    }
+    const remindAt = new Date(
+      parseMockAwareTimestamp(input.remind_at, 'remind_at'),
+    ).toISOString();
+    const timezone = normalizeMockTimezone(input.timezone);
+    const recurrence = input.recurrence ?? 'none';
+    if (!MOCK_REMINDER_RECURRENCES.includes(recurrence)) {
+      throw mockError(
+        422,
+        'invalid_productivity_request',
+        'Unknown reminder recurrence.',
+      );
+    }
+    let taskId: string | null = null;
+    if (input.task_id !== undefined && input.task_id !== null) {
+      if (typeof input.task_id !== 'string' || !input.task_id.trim()) {
+        throw mockError(
+          422,
+          'invalid_productivity_request',
+          'task_id must be a task identifier.',
+        );
+      }
+      taskId = input.task_id.trim();
+      if (!this.tasks.has(taskId)) {
+        throw mockError(404, 'task_not_found', 'Record not found.');
+      }
+    }
+    this.reminderSequence += 1;
+    const timestamp = this.now().toISOString();
+    const reminder: Reminder = {
+      id: `demo-reminder-${this.reminderSequence}`,
+      title,
+      note,
+      remind_at: remindAt,
+      timezone,
+      recurrence,
+      status: 'pending',
+      task_id: taskId,
+      source: 'user',
+      created_at: timestamp,
+      updated_at: timestamp,
+      last_fired_at: null,
+      delivered_at: null,
+      fire_count: 0,
+    };
+    this.reminders.set(reminder.id, reminder);
+    return cloneReminder(reminder);
+  }
+
+  async cancelReminder(
+    reminderId: string,
+    options: RequestOptions = {},
+  ): Promise<Reminder> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const reminder = this.reminders.get(reminderId);
+    if (!reminder) {
+      throw mockError(404, 'reminder_not_found', 'Record not found.');
+    }
+    if (reminder.status === 'cancelled') {
+      return cloneReminder(reminder);
+    }
+    if (reminder.status !== 'pending') {
+      throw mockError(
+        409,
+        'invalid_productivity_state',
+        'Delivered reminders cannot be cancelled.',
+      );
+    }
+    reminder.status = 'cancelled';
+    reminder.updated_at = this.now().toISOString();
+    return cloneReminder(reminder);
+  }
+
+  private buildMockBriefing(
+    briefingType: 'daily' | 'weekly',
+    timezoneName: string,
+  ): Briefing {
+    const nowMs = this.now().getTime();
+    const local = mockNowLocalParts(nowMs, timezoneName);
+    let startYear = local.year;
+    let startMonth = local.month;
+    let startDay = local.day;
+    if (briefingType === 'weekly') {
+      const localDate = new Date(
+        Date.UTC(local.year, local.month - 1, local.day),
+      );
+      const weekday = (localDate.getUTCDay() + 6) % 7;
+      const monday = new Date(
+        Date.UTC(local.year, local.month - 1, local.day - weekday),
+      );
+      startYear = monday.getUTCFullYear();
+      startMonth = monday.getUTCMonth() + 1;
+      startDay = monday.getUTCDate();
+    }
+    const periodStartMs = mockZonedWallTimeToUtcMs(
+      startYear,
+      startMonth,
+      startDay,
+      timezoneName,
+    );
+    const periodEndMs =
+      periodStartMs + (briefingType === 'daily' ? 1 : 7) * 24 * 60 * 60_000;
+    const periodStart = new Date(periodStartMs).toISOString();
+    const periodEnd = new Date(periodEndMs).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const tasks = [...this.tasks.values()];
+    const reminders = [...this.reminders.values()];
+    const activeTasks = tasks.filter(
+      (task) => task.status === 'open' || task.status === 'in_progress',
+    );
+    const dueMs = (value: string | null): number | null => {
+      if (!value) {
+        return null;
+      }
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+    const overdueTasks = activeTasks
+      .filter((task) => {
+        const due = dueMs(task.due_at);
+        return due !== null && due < nowMs;
+      })
+      .sort((a, b) => (a.due_at ?? '').localeCompare(b.due_at ?? ''));
+    const tasksDue = activeTasks
+      .filter((task) => {
+        const due = dueMs(task.due_at);
+        return due !== null && due >= periodStartMs && due < periodEndMs;
+      })
+      .sort((a, b) => (a.due_at ?? '').localeCompare(b.due_at ?? ''));
+    const tasksCompleted = tasks
+      .filter((task) => {
+        if (task.status !== 'done' || !task.completed_at) {
+          return false;
+        }
+        const completed = dueMs(task.completed_at);
+        return (
+          completed !== null &&
+          completed >= periodStartMs &&
+          completed < periodEndMs
+        );
+      })
+      .sort((a, b) =>
+        (b.completed_at ?? '').localeCompare(a.completed_at ?? ''),
+      );
+    const unscheduledTasks = activeTasks.filter(
+      (task) => dueMs(task.due_at) === null,
+    );
+    const pendingReminders = reminders.filter(
+      (reminder) => reminder.status === 'pending',
+    );
+    const overdueReminders = pendingReminders
+      .filter((reminder) => Date.parse(reminder.remind_at) < nowMs)
+      .sort((a, b) => a.remind_at.localeCompare(b.remind_at));
+    const upcomingReminders = pendingReminders
+      .filter((reminder) => {
+        const remindAt = Date.parse(reminder.remind_at);
+        return remindAt >= periodStartMs && remindAt < periodEndMs;
+      })
+      .sort((a, b) => a.remind_at.localeCompare(b.remind_at));
+
+    const label = briefingType === 'daily' ? 'Daily' : 'Weekly';
+    const summary =
+      `${label} briefing for ${mockIsoDateLabel(local.year, local.month, local.day)} (${timezoneName}): ` +
+      `${overdueTasks.length} overdue task(s), ` +
+      `${tasksDue.length} due this ${briefingType === 'daily' ? 'day' : 'week'}, ` +
+      `${tasksCompleted.length} completed, ` +
+      `${upcomingReminders.length} upcoming reminder(s), ` +
+      `${overdueReminders.length} overdue reminder(s).`;
+    return {
+      briefing_type: briefingType,
+      timezone: timezoneName,
+      period_start: periodStart,
+      period_end: periodEnd,
+      generated_at: nowIso,
+      summary,
+      counts: {
+        active_tasks: activeTasks.length,
+        due_in_period: tasksDue.length,
+        overdue_tasks: overdueTasks.length,
+        completed_in_period: tasksCompleted.length,
+        unscheduled_tasks: unscheduledTasks.length,
+        upcoming_reminders: upcomingReminders.length,
+        overdue_reminders: overdueReminders.length,
+      },
+      overdue_tasks: overdueTasks.map(cloneTask),
+      tasks_due: tasksDue.map(cloneTask),
+      tasks_completed: tasksCompleted.map(cloneTask),
+      upcoming_reminders: upcomingReminders.map(cloneReminder),
+      overdue_reminders: overdueReminders.map(cloneReminder),
+    };
+  }
+
+  async getDailyBriefing(options: BriefingOptions = {}): Promise<Briefing> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const timezone = normalizeMockTimezone(options.timezone);
+    return this.buildMockBriefing('daily', timezone);
+  }
+
+  async getWeeklyBriefing(options: BriefingOptions = {}): Promise<Briefing> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const timezone = normalizeMockTimezone(options.timezone);
+    return this.buildMockBriefing('weekly', timezone);
+  }
+
+  async getResearchStatus(
+    options: RequestOptions = {},
+  ): Promise<ResearchStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const counts = { unverified: 0, fetched: 0, failed: 0 };
+    for (const source of this.researchSources.values()) {
+      counts[source.status] += 1;
+    }
+    return {
+      provider: 'tavily',
+      configured: true,
+      privacy_note:
+        'Demo mode: no search provider is contacted. In live mode, search queries are sent to the configured search provider.',
+      search_max_results: 5,
+      counts: {
+        unverified: counts.unverified,
+        fetched: counts.fetched,
+        failed: counts.failed,
+        total: counts.unverified + counts.fetched + counts.failed,
+      },
+      notice:
+        'Demo mode: synthetic research data only. No external provider or webpage is contacted.',
+    };
+  }
+
+  async researchSearch(
+    input: ResearchSearchInput,
+    options: RequestOptions = {},
+  ): Promise<ResearchSearchResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const query = input.query.trim();
+    if (!query || query.length > 500) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'query must contain between 1 and 500 characters.',
+      );
+    }
+    const maxResults = input.max_results ?? 5;
+    if (
+      !Number.isInteger(maxResults) ||
+      maxResults < 1 ||
+      maxResults > 10
+    ) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'max_results must be between 1 and 10.',
+      );
+    }
+    const slug =
+      query
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'query';
+    const timestamp = this.now().toISOString();
+    const results: ResearchSource[] = [];
+    for (let index = 0; index < maxResults; index += 1) {
+      this.researchSequence += 1;
+      const source: ResearchSource = {
+        id: `demo-research-${this.researchSequence}`,
+        url: `https://demo.athena.invalid/search/${slug}/${index + 1}`,
+        title: `Synthetic result ${index + 1} for: ${query}`.slice(0, 160),
+        domain: 'demo.athena.invalid',
+        snippet: `Synthetic demo snippet for “${query}”. Open this page to mark it fetched; search snippets stay unverified.`,
+        status: 'unverified',
+        readable: false,
+        fetched_at: null,
+        content_type: '',
+        word_count: 0,
+        error_code: null,
+        excerpt: '',
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+      this.researchSources.set(source.id, source);
+      results.push(source);
+    }
+    return {
+      query,
+      provider: 'tavily',
+      privacy_note:
+        'Demo mode: no search provider is contacted. In live mode, search queries are sent to the configured search provider.',
+      result_count: results.length,
+      results: results.map(publicResearchSource),
+      notice:
+        'Synthetic demo search results are snippets only and remain unverified until each page is opened.',
+    };
+  }
+
+  async researchRead(
+    url: string,
+    options: RequestOptions = {},
+  ): Promise<ResearchReadResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const parsed = mockParseResearchUrl(url);
+    const normalized = parsed.toString();
+    const rawUrl = url.trim();
+    const existing =
+      mockFindResearchSource(this.researchSources, rawUrl) ??
+      mockFindResearchSource(this.researchSources, normalized);
+    const sourceUrl = existing?.url ?? normalized;
+    const domain = parsed.hostname.toLowerCase();
+    const host = domain;
+    const path = parsed.pathname.toLowerCase();
+    const timestamp = this.now().toISOString();
+    if (
+      host.startsWith('offline.') ||
+      host.includes('fail') ||
+      path.includes('/fail')
+    ) {
+      let source = existing;
+      if (!source) {
+        this.researchSequence += 1;
+        source = {
+          id: `demo-research-${this.researchSequence}`,
+          url: sourceUrl,
+          title: '',
+          domain,
+          snippet: '',
+          status: 'unverified',
+          readable: false,
+          fetched_at: null,
+          content_type: '',
+          word_count: 0,
+          error_code: null,
+          excerpt: '',
+          created_at: timestamp,
+          updated_at: timestamp,
+        };
+      }
+      source.status = 'failed';
+      source.readable = false;
+      source.fetched_at = null;
+      source.error_code = 'fetch_failed';
+      source.updated_at = timestamp;
+      delete source.text;
+      this.researchSources.set(source.id, source);
+      throw mockError(
+        502,
+        'fetch_failed',
+        'The webpage could not be fetched in demo mode.',
+      );
+    }
+    const title =
+      existing?.title?.trim() ||
+      `Synthetic page: ${decodeURIComponent(
+        parsed.pathname.split('/').filter(Boolean).at(-1) ?? domain,
+      ).slice(0, 120)}`;
+    const excerptText =
+      `Synthetic demo page extracted from ${sourceUrl}. ` +
+      'This is placeholder untrusted source content created locally in demo mode; ' +
+      'it contains no real-world claims. It can be cited in synthetic synthesis ' +
+      'after it is marked fetched.';
+    let source: ResearchSource;
+    if (existing) {
+      source = existing;
+    } else {
+      this.researchSequence += 1;
+      source = {
+        id: `demo-research-${this.researchSequence}`,
+        url: sourceUrl,
+        title,
+        domain,
+        snippet: `Synthetic snippet for ${domain}.`,
+        status: 'unverified',
+        readable: false,
+        fetched_at: null,
+        content_type: '',
+        word_count: 0,
+        error_code: null,
+        excerpt: '',
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+    }
+    source.title = source.title.trim() || title;
+    source.domain = domain;
+    source.status = 'fetched';
+    source.readable = true;
+    source.fetched_at = timestamp;
+    source.content_type = 'text/html';
+    source.text = excerptText;
+    source.word_count = excerptText.split(/\s+/).length;
+    source.error_code = null;
+    source.excerpt = excerptText.slice(0, 400);
+    source.updated_at = timestamp;
+    this.researchSources.set(source.id, source);
+    const payload: ResearchSource = {
+      ...detailResearchSource(source),
+      final_url: sourceUrl,
+      truncated: false,
+    };
+    return {
+      read: true,
+      source: payload,
+      final_url: sourceUrl,
+      truncated: false,
+    };
+  }
+
+  async listResearchSources(
+    options: ResearchSourcesOptions = {},
+  ): Promise<ResearchSourcesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (
+      options.status &&
+      !MOCK_RESEARCH_STATUSES.includes(options.status)
+    ) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'Unknown source status.',
+      );
+    }
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'limit must be between 1 and 200.',
+      );
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'offset must be a non-negative integer.',
+      );
+    }
+    const filtered = [...this.researchSources.values()].filter(
+      (source) => !options.status || source.status === options.status,
+    );
+    filtered.sort((a, b) =>
+      (b.updated_at ?? '').localeCompare(a.updated_at ?? ''),
+    );
+    return {
+      sources: filtered
+        .slice(offset, offset + limit)
+        .map(publicResearchSource),
+      total: filtered.length,
+    };
+  }
+
+  async getResearchSource(
+    sourceId: string,
+    options: RequestOptions = {},
+  ): Promise<ResearchSourceResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const cleaned = sourceId.trim();
+    if (!cleaned) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'source_id must be a non-empty string.',
+      );
+    }
+    const source = this.researchSources.get(cleaned);
+    if (!source) {
+      throw mockError(
+        404,
+        'research_source_not_found',
+        'Research source not found.',
+      );
+    }
+    return { source: detailResearchSource(source) };
+  }
+
+  async synthesizeResearch(
+    input: ResearchSynthesizeInput,
+    options: RequestOptions = {},
+  ): Promise<ResearchSynthesisResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    let question: string;
+    if (input.question === undefined || input.question === null) {
+      question = MOCK_DEFAULT_SYNTHESIS_QUESTION;
+    } else {
+      question = input.question.trim() || MOCK_DEFAULT_SYNTHESIS_QUESTION;
+    }
+    if (question.length > 2000) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'question must be 2000 characters or fewer.',
+      );
+    }
+    if (!Array.isArray(input.source_ids) || input.source_ids.length === 0) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'source_ids must contain at least one source identifier.',
+      );
+    }
+    if (input.source_ids.length > 10) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'At most 10 sources can be synthesized at once.',
+      );
+    }
+    const orderedIds: string[] = [];
+    for (const rawId of input.source_ids) {
+      if (typeof rawId !== 'string' || !rawId.trim()) {
+        throw mockError(
+          422,
+          'invalid_research_request',
+          'source_ids must contain non-empty strings.',
+        );
+      }
+      const cleaned = rawId.trim();
+      if (!orderedIds.includes(cleaned)) {
+        orderedIds.push(cleaned);
+      }
+    }
+    const sources: ResearchSource[] = [];
+    let notRead = false;
+    for (const sourceId of orderedIds) {
+      const source = this.researchSources.get(sourceId);
+      if (!source) {
+        throw mockError(
+          404,
+          'research_source_not_found',
+          'Research source not found.',
+        );
+      }
+      if (source.status !== 'fetched' || !source.text?.trim()) {
+        notRead = true;
+        continue;
+      }
+      sources.push(source);
+    }
+    if (notRead || sources.length === 0) {
+      throw mockError(
+        422,
+        'source_not_read',
+        'Only sources that were successfully fetched and extracted can be synthesized. Open unverified sources first.',
+      );
+    }
+    const citations = sources.map((source, index) => ({
+      marker: `[S${index + 1}]`,
+      source_id: source.id,
+      url: source.url,
+      title: source.title || source.url,
+    }));
+    const answerParts = sources.map((source, index) => {
+      const firstSentence =
+        source.text?.split(/(?<=[.!?])\s+|\n+/)[0]?.trim() ||
+        source.excerpt ||
+        'No excerpt available.';
+      return `Synthetic demo finding from ${source.title || source.domain}: ${firstSentence} [S${index + 1}]`;
+    });
+    const answer = `Synthetic synthesis generated locally in demo mode; no live model was contacted. ${answerParts.join(' ')}`;
+    return {
+      question,
+      answer,
+      sources: sources.map(publicResearchSource),
+      citations,
+      invalid_citations: [],
+      warnings: [
+        'Demo mode: synthetic synthesis only. Review source pages directly in live mode.',
+      ],
+      attribution: this.mockSyntheticAttribution('research_analysis'),
+      grounding: {
+        only_fetched_sources_used: true,
+        untrusted_source_content: true,
+      },
+    };
+  }
+
+  private requireMockFileRoot(rootId: string): {
+    id: string;
+    available: boolean;
+  } {
+    const id = typeof rootId === 'string' ? rootId.trim() : '';
+    if (!id) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'root_id must be a non-empty string.',
+      );
+    }
+    if (id === 'root-demo-notes') {
+      return { id, available: true };
+    }
+    if (id === 'root-demo-archive') {
+      return { id, available: false };
+    }
+    throw mockError(
+      404,
+      'file_root_not_found',
+      'Approved file root not found.',
+    );
+  }
+
+  private requireMockDocument(documentId: string): ProcessedDocumentDetail {
+    const cleaned = typeof documentId === 'string' ? documentId.trim() : '';
+    if (!cleaned) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'document_id must be a non-empty string.',
+      );
+    }
+    const document = this.documents.get(cleaned);
+    if (!document) {
+      throw mockError(
+        404,
+        'document_not_found',
+        'Processed document not found.',
+      );
+    }
+    return document;
+  }
+
+  async listFileRoots(
+    options: RequestOptions = {},
+  ): Promise<FileRootsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const roots: FileRoot[] = [
+      {
+        id: 'root-demo-notes',
+        label: 'Demo notes (synthetic)',
+        available: true,
+      },
+      {
+        id: 'root-demo-archive',
+        label: 'Demo archive (synthetic, offline)',
+        available: false,
+      },
+    ];
+    return {
+      enabled: true,
+      roots,
+      supported_formats: MOCK_SUPPORTED_FORMATS.map((item) => ({ ...item })),
+      notice:
+        'Demo mode: this is a synthetic file tree. No local filesystem paths or real files are read.',
+    };
+  }
+
+  async listFiles(options: FileListOptions): Promise<FileListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const root = this.requireMockFileRoot(options.rootId);
+    if (!root.available) {
+      throw mockError(
+        409,
+        'file_root_unavailable',
+        'Approved file root is not available.',
+      );
+    }
+    const relativePath = normalizeMockRelativePath(options.relativePath ?? '');
+    const limit = options.limit ?? 200;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'limit must be between 1 and 500.',
+      );
+    }
+    if (mockFileDefinition(relativePath)) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'The requested path is not a directory.',
+      );
+    }
+    if (!mockDirectoryExists(relativePath)) {
+      throw mockError(
+        404,
+        'file_not_found',
+        'File not found inside the approved root.',
+      );
+    }
+    const entries: FileEntry[] = [
+      ...mockSubdirectories(relativePath).map((name) => ({
+        name,
+        relative_path: relativePath ? `${relativePath}/${name}` : name,
+        kind: 'directory' as const,
+        extension: null,
+        media_type: null,
+        supported: false,
+        size_bytes: null,
+        modified_at: null,
+      })),
+      ...mockDirectoryEntries(relativePath, this.now().getTime()),
+    ];
+    entries.sort((a, b) => {
+      const byKind =
+        (a.kind === 'directory' ? 0 : 1) - (b.kind === 'directory' ? 0 : 1);
+      if (byKind !== 0) {
+        return byKind;
+      }
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    });
+    return {
+      root_id: root.id,
+      relative_path: relativePath,
+      entries: entries.slice(0, limit),
+      truncated: entries.length > limit,
+    };
+  }
+
+  async processFile(
+    input: FileProcessInput,
+    options: RequestOptions = {},
+  ): Promise<ProcessFileResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const root = this.requireMockFileRoot(input.root_id);
+    if (!root.available) {
+      throw mockError(
+        409,
+        'file_root_unavailable',
+        'Approved file root is not available.',
+      );
+    }
+    const relativePath = normalizeMockRelativePath(input.relative_path);
+    if (!relativePath) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'relative_path must point to a file.',
+      );
+    }
+    const definition = mockFileDefinition(relativePath);
+    if (!definition) {
+      throw mockError(
+        404,
+        'file_not_found',
+        'File not found inside the approved root.',
+      );
+    }
+    const name =
+      definition.relativePath.split('/').at(-1) ?? definition.relativePath;
+    const extension = mockExtensionOf(name);
+    if (!mockFormatFor(extension)) {
+      throw mockError(
+        422,
+        'unsupported_file_type',
+        'This file type is not supported.',
+      );
+    }
+    if (definition.sizeBytes > MOCK_FILE_MAX_BYTES) {
+      throw mockError(
+        413,
+        'file_too_large',
+        'The file exceeds the configured size limit.',
+      );
+    }
+    const document = this.buildMockDocument(
+      root.id,
+      definition,
+      this.now().toISOString(),
+    );
+    this.documents.set(document.id, document);
+    return { document: cloneProcessedDocument(document) };
+  }
+
+  async listDocuments(
+    options: DocumentsListOptions = {},
+  ): Promise<DocumentsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    let cleanRoot: string | null = null;
+    if (options.rootId !== undefined) {
+      const candidate =
+        typeof options.rootId === 'string' ? options.rootId.trim() : '';
+      if (!candidate) {
+        throw mockError(
+          422,
+          'invalid_file_request',
+          'root_id must be a non-empty string.',
+        );
+      }
+      this.requireMockFileRoot(candidate);
+      cleanRoot = candidate;
+    }
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'limit must be between 1 and 100.',
+      );
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'offset must be a non-negative integer.',
+      );
+    }
+    const filtered = [...this.documents.values()]
+      .filter((document) => !cleanRoot || document.root_id === cleanRoot)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return {
+      documents: filtered
+        .slice(offset, offset + limit)
+        .map(cloneProcessedDocument),
+      total: filtered.length,
+    };
+  }
+
+  async getDocument(
+    documentId: string,
+    options: RequestOptions = {},
+  ): Promise<DocumentDetailResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const document = this.requireMockDocument(documentId);
+    return { document: cloneDocumentDetail(document) };
+  }
+
+  async searchDocuments(
+    input: DocumentSearchInput,
+    options: RequestOptions = {},
+  ): Promise<DocumentSearchResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const cleanedQuery = input.query.trim().split(/\s+/).join(' ');
+    if (!cleanedQuery) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'query must not be empty.',
+      );
+    }
+    if (cleanedQuery.length > 500) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'query must be 500 characters or fewer.',
+      );
+    }
+    const limit = input.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'limit must be a positive integer.',
+      );
+    }
+    const effectiveLimit = Math.min(limit, 100);
+    const tokens = cleanedQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    let records: ProcessedDocumentDetail[];
+    if (input.document_ids !== undefined && input.document_ids !== null) {
+      if (
+        !Array.isArray(input.document_ids) ||
+        input.document_ids.length === 0
+      ) {
+        throw mockError(
+          422,
+          'invalid_file_request',
+          'document_ids must be a non-empty list of identifiers.',
+        );
+      }
+      if (input.document_ids.length > 50) {
+        throw mockError(
+          422,
+          'invalid_file_request',
+          'Too many document_ids.',
+        );
+      }
+      records = [];
+      const seen = new Set<string>();
+      for (const rawId of input.document_ids) {
+        if (typeof rawId !== 'string' || !rawId.trim()) {
+          throw mockError(
+            422,
+            'invalid_file_request',
+            'document_ids must contain non-empty strings.',
+          );
+        }
+        const id = rawId.trim();
+        if (seen.has(id)) {
+          continue;
+        }
+        seen.add(id);
+        records.push(this.requireMockDocument(id));
+      }
+    } else {
+      records = [...this.documents.values()];
+    }
+    const loweredQuery = cleanedQuery.toLowerCase();
+    const results: DocumentSearchResponse['results'] = [];
+    for (const document of records) {
+      const text = document.extracted_text;
+      if (!text) {
+        continue;
+      }
+      const lowered = text.toLowerCase();
+      const counts = tokens.map((token) => lowered.split(token).length - 1);
+      if (counts.some((count) => count === 0)) {
+        continue;
+      }
+      const score =
+        counts.reduce((sum, count) => sum + count, 0) +
+        (lowered.split(loweredQuery).length - 1);
+      const positions = tokens
+        .map((token) => lowered.indexOf(token))
+        .filter((position) => position >= 0);
+      const firstPos = Math.min(...positions);
+      const start = Math.max(0, firstPos - 120);
+      const end = Math.min(text.length, firstPos + 280);
+      let snippet = text.slice(start, end).split(/\s+/).join(' ').trim();
+      if (start > 0) {
+        snippet = `... ${snippet}`;
+      }
+      if (end < text.length) {
+        snippet = `${snippet} ...`;
+      }
+      results.push({
+        document_id: document.id,
+        display_name: document.display_name,
+        relative_path: document.relative_path,
+        root_id: document.root_id,
+        extension: document.extension,
+        snippet,
+        offset: start,
+        score,
+        matched_terms: tokens,
+        created_at: document.created_at,
+      });
+    }
+    results.sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.created_at ?? '').localeCompare(a.created_at ?? ''),
+    );
+    return {
+      query: cleanedQuery,
+      count: results.slice(0, effectiveLimit).length,
+      total_matches: results.length,
+      results: results.slice(0, effectiveLimit),
+    };
+  }
+
+  async analyzeDocument(
+    input: DocumentAnalyzeInput,
+    options: RequestOptions = {},
+  ): Promise<DocumentAnalysisResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const operation = input.operation ?? 'describe';
+    if (
+      operation !== 'preview' &&
+      operation !== 'describe' &&
+      operation !== 'aggregate'
+    ) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'Unknown analysis operation.',
+      );
+    }
+    const tableIndex = input.table_index ?? 0;
+    if (!Number.isInteger(tableIndex) || tableIndex < 0) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'table_index must be a non-negative integer.',
+      );
+    }
+    const document = this.requireMockDocument(input.document_id);
+    if (document.tables.length === 0) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'This processed document has no extracted tables.',
+      );
+    }
+    if (tableIndex >= document.tables.length) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'table_index is out of range.',
+      );
+    }
+    const table = document.tables[tableIndex];
+    const columns = [...table.columns];
+    const rows = table.rows.map((row) => [...row]);
+    const base = {
+      document_id: document.id,
+      display_name: document.display_name,
+      table_index: tableIndex,
+      table_name: table.name || `Table ${tableIndex + 1}`,
+      columns,
+      row_count: rows.length,
+      column_count: columns.length,
+      table_truncated: table.truncated,
+    };
+    if (operation === 'preview') {
+      const limit = input.limit ?? 20;
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw mockError(
+          422,
+          'invalid_file_request',
+          'limit must be a positive integer.',
+        );
+      }
+      const selected = rows.slice(0, Math.min(limit, 100));
+      return {
+        ...base,
+        operation: 'preview',
+        rows: selected,
+        returned_rows: selected.length,
+      };
+    }
+    if (operation === 'describe') {
+      const isoDatePattern = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}.*)?$/;
+      const descriptions: DocumentColumnDescription[] = columns.map(
+        (name, index) => {
+          const values = rows
+            .filter((row) => index < row.length)
+            .map((row) => row[index]);
+          const nonEmpty = values.filter((value) => value.trim());
+          const numericValues: number[] = [];
+          for (const value of nonEmpty) {
+            const parsed = mockParseNumber(value);
+            if (parsed !== null) {
+              numericValues.push(parsed);
+            }
+          }
+          let inferred = 'text';
+          if (nonEmpty.length === 0) {
+            inferred = 'empty';
+          } else if (numericValues.length === nonEmpty.length) {
+            inferred = 'number';
+          } else if (
+            nonEmpty.every((value) => isoDatePattern.test(value.trim()))
+          ) {
+            inferred = 'date';
+          } else if (numericValues.length > 0) {
+            inferred = 'mixed';
+          }
+          const counts = new Map<string, number>();
+          for (const value of nonEmpty) {
+            counts.set(value, (counts.get(value) ?? 0) + 1);
+          }
+          const topValues = [...counts.entries()]
+            .sort(
+              (a, b) =>
+                b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
+            )
+            .slice(0, 5)
+            .map(([value, count]) => ({ value, count }));
+          let min: number | string | null = null;
+          let max: number | string | null = null;
+          let mean: number | null = null;
+          if (inferred === 'number' && numericValues.length > 0) {
+            min = Math.min(...numericValues);
+            max = Math.max(...numericValues);
+            mean =
+              numericValues.reduce((sum, value) => sum + value, 0) /
+              numericValues.length;
+          } else if (inferred === 'date' && nonEmpty.length > 0) {
+            const sorted = nonEmpty.map((value) => value.trim()).sort();
+            min = sorted[0];
+            max = sorted.at(-1) ?? sorted[0];
+          }
+          return {
+            name,
+            inferred_type: inferred,
+            non_empty: nonEmpty.length,
+            empty: values.length - nonEmpty.length,
+            unique_count: counts.size,
+            top_values: topValues,
+            min,
+            max,
+            mean,
+          };
+        },
+      );
+      return { ...base, operation: 'describe', descriptions };
+    }
+    const aggregateFunction = input.function ?? 'count';
+    if (!MOCK_AGGREGATE_FUNCTIONS.includes(aggregateFunction)) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'Unknown aggregate function.',
+      );
+    }
+    const rawFilterColumn = input.filter_column ?? null;
+    const rawFilterValue = input.filter_value ?? null;
+    let cleanFilterColumn: string | null = null;
+    let cleanFilterValue: string | null = null;
+    if (rawFilterColumn !== null || rawFilterValue !== null) {
+      if (rawFilterColumn === null || rawFilterValue === null) {
+        throw mockError(
+          422,
+          'invalid_file_request',
+          'filter_column and filter_value must be provided together.',
+        );
+      }
+      cleanFilterColumn = mockResolveColumn(
+        columns,
+        rawFilterColumn,
+        'filter_column',
+      );
+      if (
+        (typeof rawFilterValue !== 'string' &&
+          typeof rawFilterValue !== 'number') ||
+        (typeof rawFilterValue === 'number' &&
+          !Number.isFinite(rawFilterValue))
+      ) {
+        throw mockError(
+          422,
+          'invalid_file_request',
+          'filter_value must be a scalar value.',
+        );
+      }
+      cleanFilterValue = String(rawFilterValue).trim().toLowerCase();
+    }
+    const cleanGroupBy =
+      input.group_by !== undefined && input.group_by !== null
+        ? mockResolveColumn(columns, input.group_by, 'group_by')
+        : null;
+    const cleanColumn =
+      input.column !== undefined && input.column !== null
+        ? mockResolveColumn(columns, input.column, 'column')
+        : null;
+    if (aggregateFunction !== 'count' && cleanColumn === null) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        `column is required for the ${aggregateFunction} aggregate function.`,
+      );
+    }
+    let filteredRows = rows;
+    if (cleanFilterColumn !== null && cleanFilterValue !== null) {
+      const filterIndex = columns.indexOf(cleanFilterColumn);
+      filteredRows = rows.filter(
+        (row) =>
+          filterIndex < row.length &&
+          row[filterIndex].trim().toLowerCase() === cleanFilterValue,
+      );
+    }
+    const groups = new Map<string, string[][]>();
+    if (cleanGroupBy !== null) {
+      const groupIndex = columns.indexOf(cleanGroupBy);
+      for (const row of filteredRows) {
+        const key = groupIndex < row.length ? row[groupIndex] : '';
+        const existing = groups.get(key) ?? [];
+        existing.push(row);
+        groups.set(key, existing);
+      }
+    } else {
+      groups.set('__all__', filteredRows);
+    }
+    const aggregateGroups = [...groups.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([key, groupRows]) => {
+        let value: number | null = null;
+        let skipped = 0;
+        if (aggregateFunction === 'count') {
+          if (cleanColumn === null) {
+            value = groupRows.length;
+          } else {
+            const index = columns.indexOf(cleanColumn);
+            value = groupRows.filter(
+              (row) => index < row.length && row[index].trim(),
+            ).length;
+          }
+        } else {
+          const index = columns.indexOf(cleanColumn ?? '');
+          const numericValues: number[] = [];
+          for (const row of groupRows) {
+            const cell = index < row.length ? row[index] : '';
+            if (!cell.trim()) {
+              continue;
+            }
+            const parsed = mockParseNumber(cell);
+            if (parsed === null) {
+              skipped += 1;
+            } else {
+              numericValues.push(parsed);
+            }
+          }
+          if (numericValues.length > 0) {
+            if (aggregateFunction === 'sum') {
+              value = numericValues.reduce((sum, item) => sum + item, 0);
+            } else if (aggregateFunction === 'avg') {
+              value =
+                numericValues.reduce((sum, item) => sum + item, 0) /
+                numericValues.length;
+            } else if (aggregateFunction === 'min') {
+              value = Math.min(...numericValues);
+            } else {
+              value = Math.max(...numericValues);
+            }
+          }
+        }
+        return {
+          group: cleanGroupBy === null ? null : key,
+          value,
+          row_count: groupRows.length,
+          skipped_non_numeric: skipped,
+        };
+      });
+    if (
+      cleanColumn !== null &&
+      aggregateFunction !== 'count' &&
+      aggregateGroups.every((group) => group.value === null)
+    ) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'The selected column has no numeric values for this aggregate function.',
+      );
+    }
+    return {
+      ...base,
+      operation: 'aggregate',
+      function: aggregateFunction,
+      column: cleanColumn,
+      group_by: cleanGroupBy,
+      filter:
+        cleanFilterColumn !== null && cleanFilterValue !== null
+          ? { column: cleanFilterColumn, value: cleanFilterValue }
+          : null,
+      rows_considered: filteredRows.length,
+      groups: aggregateGroups,
+    };
+  }
+
+  async summarizeDocument(
+    input: DocumentSummarizeInput,
+    options: RequestOptions = {},
+  ): Promise<DocumentSummaryResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const mode = input.mode ?? 'local';
+    if (mode !== 'local' && mode !== 'external') {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'Unknown summary mode.',
+      );
+    }
+    if (typeof input.focus === 'string' && input.focus.length > 500) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'focus must be 500 characters or fewer.',
+      );
+    }
+    const focus =
+      typeof input.focus === 'string' && input.focus.trim()
+        ? input.focus.trim()
+        : null;
+    const maxSentences = input.max_sentences ?? 5;
+    if (
+      !Number.isInteger(maxSentences) ||
+      maxSentences < 1 ||
+      maxSentences > 20
+    ) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'max_sentences must be between 1 and 20.',
+      );
+    }
+    const document = this.requireMockDocument(input.document_id);
+    const text = document.extracted_text;
+    const pieces = text
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((piece) => piece.trim())
+      .filter(Boolean);
+    if (mode === 'local') {
+      let candidates = pieces;
+      if (focus) {
+        const terms = focus
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean);
+        const prioritized = pieces.filter((piece) =>
+          terms.some((term) => piece.toLowerCase().includes(term)),
+        );
+        const rest = pieces.filter((piece) => !prioritized.includes(piece));
+        candidates = [...prioritized, ...rest];
+      }
+      const selected = candidates.slice(0, maxSentences);
+      if (selected.length === 0) {
+        selected.push(text.slice(0, 800).replace(/\s+/g, ' ').trim());
+      }
+      const summary = selected.join(' ').slice(0, 2000);
+      return {
+        document_id: document.id,
+        display_name: document.display_name,
+        mode: 'local',
+        summary,
+        key_points: selected,
+        focus,
+        external_processing: false,
+        consent_confirmed: false,
+        sent_chars: 0,
+        document_chars: text.length,
+        truncated: false,
+        attribution: null,
+      };
+    }
+    if (input.confirm_external !== true) {
+      throw mockError(
+        409,
+        'external_processing_consent_required',
+        'Explicit confirmation is required before sending document content to the configured LLM provider.',
+      );
+    }
+    const limit = 4000;
+    const excerpt = text.slice(0, limit);
+    const truncated = text.length > excerpt.length;
+    const excerptSummary =
+      pieces.slice(0, 2).join(' ').slice(0, 400) ||
+      excerpt.replace(/\s+/g, ' ').trim().slice(0, 400);
+    return {
+      document_id: document.id,
+      display_name: document.display_name,
+      mode: 'external',
+      summary:
+        'Synthetic external summary (demo mode; no live provider was contacted): ' +
+        excerptSummary,
+      key_points: [],
+      focus,
+      external_processing: true,
+      consent_confirmed: true,
+      sent_chars: excerpt.length,
+      document_chars: text.length,
+      truncated,
+      attribution: this.mockSyntheticAttribution('summarization'),
+      warnings: truncated
+        ? ['document_truncated_for_external_summary']
+        : [],
+      notice:
+        'Demo mode: no document text was sent to an external provider.',
+    };
+  }
+
+  async deleteDocument(
+    documentId: string,
+    confirm: boolean,
+    options: RequestOptions = {},
+  ): Promise<DocumentDeleteResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (confirm !== true) {
+      throw mockError(
+        409,
+        'confirmation_required',
+        'Explicit confirmation is required to delete a processed document record. The original local file is never modified.',
+      );
+    }
+    const cleaned = documentId.trim();
+    if (!cleaned) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'document_id must be a non-empty string.',
+      );
+    }
+    if (!this.documents.has(cleaned)) {
+      throw mockError(
+        404,
+        'document_not_found',
+        'Processed document not found.',
+      );
+    }
+    this.documents.delete(cleaned);
+    return {
+      deleted: true,
+      document_id: cleaned,
+      original_file_modified: false,
+    };
   }
 
 }

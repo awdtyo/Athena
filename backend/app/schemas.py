@@ -86,3 +86,119 @@ class MemoryUpdateRequest(BaseModel):
     source: MemorySource | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     subject: str | None = Field(default=None, max_length=120)
+
+
+TaskStatus = Literal["open", "in_progress", "done", "archived"]
+TaskPriority = Literal["low", "medium", "high", "urgent"]
+ReminderRecurrence = Literal["none", "daily", "weekly", "monthly"]
+ReminderStatus = Literal["pending", "delivered", "cancelled"]
+
+
+class TaskCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=4000)
+    priority: TaskPriority = "medium"
+    due_at: str | None = Field(default=None, max_length=64)
+
+
+class TaskUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    priority: TaskPriority | None = None
+    due_at: str | None = Field(default=None, max_length=64)
+    status: TaskStatus | None = None
+
+
+class ReminderCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=2000)
+    remind_at: str = Field(min_length=1, max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    recurrence: ReminderRecurrence = "none"
+    task_id: str | None = Field(default=None, max_length=120)
+
+
+class ResearchSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=500)
+    max_results: int | None = Field(default=None, ge=1, le=10)
+
+
+class ResearchReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class ResearchSynthesizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str | None = Field(default=None, max_length=2000)
+    source_ids: list[str] = Field(min_length=1, max_length=10)
+
+
+class FileProcessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    root_id: str = Field(min_length=1, max_length=64)
+    relative_path: str = Field(min_length=1, max_length=1024)
+
+
+class FileSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=500)
+    document_ids: list[str] | None = Field(default=None, max_length=50)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class FileAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str = Field(min_length=1, max_length=120)
+    operation: Literal["preview", "describe", "aggregate"] = "describe"
+    table_index: int = Field(default=0, ge=0)
+    column: str | None = Field(default=None, max_length=120)
+    group_by: str | None = Field(default=None, max_length=120)
+    function: Literal["count", "sum", "avg", "min", "max"] = "count"
+    filter_column: str | None = Field(default=None, max_length=120)
+    filter_value: str | int | float | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class FileSummarizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str = Field(min_length=1, max_length=120)
+    mode: Literal["local", "external"] = "local"
+    focus: str | None = Field(default=None, max_length=500)
+    confirm_external: bool = False
+    max_sentences: int = Field(default=5, ge=1, le=20)
+
+
+class FileDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str = Field(min_length=1, max_length=120)
+    confirm: bool = False
+
+
+class ToolExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = Field(min_length=1, max_length=100)
+    arguments: dict[str, object] = Field(default_factory=dict)
+
+
+class ToolApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = Field(min_length=1, max_length=100)
+    arguments: dict[str, object] = Field(default_factory=dict)

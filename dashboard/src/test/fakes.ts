@@ -1,8 +1,49 @@
 import { vi } from 'vitest';
 import type {
+  AggregateFunction,
   AthenaApi,
+  Briefing,
+  BriefingOptions,
   Conversation,
   DashboardMode,
+  DocumentAnalysisResponse,
+  DocumentAnalyzeInput,
+  DocumentDeleteResponse,
+  DocumentDetailResponse,
+  DocumentSearchInput,
+  DocumentSearchResponse,
+  DocumentsListOptions,
+  DocumentsResponse,
+  DocumentSummarizeInput,
+  DocumentSummaryResponse,
+  FileEntry,
+  FileListOptions,
+  FileListResponse,
+  FileProcessInput,
+  FileRootsResponse,
+  ProcessedDocument,
+  ProcessedDocumentDetail,
+  ProcessFileResponse,
+  Reminder,
+  ReminderCreateInput,
+  ReminderListOptions,
+  ReminderListResponse,
+  ResearchReadResponse,
+  ResearchSearchInput,
+  ResearchSearchResponse,
+  ResearchSource,
+  ResearchSourcesOptions,
+  ResearchSourcesResponse,
+  ResearchSourceResponse,
+  ResearchStatusResponse,
+  ResearchSynthesizeInput,
+  ResearchSynthesisResponse,
+  SupportedFileFormat,
+  TaskCreateInput,
+  TaskItem,
+  TaskListOptions,
+  TaskListResponse,
+  TaskUpdateInput,
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
@@ -276,6 +317,249 @@ export function makeReadiness(
   };
 }
 
+
+export const fakeTask: TaskItem = {
+  id: 'task-1',
+  title: 'Synthetic test task',
+  description: 'Synthetic task for dashboard component tests.',
+  status: 'open',
+  priority: 'medium',
+  due_at: '2026-12-18T09:00:00.000Z',
+  source: 'user',
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+  completed_at: null,
+  archived_at: null,
+};
+
+export const fakeReminder: Reminder = {
+  id: 'reminder-1',
+  title: 'Synthetic test reminder',
+  note: 'Synthetic reminder for dashboard tests.',
+  remind_at: '2026-12-18T09:00:00.000Z',
+  timezone: 'Asia/Kolkata',
+  recurrence: 'none',
+  status: 'pending',
+  task_id: 'task-1',
+  source: 'user',
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+  last_fired_at: null,
+  delivered_at: null,
+  fire_count: 0,
+};
+
+export const fakeBriefing: Briefing = {
+  briefing_type: 'daily',
+  timezone: 'Asia/Kolkata',
+  period_start: '2026-12-17T18:30:00.000Z',
+  period_end: '2026-12-18T18:30:00.000Z',
+  generated_at: NOW_ISO,
+  summary: 'Synthetic daily briefing summary.',
+  counts: {
+    active_tasks: 1,
+    due_in_period: 1,
+    overdue_tasks: 0,
+    completed_in_period: 1,
+    unscheduled_tasks: 0,
+    upcoming_reminders: 1,
+    overdue_reminders: 0,
+  },
+  overdue_tasks: [],
+  tasks_due: [{ ...fakeTask }],
+  tasks_completed: [],
+  upcoming_reminders: [{ ...fakeReminder }],
+  overdue_reminders: [],
+};
+
+export const fakeResearchSource: ResearchSource = {
+  id: 'source-1',
+  url: 'https://example.invalid/synthetic-article',
+  title: 'Synthetic unverified result',
+  domain: 'example.invalid',
+  snippet: 'Synthetic unverified snippet for dashboard tests.',
+  status: 'unverified',
+  readable: false,
+  fetched_at: null,
+  content_type: '',
+  word_count: 0,
+  error_code: null,
+  excerpt: '',
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+};
+
+export const fakeFetchedResearchSource: ResearchSource = {
+  ...fakeResearchSource,
+  id: 'source-fetched-1',
+  title: 'Synthetic fetched result',
+  status: 'fetched',
+  readable: true,
+  fetched_at: NOW_ISO,
+  content_type: 'text/html',
+  word_count: 12,
+  excerpt: 'Synthetic extracted page content for tests.',
+  text: 'Synthetic extracted page content for tests.',
+};
+
+export const fakeResearchStatus: ResearchStatusResponse = {
+  provider: 'tavily',
+  configured: true,
+  privacy_note: 'Synthetic provider privacy note.',
+  search_max_results: 5,
+  counts: { unverified: 1, fetched: 1, failed: 0, total: 2 },
+  notice: 'Synthetic research status notice.',
+};
+
+export const fakeSupportedFormats: SupportedFileFormat[] = [
+  { extension: '.txt', media_type: 'text/plain', parser: 'text' },
+  { extension: '.md', media_type: 'text/markdown', parser: 'markdown' },
+];
+
+export const fakeFileRoots: FileRootsResponse = {
+  enabled: true,
+  roots: [
+    { id: 'root-demo-notes', label: 'Synthetic notes root', available: true },
+  ],
+  supported_formats: fakeSupportedFormats,
+  notice: 'Synthetic file root notice.',
+};
+
+export const fakeFileDirectory: FileListResponse = {
+  root_id: 'root-demo-notes',
+  relative_path: '',
+  entries: [
+    {
+      name: 'notes',
+      relative_path: 'notes',
+      kind: 'directory',
+      extension: null,
+      media_type: null,
+      supported: false,
+      size_bytes: null,
+      modified_at: null,
+    } as FileEntry,
+    {
+      name: 'plan.md',
+      relative_path: 'plan.md',
+      kind: 'file',
+      extension: '.md',
+      media_type: 'text/markdown',
+      supported: true,
+      size_bytes: 128,
+      modified_at: NOW_ISO,
+    },
+    {
+      name: 'archive.zip',
+      relative_path: 'archive.zip',
+      kind: 'file',
+      extension: '.zip',
+      media_type: null,
+      supported: false,
+      size_bytes: 256,
+      modified_at: NOW_ISO,
+    },
+  ],
+  truncated: false,
+};
+
+export const fakeProcessedDocument: ProcessedDocument = {
+  id: 'document-1',
+  root_id: 'root-demo-notes',
+  root_available: true,
+  relative_path: 'plan.md',
+  display_name: 'plan.md',
+  extension: '.md',
+  media_type: 'text/markdown',
+  size_bytes: 128,
+  source_modified_at: NOW_ISO,
+  word_count: 8,
+  char_count: 48,
+  has_text: true,
+  status: 'processed',
+  metadata: { format: 'markdown' },
+  warnings: [],
+  table_count: 1,
+  table_summaries: [
+    { index: 0, name: 'Budget', row_count: 2, column_count: 2, truncated: false },
+  ],
+  created_at: NOW_ISO,
+};
+
+export const fakeProcessedDocumentDetail: ProcessedDocumentDetail = {
+  ...fakeProcessedDocument,
+  extracted_text: 'Synthetic extracted text for the processed document.',
+  excerpt: 'Synthetic extracted text.',
+  tables: [
+    {
+      name: 'Budget',
+      columns: ['category', 'amount'],
+      rows: [
+        ['Books', '20'],
+        ['Travel', '80'],
+      ],
+      row_count: 2,
+      column_count: 2,
+      truncated: false,
+    },
+  ],
+};
+
+export const fakeDocumentSearchResponse: DocumentSearchResponse = {
+  query: 'synthetic',
+  count: 1,
+  total_matches: 1,
+  results: [
+    {
+      document_id: 'document-1',
+      display_name: 'plan.md',
+      relative_path: 'plan.md',
+      root_id: 'root-demo-notes',
+      extension: '.md',
+      snippet: 'Synthetic extracted text for the processed document.',
+      offset: 0,
+      score: 1,
+      matched_terms: ['synthetic'],
+      created_at: NOW_ISO,
+    },
+  ],
+};
+
+export const fakeDocumentAnalysis: DocumentAnalysisResponse = {
+  document_id: 'document-1',
+  display_name: 'plan.md',
+  table_index: 0,
+  table_name: 'Budget',
+  columns: ['category', 'amount'],
+  row_count: 2,
+  column_count: 2,
+  table_truncated: false,
+  operation: 'aggregate',
+  function: 'sum',
+  column: 'amount',
+  group_by: null,
+  filter: null,
+  rows_considered: 2,
+  groups: [
+    { group: null, value: 100, row_count: 2, skipped_non_numeric: 0 },
+  ],
+};
+
+export const fakeDocumentSummary: DocumentSummaryResponse = {
+  document_id: 'document-1',
+  display_name: 'plan.md',
+  mode: 'local',
+  summary: 'Synthetic local summary.',
+  key_points: ['Synthetic key point.'],
+  focus: null,
+  external_processing: false,
+  consent_confirmed: false,
+  sent_chars: 0,
+  document_chars: 48,
+  truncated: false,
+  attribution: null,
+};
+
 export class FakeAthenaApi implements AthenaApi {
   readonly mode: DashboardMode;
 
@@ -484,6 +768,366 @@ export class FakeAthenaApi implements AthenaApi {
       memories: [{ ...fakeMemory }],
       history: [{ ...fakeMemoryHistory }],
     }),
+  );
+
+
+  listTasks = vi.fn(
+    async (_options?: TaskListOptions): Promise<TaskListResponse> => ({
+      tasks: [{ ...fakeTask }],
+      total: 1,
+    }),
+  );
+
+  createTask = vi.fn(
+    async (input: TaskCreateInput, _options?: RequestOptions): Promise<TaskItem> => ({
+      ...fakeTask,
+      id: 'task-created',
+      title: input.title,
+      description: input.description ?? '',
+      priority: input.priority ?? 'medium',
+      due_at: input.due_at ?? null,
+    }),
+  );
+
+  updateTask = vi.fn(
+    async (
+      taskId: string,
+      input: TaskUpdateInput,
+      _options?: RequestOptions,
+    ): Promise<TaskItem> => ({
+      ...fakeTask,
+      id: taskId,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined
+        ? { description: input.description }
+        : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(input.due_at !== undefined ? { due_at: input.due_at } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+    }),
+  );
+
+  completeTask = vi.fn(
+    async (taskId: string, _options?: RequestOptions): Promise<TaskItem> => ({
+      ...fakeTask,
+      id: taskId,
+      status: 'done',
+      completed_at: NOW_ISO,
+    }),
+  );
+
+  archiveTask = vi.fn(
+    async (taskId: string, _options?: RequestOptions): Promise<TaskItem> => ({
+      ...fakeTask,
+      id: taskId,
+      status: 'archived',
+      archived_at: NOW_ISO,
+    }),
+  );
+
+  listReminders = vi.fn(
+    async (_options?: ReminderListOptions): Promise<ReminderListResponse> => ({
+      reminders: [{ ...fakeReminder }],
+      total: 1,
+    }),
+  );
+
+  createReminder = vi.fn(
+    async (
+      input: ReminderCreateInput,
+      _options?: RequestOptions,
+    ): Promise<Reminder> => ({
+      ...fakeReminder,
+      id: 'reminder-created',
+      title: input.title,
+      note: input.note ?? '',
+      remind_at: input.remind_at,
+      timezone: input.timezone ?? fakeReminder.timezone,
+      recurrence: input.recurrence ?? 'none',
+      task_id: input.task_id ?? null,
+    }),
+  );
+
+  cancelReminder = vi.fn(
+    async (reminderId: string, _options?: RequestOptions): Promise<Reminder> => ({
+      ...fakeReminder,
+      id: reminderId,
+      status: 'cancelled',
+    }),
+  );
+
+  getDailyBriefing = vi.fn(
+    async (_options?: BriefingOptions): Promise<Briefing> => ({
+      ...fakeBriefing,
+    }),
+  );
+
+  getWeeklyBriefing = vi.fn(
+    async (_options?: BriefingOptions): Promise<Briefing> => ({
+      ...fakeBriefing,
+      briefing_type: 'weekly',
+      summary: 'Synthetic weekly briefing summary.',
+    }),
+  );
+
+  getResearchStatus = vi.fn(
+    async (_options?: RequestOptions): Promise<ResearchStatusResponse> => ({
+      ...fakeResearchStatus,
+      counts: { ...fakeResearchStatus.counts },
+    }),
+  );
+
+  researchSearch = vi.fn(
+    async (
+      input: ResearchSearchInput,
+      _options?: RequestOptions,
+    ): Promise<ResearchSearchResponse> => ({
+      query: input.query,
+      provider: 'tavily',
+      privacy_note: 'Synthetic provider privacy note.',
+      result_count: 1,
+      results: [{ ...fakeResearchSource }],
+      notice: 'Synthetic search notice.',
+    }),
+  );
+
+  researchRead = vi.fn(
+    async (url: string, _options?: RequestOptions): Promise<ResearchReadResponse> => ({
+      read: true,
+      source: { ...fakeFetchedResearchSource, url },
+      final_url: url,
+      truncated: false,
+    }),
+  );
+
+  listResearchSources = vi.fn(
+    async (
+      _options?: ResearchSourcesOptions,
+    ): Promise<ResearchSourcesResponse> => ({
+      sources: [{ ...fakeResearchSource }, { ...fakeFetchedResearchSource }],
+      total: 2,
+    }),
+  );
+
+  getResearchSource = vi.fn(
+    async (
+      sourceId: string,
+      _options?: RequestOptions,
+    ): Promise<ResearchSourceResponse> => ({
+      source: {
+        ...fakeFetchedResearchSource,
+        id: sourceId,
+      },
+    }),
+  );
+
+  synthesizeResearch = vi.fn(
+    async (
+      input: ResearchSynthesizeInput,
+      _options?: RequestOptions,
+    ): Promise<ResearchSynthesisResponse> => ({
+      question: input.question ?? 'Synthetic synthesis question.',
+      answer: 'Synthetic synthesis answer [S1].',
+      sources: [{ ...fakeFetchedResearchSource }],
+      citations: [
+        {
+          marker: '[S1]',
+          source_id: fakeFetchedResearchSource.id,
+          url: fakeFetchedResearchSource.url,
+          title: fakeFetchedResearchSource.title,
+        },
+      ],
+      invalid_citations: [],
+      warnings: ['Synthetic synthesis warning.'],
+      attribution: {
+        model_key: 'test-lite',
+        provider_id: 'test-provider',
+        model_id: 'synthetic/lite',
+        route_mode: 'auto',
+        task_category: 'research_analysis',
+        fallback_used: false,
+      },
+      grounding: {
+        only_fetched_sources_used: true,
+        untrusted_source_content: true,
+      },
+    }),
+  );
+
+  listFileRoots = vi.fn(
+    async (_options?: RequestOptions): Promise<FileRootsResponse> => ({
+      ...fakeFileRoots,
+      roots: fakeFileRoots.roots.map((root) => ({ ...root })),
+      supported_formats: fakeFileRoots.supported_formats.map((item) => ({
+        ...item,
+      })),
+    }),
+  );
+
+  listFiles = vi.fn(
+    async (_options: FileListOptions): Promise<FileListResponse> => ({
+      ...fakeFileDirectory,
+      entries: fakeFileDirectory.entries.map((entry) => ({ ...entry })),
+    }),
+  );
+
+  processFile = vi.fn(
+    async (
+      input: FileProcessInput,
+      _options?: RequestOptions,
+    ): Promise<ProcessFileResponse> => ({
+      document: {
+        ...fakeProcessedDocument,
+        id: 'document-processed',
+        relative_path: input.relative_path,
+        display_name:
+          input.relative_path.split('/').at(-1) ?? input.relative_path,
+      },
+    }),
+  );
+
+  listDocuments = vi.fn(
+    async (_options?: DocumentsListOptions): Promise<DocumentsResponse> => ({
+      documents: [{ ...fakeProcessedDocument }],
+      total: 1,
+    }),
+  );
+
+  getDocument = vi.fn(
+    async (
+      documentId: string,
+      _options?: RequestOptions,
+    ): Promise<DocumentDetailResponse> => ({
+      document: { ...fakeProcessedDocumentDetail, id: documentId },
+    }),
+  );
+
+  searchDocuments = vi.fn(
+    async (
+      input: DocumentSearchInput,
+      _options?: RequestOptions,
+    ): Promise<DocumentSearchResponse> => ({
+      ...fakeDocumentSearchResponse,
+      query: input.query,
+      results: fakeDocumentSearchResponse.results.map((result) => ({
+        ...result,
+      })),
+    }),
+  );
+
+  analyzeDocument = vi.fn(
+    async (
+      input: DocumentAnalyzeInput,
+      _options?: RequestOptions,
+    ): Promise<DocumentAnalysisResponse> => {
+      const operation = input.operation ?? 'describe';
+      const base = {
+        document_id: input.document_id,
+        display_name: fakeProcessedDocument.display_name,
+        table_index: input.table_index ?? 0,
+        table_name: 'Budget',
+        columns: ['category', 'amount'],
+        row_count: 2,
+        column_count: 2,
+        table_truncated: false,
+      };
+      if (operation === 'preview') {
+        return {
+          ...base,
+          operation: 'preview',
+          rows: [
+            ['Books', '20'],
+            ['Travel', '80'],
+          ],
+          returned_rows: 2,
+        };
+      }
+      if (operation === 'describe') {
+        return {
+          ...base,
+          operation: 'describe',
+          descriptions: [
+            {
+              name: 'category',
+              inferred_type: 'text',
+              non_empty: 2,
+              empty: 0,
+              unique_count: 2,
+              top_values: [
+                { value: 'Books', count: 1 },
+                { value: 'Travel', count: 1 },
+              ],
+              min: null,
+              max: null,
+              mean: null,
+            },
+          ],
+        };
+      }
+      const fn: AggregateFunction = input.function ?? 'count';
+      return {
+        ...base,
+        operation: 'aggregate',
+        function: fn,
+        column: input.column ?? null,
+        group_by: input.group_by ?? null,
+        filter: null,
+        rows_considered: 2,
+        groups: [
+          { group: null, value: 100, row_count: 2, skipped_non_numeric: 0 },
+        ],
+      };
+    },
+  );
+
+  summarizeDocument = vi.fn(
+    async (
+      input: DocumentSummarizeInput,
+      _options?: RequestOptions,
+    ): Promise<DocumentSummaryResponse> => {
+      if (input.mode === 'external' && input.confirm_external !== true) {
+        throw new Error('consent required');
+      }
+      if (input.mode === 'external') {
+        return {
+          ...fakeDocumentSummary,
+          mode: 'external',
+          summary: 'Synthetic external summary.',
+          external_processing: true,
+          consent_confirmed: true,
+          sent_chars: 40,
+          attribution: {
+            model_key: 'test-lite',
+            provider_id: 'test-provider',
+            model_id: 'synthetic/lite',
+            route_mode: 'auto',
+            task_category: 'summarization',
+            fallback_used: false,
+          },
+        };
+      }
+      return {
+        ...fakeDocumentSummary,
+        focus: input.focus ?? null,
+      };
+    },
+  );
+
+  deleteDocument = vi.fn(
+    async (
+      documentId: string,
+      confirm: boolean,
+      _options?: RequestOptions,
+    ): Promise<DocumentDeleteResponse> => {
+      if (confirm !== true) {
+        throw new Error('confirmation required');
+      }
+      return {
+        deleted: true,
+        document_id: documentId,
+        original_file_modified: false,
+      };
+    },
   );
 
   constructor(mode: DashboardMode = 'live') {

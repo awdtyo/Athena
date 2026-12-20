@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AthenaApi,
+  Briefing,
   ChatStreamEvent,
   Conversation,
+  DocumentAnalysisResponse,
+  DocumentAnalyzeInput,
+  DocumentSearchInput,
+  DocumentSearchResponse,
+  DocumentSummarizeInput,
+  DocumentSummaryResponse,
+  FileProcessInput,
+  FileRootsResponse,
+  FileListResponse,
   IntelligenceResponse,
   Memory,
   MemoryCategory,
@@ -14,13 +24,29 @@ import type {
   MemoryUpdateInput,
   Message,
   ModelTestResult,
+  ProcessedDocument,
+  ProcessedDocumentDetail,
   ReadyResponse,
+  Reminder,
+  ReminderCreateInput,
+  ResearchSearchInput,
+  ResearchSearchResponse,
+  ResearchSource,
+  ResearchSourceStatus,
+  ResearchStatusResponse,
+  ResearchSynthesisResponse,
   RoutingMode,
   TaskCategory,
+  TaskCreateInput,
+  TaskItem,
+  TaskPriority,
+  TaskStatus,
+  TaskUpdateInput,
   VoiceState,
   VoiceStreamEvent,
   VoiceTimings,
 } from '../api/types';
+import { browserTimezone } from '../lib/timezone';
 import {
   ApiError,
   errorMessage,
@@ -40,13 +66,25 @@ import { VoicePlayback } from '../lib/voicePlayback';
 export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'error';
 export type ConnectionStatus = 'checking' | 'online' | 'offline';
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
-export type DashboardView = 'chat' | 'intelligence' | 'memory';
+export type DashboardView =
+  | 'chat'
+  | 'tasks'
+  | 'research'
+  | 'files'
+  | 'intelligence'
+  | 'memory';
 
 export interface MemoryFilters {
   query: string;
   category: MemoryCategory | '';
   source: MemorySource | '';
   status: MemoryStatus;
+}
+
+export interface TaskFilters {
+  query: string;
+  status: TaskStatus | '';
+  priority: TaskPriority | '';
 }
 
 export interface ModelTestState {
@@ -115,6 +153,7 @@ export function useAthenaApp(api: AthenaApi) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [focusComposerNonce, setFocusComposerNonce] = useState(0);
   const [activeView, setActiveView] = useState<DashboardView>('chat');
+  const timezone = browserTimezone();
 
   const [intelligence, setIntelligence] = useState<IntelligenceResponse | null>(null);
   const [intelligenceStatus, setIntelligenceStatus] = useState<LoadStatus>('idle');
@@ -150,6 +189,84 @@ export function useAthenaApp(api: AthenaApi) {
   const [isDeletingMemoryId, setIsDeletingMemoryId] = useState<string | null>(null);
   const [isExportingMemory, setIsExportingMemory] = useState(false);
 
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [taskTotal, setTaskTotal] = useState(0);
+  const [taskStatus, setTaskStatus] = useState<LoadStatus>('idle');
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [taskFilters, setTaskFilters] = useState<TaskFilters>({
+    query: '',
+    status: '',
+    priority: '',
+  });
+  const [taskActionError, setTaskActionError] = useState<string | null>(null);
+  const [isSavingTask, setIsSavingTask] = useState(false);
+  const [taskBusyId, setTaskBusyId] = useState<string | null>(null);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [reminderTotal, setReminderTotal] = useState(0);
+  const [reminderStatus, setReminderStatus] = useState<LoadStatus>('idle');
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const [isSavingReminder, setIsSavingReminder] = useState(false);
+  const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
+  const [dailyBriefing, setDailyBriefing] = useState<Briefing | null>(null);
+  const [weeklyBriefing, setWeeklyBriefing] = useState<Briefing | null>(null);
+  const [briefingStatus, setBriefingStatus] = useState<LoadStatus>('idle');
+  const [briefingError, setBriefingError] = useState<string | null>(null);
+
+  const [researchStatusInfo, setResearchStatusInfo] =
+    useState<ResearchStatusResponse | null>(null);
+  const [researchStatus, setResearchStatus] = useState<LoadStatus>('idle');
+  const [researchStatusError, setResearchStatusError] = useState<string | null>(null);
+  const [researchActionError, setResearchActionError] = useState<string | null>(null);
+  const [researchSources, setResearchSources] = useState<ResearchSource[]>([]);
+  const [researchSourcesTotal, setResearchSourcesTotal] = useState(0);
+  const [researchSourcesStatus, setResearchSourcesStatus] =
+    useState<LoadStatus>('idle');
+  const [researchSourcesError, setResearchSourcesError] = useState<string | null>(null);
+  const [researchFilter, setResearchFilter] = useState<ResearchSourceStatus | ''>('');
+  const [researchSearchResult, setResearchSearchResult] =
+    useState<ResearchSearchResponse | null>(null);
+  const [isSearchingResearch, setIsSearchingResearch] = useState(false);
+  const [readingResearchUrl, setReadingResearchUrl] = useState<string | null>(null);
+  const [selectedResearchSource, setSelectedResearchSource] =
+    useState<ResearchSource | null>(null);
+  const [researchDetailStatus, setResearchDetailStatus] = useState<LoadStatus>('idle');
+  const [researchDetailError, setResearchDetailError] = useState<string | null>(null);
+  const [selectedResearchSourceIds, setSelectedResearchSourceIds] = useState<string[]>([]);
+  const [researchSynthesis, setResearchSynthesis] =
+    useState<ResearchSynthesisResponse | null>(null);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
+
+  const [fileRoots, setFileRoots] = useState<FileRootsResponse | null>(null);
+  const [fileRootsStatus, setFileRootsStatus] = useState<LoadStatus>('idle');
+  const [fileRootsError, setFileRootsError] = useState<string | null>(null);
+  const [selectedFileRootId, setSelectedFileRootId] = useState('');
+  const [fileRelativePath, setFileRelativePath] = useState('');
+  const [fileDirectory, setFileDirectory] = useState<FileListResponse | null>(null);
+  const [fileDirectoryStatus, setFileDirectoryStatus] = useState<LoadStatus>('idle');
+  const [fileDirectoryError, setFileDirectoryError] = useState<string | null>(null);
+  const [fileActionError, setFileActionError] = useState<string | null>(null);
+  const [isProcessingFile, setIsProcessingFile] = useState(false);
+  const [documents, setDocuments] = useState<ProcessedDocument[]>([]);
+  const [documentTotal, setDocumentTotal] = useState(0);
+  const [documentsStatus, setDocumentsStatus] = useState<LoadStatus>('idle');
+  const [documentsError, setDocumentsError] = useState<string | null>(null);
+  const [documentsRootFilter, setDocumentsRootFilter] = useState('');
+  const [selectedDocument, setSelectedDocument] =
+    useState<ProcessedDocumentDetail | null>(null);
+  const [documentDetailStatus, setDocumentDetailStatus] = useState<LoadStatus>('idle');
+  const [documentDetailError, setDocumentDetailError] = useState<string | null>(null);
+  const [documentSearchResult, setDocumentSearchResult] =
+    useState<DocumentSearchResponse | null>(null);
+  const [isSearchingDocuments, setIsSearchingDocuments] = useState(false);
+  const [documentAnalysis, setDocumentAnalysis] =
+    useState<DocumentAnalysisResponse | null>(null);
+  const [isAnalyzingDocument, setIsAnalyzingDocument] = useState(false);
+  const [documentSummary, setDocumentSummary] = useState<DocumentSummaryResponse | null>(
+    null,
+  );
+  const [isSummarizingDocument, setIsSummarizingDocument] = useState(false);
+  const [isDeletingDocumentId, setIsDeletingDocumentId] = useState<string | null>(null);
+
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -171,6 +288,19 @@ export function useAthenaApp(api: AthenaApi) {
   const memoryRequestRef = useRef(0);
   const memoryDetailRequestRef = useRef(0);
   const selectedMemoryIdRef = useRef<string | null>(null);
+  const tasksRequestRef = useRef(0);
+  const remindersRequestRef = useRef(0);
+  const briefingsRequestRef = useRef(0);
+  const researchStatusRequestRef = useRef(0);
+  const researchSourcesRequestRef = useRef(0);
+  const researchDetailRequestRef = useRef(0);
+  const filesRequestRef = useRef(0);
+  const fileDirectoryRequestRef = useRef(0);
+  const documentsRequestRef = useRef(0);
+  const documentDetailRequestRef = useRef(0);
+  const researchSelectionInitializedRef = useRef(false);
+  const selectedResearchSourceIdRef = useRef<string | null>(null);
+  const selectedDocumentIdRef = useRef<string | null>(null);
   const voiceStateRef = useRef<VoiceState>('idle');
   const voiceRecorderRef = useRef<VoiceRecorder | null>(null);
   const voicePlaybackRef = useRef<VoicePlayback | null>(null);
@@ -406,6 +536,80 @@ export function useAthenaApp(api: AthenaApi) {
     setIsSavingMemory(false);
     setIsDeletingMemoryId(null);
     setIsExportingMemory(false);
+    tasksRequestRef.current += 1;
+    remindersRequestRef.current += 1;
+    briefingsRequestRef.current += 1;
+    researchStatusRequestRef.current += 1;
+    researchSourcesRequestRef.current += 1;
+    researchDetailRequestRef.current += 1;
+    filesRequestRef.current += 1;
+    fileDirectoryRequestRef.current += 1;
+    documentsRequestRef.current += 1;
+    documentDetailRequestRef.current += 1;
+    researchSelectionInitializedRef.current = false;
+    selectedResearchSourceIdRef.current = null;
+    selectedDocumentIdRef.current = null;
+    setTasks([]);
+    setTaskTotal(0);
+    setTaskStatus('idle');
+    setTaskError(null);
+    setTaskFilters({ query: '', status: '', priority: '' });
+    setTaskActionError(null);
+    setIsSavingTask(false);
+    setTaskBusyId(null);
+    setReminders([]);
+    setReminderTotal(0);
+    setReminderStatus('idle');
+    setReminderError(null);
+    setIsSavingReminder(false);
+    setReminderBusyId(null);
+    setDailyBriefing(null);
+    setWeeklyBriefing(null);
+    setBriefingStatus('idle');
+    setBriefingError(null);
+    setResearchStatusInfo(null);
+    setResearchStatus('idle');
+    setResearchStatusError(null);
+    setResearchActionError(null);
+    setResearchSources([]);
+    setResearchSourcesTotal(0);
+    setResearchSourcesStatus('idle');
+    setResearchSourcesError(null);
+    setResearchFilter('');
+    setResearchSearchResult(null);
+    setIsSearchingResearch(false);
+    setReadingResearchUrl(null);
+    setSelectedResearchSource(null);
+    setResearchDetailStatus('idle');
+    setResearchDetailError(null);
+    setSelectedResearchSourceIds([]);
+    setResearchSynthesis(null);
+    setIsSynthesizing(false);
+    setFileRoots(null);
+    setFileRootsStatus('idle');
+    setFileRootsError(null);
+    setSelectedFileRootId('');
+    setFileRelativePath('');
+    setFileDirectory(null);
+    setFileDirectoryStatus('idle');
+    setFileDirectoryError(null);
+    setFileActionError(null);
+    setIsProcessingFile(false);
+    setDocuments([]);
+    setDocumentTotal(0);
+    setDocumentsStatus('idle');
+    setDocumentsError(null);
+    setDocumentsRootFilter('');
+    setSelectedDocument(null);
+    setDocumentDetailStatus('idle');
+    setDocumentDetailError(null);
+    setDocumentSearchResult(null);
+    setIsSearchingDocuments(false);
+    setDocumentAnalysis(null);
+    setIsAnalyzingDocument(false);
+    setDocumentSummary(null);
+    setIsSummarizingDocument(false);
+    setIsDeletingDocumentId(null);
   }, [resetVoiceUi, stopVoiceResources]);
 
   const handleAccessError = useCallback(
@@ -853,6 +1057,21 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
   }, []);
 
+  const showTasks = useCallback(() => {
+    setActiveView('tasks');
+    setSidebarOpen(false);
+  }, []);
+
+  const showResearch = useCallback(() => {
+    setActiveView('research');
+    setSidebarOpen(false);
+  }, []);
+
+  const showFiles = useCallback(() => {
+    setActiveView('files');
+    setSidebarOpen(false);
+  }, []);
+
   const clearIntelligenceActionError = useCallback(
     () => setIntelligenceActionError(null),
     [],
@@ -1099,6 +1318,1034 @@ export function useAthenaApp(api: AthenaApi) {
       setIsExportingMemory(false);
     }
   }, [api, handleAccessError]);
+
+  const loadTasks = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++tasksRequestRef.current;
+      if (!silent) {
+        setTaskStatus('loading');
+        setTaskError(null);
+      }
+      try {
+        const payload = await api.listTasks({
+          query: taskFilters.query || undefined,
+          status: taskFilters.status || undefined,
+          priority: taskFilters.priority || undefined,
+          signal,
+        });
+        if (requestId !== tasksRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setTasks(payload.tasks);
+        setTaskTotal(payload.total);
+        setTaskStatus('ready');
+        setTaskError(null);
+      } catch (error) {
+        if (
+          requestId !== tasksRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setTaskError(errorMessage(error));
+        setTaskStatus('error');
+      }
+    },
+    [api, handleAccessError, taskFilters],
+  );
+
+  const loadReminders = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++remindersRequestRef.current;
+      if (!silent) {
+        setReminderStatus('loading');
+        setReminderError(null);
+      }
+      try {
+        const payload = await api.listReminders({ limit: 100, signal });
+        if (requestId !== remindersRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setReminders(payload.reminders);
+        setReminderTotal(payload.total);
+        setReminderStatus('ready');
+        setReminderError(null);
+      } catch (error) {
+        if (
+          requestId !== remindersRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setReminderError(errorMessage(error));
+        setReminderStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadBriefings = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++briefingsRequestRef.current;
+      if (!silent) {
+        setBriefingStatus('loading');
+        setBriefingError(null);
+      }
+      try {
+        const [daily, weekly] = await Promise.all([
+          api.getDailyBriefing({ timezone, signal }),
+          api.getWeeklyBriefing({ timezone, signal }),
+        ]);
+        if (requestId !== briefingsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setDailyBriefing(daily);
+        setWeeklyBriefing(weekly);
+        setBriefingStatus('ready');
+        setBriefingError(null);
+      } catch (error) {
+        if (
+          requestId !== briefingsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setBriefingError(errorMessage(error));
+        setBriefingStatus('error');
+      }
+    },
+    [api, handleAccessError, timezone],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'tasks') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadTasks({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadTasks]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'tasks') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadReminders({ signal: controller.signal });
+    void loadBriefings({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadReminders, loadBriefings]);
+
+  const updateTaskFilters = useCallback((patch: Partial<TaskFilters>): void => {
+    setTaskActionError(null);
+    setTaskFilters((previous) => ({ ...previous, ...patch }));
+  }, []);
+
+  const clearTaskActionError = useCallback(() => setTaskActionError(null), []);
+
+  const refreshTasks = useCallback(() => {
+    setTaskActionError(null);
+    void loadTasks();
+  }, [loadTasks]);
+
+  const refreshReminders = useCallback(() => {
+    setTaskActionError(null);
+    void loadReminders();
+  }, [loadReminders]);
+
+  const refreshBriefings = useCallback(() => {
+    setTaskActionError(null);
+    void loadBriefings();
+  }, [loadBriefings]);
+
+  const createTask = useCallback(
+    async (input: TaskCreateInput): Promise<TaskItem | null> => {
+      setIsSavingTask(true);
+      setTaskActionError(null);
+      try {
+        const created = await api.createTask(input);
+        setAnnouncement('Task created.');
+        await loadTasks({ silent: true });
+        return created;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setTaskActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSavingTask(false);
+      }
+    },
+    [api, handleAccessError, loadTasks],
+  );
+
+  const updateTask = useCallback(
+    async (taskId: string, input: TaskUpdateInput): Promise<TaskItem | null> => {
+      setIsSavingTask(true);
+      setTaskActionError(null);
+      try {
+        const updated = await api.updateTask(taskId, input);
+        setAnnouncement('Task updated.');
+        await loadTasks({ silent: true });
+        return updated;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setTaskActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSavingTask(false);
+      }
+    },
+    [api, handleAccessError, loadTasks],
+  );
+
+  const completeTask = useCallback(
+    async (taskId: string): Promise<TaskItem | null> => {
+      setTaskBusyId(taskId);
+      setTaskActionError(null);
+      try {
+        const updated = await api.completeTask(taskId);
+        setAnnouncement('Task marked done.');
+        await loadTasks({ silent: true });
+        await loadBriefings({ silent: true });
+        return updated;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setTaskActionError(errorMessage(error));
+        return null;
+      } finally {
+        setTaskBusyId(null);
+      }
+    },
+    [api, handleAccessError, loadBriefings, loadTasks],
+  );
+
+  const archiveTask = useCallback(
+    async (taskId: string): Promise<TaskItem | null> => {
+      setTaskBusyId(taskId);
+      setTaskActionError(null);
+      try {
+        const updated = await api.archiveTask(taskId);
+        setAnnouncement('Task archived.');
+        await loadTasks({ silent: true });
+        await loadBriefings({ silent: true });
+        return updated;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setTaskActionError(errorMessage(error));
+        return null;
+      } finally {
+        setTaskBusyId(null);
+      }
+    },
+    [api, handleAccessError, loadBriefings, loadTasks],
+  );
+
+  const createReminder = useCallback(
+    async (input: ReminderCreateInput): Promise<Reminder | null> => {
+      setIsSavingReminder(true);
+      setTaskActionError(null);
+      try {
+        const created = await api.createReminder(input);
+        setAnnouncement('Reminder created.');
+        await loadReminders({ silent: true });
+        await loadBriefings({ silent: true });
+        return created;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setTaskActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSavingReminder(false);
+      }
+    },
+    [api, handleAccessError, loadBriefings, loadReminders],
+  );
+
+  const cancelReminder = useCallback(
+    async (reminderId: string): Promise<Reminder | null> => {
+      setReminderBusyId(reminderId);
+      setTaskActionError(null);
+      try {
+        const updated = await api.cancelReminder(reminderId);
+        setAnnouncement('Reminder cancelled.');
+        await loadReminders({ silent: true });
+        await loadBriefings({ silent: true });
+        return updated;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setTaskActionError(errorMessage(error));
+        return null;
+      } finally {
+        setReminderBusyId(null);
+      }
+    },
+    [api, handleAccessError, loadBriefings, loadReminders],
+  );
+
+  const loadResearchStatus = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++researchStatusRequestRef.current;
+      if (!silent) {
+        setResearchStatus('loading');
+        setResearchStatusError(null);
+      }
+      try {
+        const payload = await api.getResearchStatus({ signal });
+        if (requestId !== researchStatusRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setResearchStatusInfo(payload);
+        setResearchStatus('ready');
+        setResearchStatusError(null);
+      } catch (error) {
+        if (
+          requestId !== researchStatusRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setResearchStatusError(errorMessage(error));
+        setResearchStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadResearchSources = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++researchSourcesRequestRef.current;
+      if (!silent) {
+        setResearchSourcesStatus('loading');
+        setResearchSourcesError(null);
+      }
+      try {
+        const payload = await api.listResearchSources({
+          status: researchFilter || undefined,
+          signal,
+        });
+        if (requestId !== researchSourcesRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setResearchSources(payload.sources);
+        setResearchSourcesTotal(payload.total);
+        const fetchedIds = payload.sources
+          .filter((source) => source.status === 'fetched')
+          .map((source) => source.id);
+        if (!researchSelectionInitializedRef.current) {
+          researchSelectionInitializedRef.current = true;
+          setSelectedResearchSourceIds(fetchedIds);
+        } else if (!researchFilter) {
+          const fetchedSet = new Set(fetchedIds);
+          setSelectedResearchSourceIds((previous) =>
+            previous.filter((id) => fetchedSet.has(id)),
+          );
+        }
+        setResearchSourcesStatus('ready');
+        setResearchSourcesError(null);
+      } catch (error) {
+        if (
+          requestId !== researchSourcesRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setResearchSourcesError(errorMessage(error));
+        setResearchSourcesStatus('error');
+      }
+    },
+    [api, handleAccessError, researchFilter],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'research') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadResearchStatus({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadResearchStatus]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'research') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadResearchSources({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadResearchSources]);
+
+  const updateResearchFilter = useCallback(
+    (status: ResearchSourceStatus | ''): void => {
+      setResearchActionError(null);
+      setResearchFilter(status);
+    },
+    [],
+  );
+
+  const clearResearchActionError = useCallback(
+    () => setResearchActionError(null),
+    [],
+  );
+
+  const refreshResearchStatus = useCallback(() => {
+    setResearchActionError(null);
+    void loadResearchStatus();
+  }, [loadResearchStatus]);
+
+  const refreshResearchSources = useCallback(() => {
+    setResearchActionError(null);
+    void loadResearchSources();
+  }, [loadResearchSources]);
+
+  const searchResearch = useCallback(
+    async (input: ResearchSearchInput): Promise<ResearchSearchResponse | null> => {
+      setIsSearchingResearch(true);
+      setResearchActionError(null);
+      try {
+        const payload = await api.researchSearch(input);
+        setResearchSearchResult(payload);
+        setAnnouncement(
+          `Search returned ${payload.result_count} result(s).`,
+        );
+        await loadResearchStatus({ silent: true });
+        return payload;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setResearchActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSearchingResearch(false);
+      }
+    },
+    [api, handleAccessError, loadResearchStatus],
+  );
+
+  const readResearchUrl = useCallback(
+    async (url: string): Promise<ResearchSource | null> => {
+      setReadingResearchUrl(url);
+      setResearchActionError(null);
+      try {
+        const payload = await api.researchRead(url);
+        const source = payload.source;
+        setResearchSources((previous) => {
+          const exists = previous.some((item) => item.id === source.id);
+          return exists
+            ? previous.map((item) => (item.id === source.id ? source : item))
+            : [source, ...previous];
+        });
+        setResearchSearchResult((previous) =>
+          previous
+            ? {
+                ...previous,
+                results: previous.results.map((item) =>
+                  item.id === source.id ? source : item,
+                ),
+              }
+            : previous,
+        );
+        selectedResearchSourceIdRef.current = source.id;
+        setSelectedResearchSource(source);
+        setResearchDetailStatus('ready');
+        setResearchDetailError(null);
+        if (source.status === 'fetched') {
+          setSelectedResearchSourceIds((previous) =>
+            previous.includes(source.id) ? previous : [...previous, source.id],
+          );
+        }
+        setAnnouncement('Source fetched and extracted.');
+        await loadResearchStatus({ silent: true });
+        await loadResearchSources({ silent: true });
+        return source;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setResearchActionError(errorMessage(error));
+        if (error instanceof ApiError) {
+          await loadResearchStatus({ silent: true });
+          await loadResearchSources({ silent: true });
+        }
+        return null;
+      } finally {
+        setReadingResearchUrl(null);
+      }
+    },
+    [api, handleAccessError, loadResearchSources, loadResearchStatus],
+  );
+
+  const selectResearchSource = useCallback(
+    async (sourceId: string): Promise<void> => {
+      const requestId = ++researchDetailRequestRef.current;
+      selectedResearchSourceIdRef.current = sourceId;
+      setResearchDetailStatus('loading');
+      setResearchDetailError(null);
+      setResearchActionError(null);
+      try {
+        const payload = await api.getResearchSource(sourceId);
+        if (
+          requestId !== researchDetailRequestRef.current ||
+          selectedResearchSourceIdRef.current !== sourceId
+        ) {
+          return;
+        }
+        setSelectedResearchSource(payload.source);
+        setResearchDetailStatus('ready');
+        if (payload.source.status === 'fetched') {
+          setSelectedResearchSourceIds((previous) =>
+            previous.includes(sourceId)
+              ? previous
+              : [...previous, sourceId],
+          );
+        }
+      } catch (error) {
+        if (
+          requestId !== researchDetailRequestRef.current ||
+          selectedResearchSourceIdRef.current !== sourceId
+        ) {
+          return;
+        }
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setResearchDetailError(errorMessage(error));
+        setResearchDetailStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const clearSelectedResearchSource = useCallback(() => {
+    researchDetailRequestRef.current += 1;
+    selectedResearchSourceIdRef.current = null;
+    setSelectedResearchSource(null);
+    setResearchDetailStatus('idle');
+    setResearchDetailError(null);
+  }, []);
+
+  const toggleResearchSourceSelection = useCallback(
+    (sourceId: string): void => {
+      const source =
+        researchSources.find((item) => item.id === sourceId) ??
+        researchSearchResult?.results.find((item) => item.id === sourceId) ??
+        (selectedResearchSource?.id === sourceId
+          ? selectedResearchSource
+          : null);
+      if (!source || source.status !== 'fetched') {
+        return;
+      }
+      setSelectedResearchSourceIds((previous) =>
+        previous.includes(sourceId)
+          ? previous.filter((id) => id !== sourceId)
+          : [...previous, sourceId],
+      );
+    },
+    [researchSources, researchSearchResult, selectedResearchSource],
+  );
+
+  const synthesizeResearch = useCallback(
+    async (question: string): Promise<ResearchSynthesisResponse | null> => {
+      if (selectedResearchSourceIds.length === 0) {
+        setResearchActionError(
+          'Select at least one fetched source to synthesize.',
+        );
+        return null;
+      }
+      setIsSynthesizing(true);
+      setResearchActionError(null);
+      try {
+        const payload = await api.synthesizeResearch({
+          question: question.trim() ? question.trim() : null,
+          source_ids: selectedResearchSourceIds,
+        });
+        setResearchSynthesis(payload);
+        setAnnouncement('Research synthesis ready.');
+        return payload;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setResearchActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSynthesizing(false);
+      }
+    },
+    [api, handleAccessError, selectedResearchSourceIds],
+  );
+
+  const loadFileRoots = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++filesRequestRef.current;
+      if (!silent) {
+        setFileRootsStatus('loading');
+        setFileRootsError(null);
+      }
+      try {
+        const payload = await api.listFileRoots({ signal });
+        if (requestId !== filesRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setFileRoots(payload);
+        const preferred =
+          payload.roots.find((root) => root.available) ?? payload.roots[0];
+        setSelectedFileRootId((previous) => {
+          if (previous && payload.roots.some((root) => root.id === previous)) {
+            return previous;
+          }
+          return preferred?.id ?? '';
+        });
+        setFileRootsStatus('ready');
+        setFileRootsError(null);
+      } catch (error) {
+        if (
+          requestId !== filesRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setFileRootsError(errorMessage(error));
+        setFileRootsStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadFileDirectory = useCallback(
+    async (
+      rootId: string,
+      relativePath: string,
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++fileDirectoryRequestRef.current;
+      if (!silent) {
+        setFileDirectoryStatus('loading');
+        setFileDirectoryError(null);
+      }
+      try {
+        const payload = await api.listFiles({
+          rootId,
+          relativePath: relativePath || undefined,
+          signal,
+        });
+        if (
+          requestId !== fileDirectoryRequestRef.current ||
+          signal?.aborted
+        ) {
+          return;
+        }
+        setFileDirectory(payload);
+        setFileDirectoryStatus('ready');
+        setFileDirectoryError(null);
+      } catch (error) {
+        if (
+          requestId !== fileDirectoryRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setFileDirectoryError(errorMessage(error));
+        setFileDirectoryStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadDocuments = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++documentsRequestRef.current;
+      if (!silent) {
+        setDocumentsStatus('loading');
+        setDocumentsError(null);
+      }
+      try {
+        const payload = await api.listDocuments({
+          rootId: documentsRootFilter || undefined,
+          signal,
+        });
+        if (requestId !== documentsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setDocuments(payload.documents);
+        setDocumentTotal(payload.total);
+        setDocumentsStatus('ready');
+        setDocumentsError(null);
+      } catch (error) {
+        if (
+          requestId !== documentsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setDocumentsError(errorMessage(error));
+        setDocumentsStatus('error');
+      }
+    },
+    [api, documentsRootFilter, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'files') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadFileRoots({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadFileRoots]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'files') {
+      return;
+    }
+    if (!selectedFileRootId) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadFileDirectory(selectedFileRootId, fileRelativePath, {
+      signal: controller.signal,
+    });
+    return () => controller.abort();
+  }, [
+    authStatus,
+    activeView,
+    selectedFileRootId,
+    fileRelativePath,
+    loadFileDirectory,
+  ]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'files') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadDocuments({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadDocuments]);
+
+  const clearFileActionError = useCallback(
+    () => setFileActionError(null),
+    [],
+  );
+
+  const refreshFileRoots = useCallback(() => {
+    setFileActionError(null);
+    void loadFileRoots();
+  }, [loadFileRoots]);
+
+  const refreshFileDirectory = useCallback(() => {
+    setFileActionError(null);
+    if (selectedFileRootId) {
+      void loadFileDirectory(selectedFileRootId, fileRelativePath);
+    }
+  }, [fileRelativePath, loadFileDirectory, selectedFileRootId]);
+
+  const selectFileRoot = useCallback((rootId: string): void => {
+    setFileActionError(null);
+    setSelectedFileRootId(rootId);
+    setFileRelativePath('');
+  }, []);
+
+  const openFileDirectory = useCallback((relativePath: string): void => {
+    setFileActionError(null);
+    setFileRelativePath(relativePath);
+  }, []);
+
+  const refreshDocuments = useCallback(() => {
+    setFileActionError(null);
+    void loadDocuments();
+  }, [loadDocuments]);
+
+  const updateDocumentsRootFilter = useCallback((rootId: string): void => {
+    setFileActionError(null);
+    setDocumentsRootFilter(rootId);
+  }, []);
+
+  const processFile = useCallback(
+    async (input: FileProcessInput): Promise<ProcessedDocument | null> => {
+      setIsProcessingFile(true);
+      setFileActionError(null);
+      try {
+        const payload = await api.processFile(input);
+        setAnnouncement('File processed locally.');
+        await loadDocuments({ silent: true });
+        return payload.document;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setFileActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsProcessingFile(false);
+      }
+    },
+    [api, handleAccessError, loadDocuments],
+  );
+
+  const clearSelectedDocument = useCallback(() => {
+    documentDetailRequestRef.current += 1;
+    selectedDocumentIdRef.current = null;
+    setSelectedDocument(null);
+    setDocumentDetailStatus('idle');
+    setDocumentDetailError(null);
+    setDocumentAnalysis(null);
+    setDocumentSummary(null);
+  }, []);
+
+  const selectDocument = useCallback(
+    async (documentId: string): Promise<void> => {
+      const requestId = ++documentDetailRequestRef.current;
+      selectedDocumentIdRef.current = documentId;
+      setDocumentDetailStatus('loading');
+      setDocumentDetailError(null);
+      setDocumentAnalysis(null);
+      setDocumentSummary(null);
+      setFileActionError(null);
+      try {
+        const payload = await api.getDocument(documentId);
+        if (
+          requestId !== documentDetailRequestRef.current ||
+          selectedDocumentIdRef.current !== documentId
+        ) {
+          return;
+        }
+        setSelectedDocument(payload.document);
+        setDocumentDetailStatus('ready');
+      } catch (error) {
+        if (
+          requestId !== documentDetailRequestRef.current ||
+          selectedDocumentIdRef.current !== documentId
+        ) {
+          return;
+        }
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setDocumentDetailError(errorMessage(error));
+        setDocumentDetailStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const searchDocuments = useCallback(
+    async (input: DocumentSearchInput): Promise<DocumentSearchResponse | null> => {
+      setIsSearchingDocuments(true);
+      setFileActionError(null);
+      try {
+        const payload = await api.searchDocuments(input);
+        setDocumentSearchResult(payload);
+        setAnnouncement(`Found ${payload.count} matching processed document passage(s).`);
+        return payload;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setFileActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSearchingDocuments(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const clearDocumentSearch = useCallback(() => {
+    setDocumentSearchResult(null);
+  }, []);
+
+  const analyzeDocument = useCallback(
+    async (
+      input: DocumentAnalyzeInput,
+    ): Promise<DocumentAnalysisResponse | null> => {
+      setIsAnalyzingDocument(true);
+      setFileActionError(null);
+      try {
+        const payload = await api.analyzeDocument(input);
+        setDocumentAnalysis(payload);
+        return payload;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setFileActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsAnalyzingDocument(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const summarizeDocument = useCallback(
+    async (
+      input: DocumentSummarizeInput,
+    ): Promise<DocumentSummaryResponse | null> => {
+      setIsSummarizingDocument(true);
+      setFileActionError(null);
+      try {
+        const payload = await api.summarizeDocument(input);
+        setDocumentSummary(payload);
+        setAnnouncement(
+          payload.mode === 'external'
+            ? 'External document summary ready.'
+            : 'Local extractive summary ready.',
+        );
+        return payload;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setFileActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSummarizingDocument(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const deleteDocument = useCallback(
+    async (documentId: string): Promise<boolean> => {
+      setIsDeletingDocumentId(documentId);
+      setFileActionError(null);
+      try {
+        await api.deleteDocument(documentId, true);
+        if (selectedDocumentIdRef.current === documentId) {
+          clearSelectedDocument();
+        }
+        setAnnouncement(
+          'Processed document record deleted. The original file was not modified.',
+        );
+        await loadDocuments({ silent: true });
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setFileActionError(errorMessage(error));
+        return false;
+      } finally {
+        setIsDeletingDocumentId(null);
+      }
+    },
+    [api, clearSelectedDocument, handleAccessError, loadDocuments],
+  );
 
   const loadMessages = useCallback(
     async (conversationId: string, showLoading = true): Promise<void> => {
@@ -2244,6 +3491,68 @@ export function useAthenaApp(api: AthenaApi) {
     isSavingMemory,
     isDeletingMemoryId,
     isExportingMemory,
+    tasks,
+    taskTotal,
+    taskStatus,
+    taskError,
+    taskFilters,
+    taskActionError,
+    isSavingTask,
+    taskBusyId,
+    reminders,
+    reminderTotal,
+    reminderStatus,
+    reminderError,
+    isSavingReminder,
+    reminderBusyId,
+    dailyBriefing,
+    weeklyBriefing,
+    briefingStatus,
+    briefingError,
+    timezone,
+    researchStatusInfo,
+    researchStatus,
+    researchStatusError,
+    researchActionError,
+    researchSources,
+    researchSourcesTotal,
+    researchSourcesStatus,
+    researchSourcesError,
+    researchFilter,
+    researchSearchResult,
+    isSearchingResearch,
+    readingResearchUrl,
+    selectedResearchSource,
+    researchDetailStatus,
+    researchDetailError,
+    selectedResearchSourceIds,
+    researchSynthesis,
+    isSynthesizing,
+    fileRoots,
+    fileRootsStatus,
+    fileRootsError,
+    selectedFileRootId,
+    fileRelativePath,
+    fileDirectory,
+    fileDirectoryStatus,
+    fileDirectoryError,
+    fileActionError,
+    isProcessingFile,
+    documents,
+    documentTotal,
+    documentsStatus,
+    documentsError,
+    documentsRootFilter,
+    selectedDocument,
+    documentDetailStatus,
+    documentDetailError,
+    documentSearchResult,
+    isSearchingDocuments,
+    documentAnalysis,
+    isAnalyzingDocument,
+    documentSummary,
+    isSummarizingDocument,
+    isDeletingDocumentId,
     providerReady,
     databaseReady,
     authConfigured,
@@ -2280,6 +3589,9 @@ export function useAthenaApp(api: AthenaApi) {
     showChat,
     showIntelligence,
     showMemory,
+    showTasks,
+    showResearch,
+    showFiles,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,
@@ -2296,6 +3608,42 @@ export function useAthenaApp(api: AthenaApi) {
     updateMemory,
     deleteMemory,
     exportMemories,
+    updateTaskFilters,
+    refreshTasks,
+    refreshReminders,
+    refreshBriefings,
+    clearTaskActionError,
+    createTask,
+    updateTask,
+    completeTask,
+    archiveTask,
+    createReminder,
+    cancelReminder,
+    updateResearchFilter,
+    clearResearchActionError,
+    refreshResearchStatus,
+    refreshResearchSources,
+    searchResearch,
+    readResearchUrl,
+    selectResearchSource,
+    clearSelectedResearchSource,
+    toggleResearchSourceSelection,
+    synthesizeResearch,
+    clearFileActionError,
+    refreshFileRoots,
+    refreshFileDirectory,
+    selectFileRoot,
+    openFileDirectory,
+    refreshDocuments,
+    updateDocumentsRootFilter,
+    processFile,
+    selectDocument,
+    clearSelectedDocument,
+    searchDocuments,
+    clearDocumentSearch,
+    analyzeDocument,
+    summarizeDocument,
+    deleteDocument,
     sendMessage,
     stopGeneration,
     dismissChatError,

@@ -9,9 +9,12 @@ import {
   NoticeBanner,
 } from './components/Feedback';
 import { SparkIcon } from './components/Icons';
+import { FilesPage } from './components/FilesPage';
 import { IntelligencePage } from './components/IntelligencePage';
 import { LoginScreen } from './components/LoginScreen';
 import { MemoryPage } from './components/MemoryPage';
+import { ResearchPage } from './components/ResearchPage';
+import { TasksPage } from './components/TasksPage';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { useAthenaApp } from './hooks/useAthenaApp';
@@ -66,21 +69,42 @@ export function App({ api }: AppProps) {
   const provider = app.readiness?.checks.llm_provider;
   const isIntelligence = app.activeView === 'intelligence';
   const isMemory = app.activeView === 'memory';
-  const isConversation = app.activeConversationId !== null;
+  const isTasks = app.activeView === 'tasks';
+  const isResearch = app.activeView === 'research';
+  const isFiles = app.activeView === 'files';
+  const isConversation =
+    !isIntelligence &&
+    !isMemory &&
+    !isTasks &&
+    !isResearch &&
+    !isFiles &&
+    app.activeConversationId !== null;
   const title = isIntelligence
     ? 'Intelligence'
     : isMemory
       ? 'Memory'
-      : isConversation
-        ? (app.activeConversation?.title ?? 'Conversation')
-        : 'New conversation';
+      : isTasks
+        ? 'Tasks'
+        : isResearch
+          ? 'Research'
+          : isFiles
+            ? 'Files'
+            : isConversation
+              ? (app.activeConversation?.title ?? 'Conversation')
+              : 'New conversation';
   const eyebrow = isIntelligence
     ? 'Model routing'
     : isMemory
       ? 'Long-term memory'
-      : isConversation
-        ? 'Conversation'
-        : 'Chat';
+      : isTasks
+        ? 'Personal productivity'
+        : isResearch
+          ? 'Source-linked research'
+          : isFiles
+            ? 'Allowlisted files'
+            : isConversation
+              ? 'Conversation'
+              : 'Chat';
   const providerReason = provider?.reason ?? null;
   const providerBannerTitle =
     providerReason === 'invalid_model_registry'
@@ -149,6 +173,9 @@ export function App({ api }: AppProps) {
         onSelect={app.selectConversation}
         onNew={app.startNewConversation}
         onShowChat={app.showChat}
+        onShowTasks={app.showTasks}
+        onShowResearch={app.showResearch}
+        onShowFiles={app.showFiles}
         onShowIntelligence={app.showIntelligence}
         onShowMemory={app.showMemory}
         onRetry={app.retryConversations}
@@ -170,7 +197,7 @@ export function App({ api }: AppProps) {
         <Topbar
           title={title}
           eyebrow={eyebrow}
-          isConversation={!isIntelligence && !isMemory && isConversation}
+          isConversation={isConversation}
           mode={app.mode}
           connectionStatus={app.connectionStatus}
           readiness={app.readiness}
@@ -236,6 +263,113 @@ export function App({ api }: AppProps) {
               code={app.accessError.code}
               message={app.accessError.message}
               onRetry={app.dismissAccessErrorAndRetry}
+            />
+          ) : isTasks ? (
+            <TasksPage
+              tasks={app.tasks}
+              total={app.taskTotal}
+              status={app.taskStatus}
+              error={app.taskError}
+              filters={app.taskFilters}
+              actionError={app.taskActionError}
+              isSavingTask={app.isSavingTask}
+              taskBusyId={app.taskBusyId}
+              reminders={app.reminders}
+              reminderTotal={app.reminderTotal}
+              reminderStatus={app.reminderStatus}
+              reminderError={app.reminderError}
+              isSavingReminder={app.isSavingReminder}
+              reminderBusyId={app.reminderBusyId}
+              dailyBriefing={app.dailyBriefing}
+              weeklyBriefing={app.weeklyBriefing}
+              briefingStatus={app.briefingStatus}
+              briefingError={app.briefingError}
+              timezone={app.timezone}
+              onFiltersChange={app.updateTaskFilters}
+              onRefreshTasks={app.refreshTasks}
+              onRefreshReminders={app.refreshReminders}
+              onRefreshBriefings={app.refreshBriefings}
+              onClearActionError={app.clearTaskActionError}
+              onCreateTask={app.createTask}
+              onUpdateTask={app.updateTask}
+              onCompleteTask={app.completeTask}
+              onArchiveTask={app.archiveTask}
+              onCreateReminder={app.createReminder}
+              onCancelReminder={app.cancelReminder}
+            />
+          ) : isResearch ? (
+            <ResearchPage
+              statusInfo={app.researchStatusInfo}
+              status={app.researchStatus}
+              statusError={app.researchStatusError}
+              actionError={app.researchActionError}
+              sources={app.researchSources}
+              sourcesTotal={app.researchSourcesTotal}
+              sourcesStatus={app.researchSourcesStatus}
+              sourcesError={app.researchSourcesError}
+              filter={app.researchFilter}
+              searchResult={app.researchSearchResult}
+              isSearching={app.isSearchingResearch}
+              readingUrl={app.readingResearchUrl}
+              selectedSource={app.selectedResearchSource}
+              detailStatus={app.researchDetailStatus}
+              detailError={app.researchDetailError}
+              selectedSourceIds={app.selectedResearchSourceIds}
+              synthesis={app.researchSynthesis}
+              isSynthesizing={app.isSynthesizing}
+              onFilterChange={app.updateResearchFilter}
+              onClearActionError={app.clearResearchActionError}
+              onRefreshStatus={app.refreshResearchStatus}
+              onRefreshSources={app.refreshResearchSources}
+              onSearch={app.searchResearch}
+              onReadUrl={app.readResearchUrl}
+              onSelectSource={app.selectResearchSource}
+              onClearSelectedSource={app.clearSelectedResearchSource}
+              onToggleSourceSelection={app.toggleResearchSourceSelection}
+              onSynthesize={app.synthesizeResearch}
+            />
+          ) : isFiles ? (
+            <FilesPage
+              fileRoots={app.fileRoots}
+              fileRootsStatus={app.fileRootsStatus}
+              fileRootsError={app.fileRootsError}
+              selectedRootId={app.selectedFileRootId}
+              relativePath={app.fileRelativePath}
+              directory={app.fileDirectory}
+              directoryStatus={app.fileDirectoryStatus}
+              directoryError={app.fileDirectoryError}
+              actionError={app.fileActionError}
+              isProcessingFile={app.isProcessingFile}
+              documents={app.documents}
+              documentTotal={app.documentTotal}
+              documentsStatus={app.documentsStatus}
+              documentsError={app.documentsError}
+              documentsRootFilter={app.documentsRootFilter}
+              selectedDocument={app.selectedDocument}
+              documentDetailStatus={app.documentDetailStatus}
+              documentDetailError={app.documentDetailError}
+              documentSearchResult={app.documentSearchResult}
+              isSearchingDocuments={app.isSearchingDocuments}
+              documentAnalysis={app.documentAnalysis}
+              isAnalyzingDocument={app.isAnalyzingDocument}
+              documentSummary={app.documentSummary}
+              isSummarizingDocument={app.isSummarizingDocument}
+              isDeletingDocumentId={app.isDeletingDocumentId}
+              onClearActionError={app.clearFileActionError}
+              onRefreshRoots={app.refreshFileRoots}
+              onRefreshDirectory={app.refreshFileDirectory}
+              onSelectRoot={app.selectFileRoot}
+              onOpenDirectory={app.openFileDirectory}
+              onRefreshDocuments={app.refreshDocuments}
+              onDocumentsRootFilterChange={app.updateDocumentsRootFilter}
+              onProcessFile={app.processFile}
+              onSelectDocument={app.selectDocument}
+              onClearSelectedDocument={app.clearSelectedDocument}
+              onSearchDocuments={app.searchDocuments}
+              onClearDocumentSearch={app.clearDocumentSearch}
+              onAnalyzeDocument={app.analyzeDocument}
+              onSummarizeDocument={app.summarizeDocument}
+              onDeleteDocument={app.deleteDocument}
             />
           ) : isIntelligence ? (
             <IntelligencePage

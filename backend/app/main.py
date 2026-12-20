@@ -18,6 +18,8 @@ from backend.app.config import Settings
 from backend.app.conversation_turns import ConversationTurnService
 from backend.app.db import Database
 from backend.app.errors import APIError, error_payload, error_response
+from backend.app.files import FileService
+from backend.app.files_repository import FilesRepository
 from backend.app.logging_config import configure_logging, request_id_var
 from backend.app.identity import (
     IdentityConfigError,
@@ -27,21 +29,33 @@ from backend.app.identity import (
 from backend.app.memory import MemoryService
 from backend.app.memory_repository import MemoryRepository
 from backend.app.middleware import OriginCheckMiddleware, RequestContextMiddleware
+from backend.app.productivity import ProductivityService, ReminderScheduler
+from backend.app.productivity_repository import ProductivityRepository
 from backend.app.repositories import (
     AppSettingsRepository,
     ConversationRepository,
     SessionRepository,
 )
+from backend.app.research import ResearchService
+from backend.app.research_repository import ResearchRepository
 from backend.app.routes import (
     auth,
     conversations,
+    files,
     health,
     intelligence,
     memories,
+    productivity,
+    research,
+    tools,
     voice,
 )
 from backend.app.routing import ModelRouter
 from backend.app.routing_repository import RoutingRepository
+from backend.app.search import SearchProvider, build_search_provider
+from backend.app.tools import ToolContext, ToolRegistry, ToolService
+from backend.app.tools_repository import ToolApprovalsRepository
+from backend.app.web_research import WebFetcher
 from backend.llm import LLMProvider, build_provider
 from backend.llm.registry import ModelRegistry, ModelRegistryError
 from backend.voice.base import STTAdapter, TTSAdapter
@@ -58,6 +72,8 @@ def create_app(
     providers: dict[str, LLMProvider] | None = None,
     voice_stt_adapter: STTAdapter | None = None,
     voice_tts_adapter: TTSAdapter | None = None,
+    search_provider: SearchProvider | None = None,
+    web_fetcher: WebFetcher | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -165,6 +181,72 @@ def create_app(
             conversation_turns=app.state.conversation_turns,
             conversations_repository=conversation_repository,
         )
+
+        productivity_repository = ProductivityRepository(database)
+        productivity_service = ProductivityService(
+            productivity_repository,
+            default_timezone=settings.timezone,
+        )
+        app.state.productivity_repo = productivity_repository
+        app.state.productivity = productivity_service
+        reminder_scheduler = ReminderScheduler(
+            productivity_service,
+            interval_seconds=settings.scheduler_interval_seconds,
+            enabled=settings.scheduler_enabled,
+        )
+        app.state.reminder_scheduler = reminder_scheduler
+
+        research_repository = ResearchRepository(database)
+        active_search_provider = (
+            search_provider
+            if search_provider is not None
+            else build_search_provider(settings)
+        )
+        active_fetcher = (
+            web_fetcher
+            if web_fetcher is not None
+            else WebFetcher(
+                timeout_seconds=settings.research_fetch_timeout_seconds,
+                max_bytes=settings.research_max_page_bytes,
+                max_text_chars=settings.research_max_text_chars,
+            )
+        )
+        research_service = ResearchService(
+            repository=research_repository,
+            provider=active_search_provider,
+            fetcher=active_fetcher,
+            model_router=app.state.model_router,
+            settings=settings,
+        )
+        app.state.research_repo = research_repository
+        app.state.research = research_service
+
+        files_repository = FilesRepository(database)
+        file_service = FileService(
+            settings=settings,
+            repository=files_repository,
+            model_router=app.state.model_router,
+        )
+        app.state.files_repo = files_repository
+        app.state.files = file_service
+
+        approvals_repository = ToolApprovalsRepository(database)
+        tool_context = ToolContext(
+            productivity=productivity_service,
+            research=research_service,
+            files=file_service,
+            settings=settings,
+        )
+        tool_registry = ToolRegistry(tool_context)
+        tool_service = ToolService(
+            registry=tool_registry,
+            repository=approvals_repository,
+            ttl_seconds=settings.tool_approval_ttl_seconds,
+        )
+        app.state.tool_approvals_repo = approvals_repository
+        app.state.tool_registry = tool_registry
+        app.state.tools = tool_service
+
         logger.info(
             "startup_complete",
             extra={
@@ -172,12 +254,24 @@ def create_app(
                     "provider": app.state.provider.name,
                     "provider_configured": app.state.provider.is_configured,
                     "registry_valid": registry is not None,
+                    "search_provider": active_search_provider.name,
+                    "search_configured": active_search_provider.is_configured,
+                    "file_root_count": len(settings.file_allowed_root_paths),
+                    "scheduler_enabled": settings.scheduler_enabled,
                 }
             },
         )
+        await reminder_scheduler.start()
         try:
             yield
         finally:
+            try:
+                await reminder_scheduler.stop()
+            except Exception as exc:
+                logger.error(
+                    "scheduler_shutdown_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
             logger.info("shutdown_complete")
 
     app = FastAPI(
@@ -265,4 +359,8 @@ def create_app(
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)
+    app.include_router(productivity.router)
+    app.include_router(research.router)
+    app.include_router(files.router)
+    app.include_router(tools.router)
     return app

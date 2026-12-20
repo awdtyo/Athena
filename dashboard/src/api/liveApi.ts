@@ -1,7 +1,27 @@
 import type {
+  AggregateFunction,
   AthenaApi,
+  Briefing,
+  BriefingOptions,
   ChatStreamEvent,
   Conversation,
+  DocumentAnalysisResponse,
+  DocumentAnalyzeInput,
+  DocumentColumnDescription,
+  DocumentDeleteResponse,
+  DocumentDetailResponse,
+  DocumentSearchInput,
+  DocumentSearchResponse,
+  DocumentsListOptions,
+  DocumentsResponse,
+  DocumentSummarizeInput,
+  DocumentSummaryResponse,
+  FileListOptions,
+  FileListResponse,
+  FileProcessInput,
+  FileRootsResponse,
+  FileEntry,
+  FileRoot,
   HealthResponse,
   IntelligenceResponse,
   LogoutResponse,
@@ -17,18 +37,42 @@ import type {
   MemoryStatus,
   MemoryUpdateInput,
   Message,
+  ModelAttribution,
   ModelHealth,
   ModelInfo,
   ModelTestResult,
+  ProcessedDocument,
+  ProcessedDocumentDetail,
+  ProcessFileResponse,
   ProviderInfo,
   ReadyResponse,
+  Reminder,
+  ReminderCreateInput,
+  ReminderListOptions,
+  ReminderListResponse,
   RequestOptions,
+  ResearchReadResponse,
+  ResearchSearchInput,
+  ResearchSearchResponse,
+  ResearchSource,
+  ResearchSourceResponse,
+  ResearchSourcesOptions,
+  ResearchSourcesResponse,
+  ResearchStatusResponse,
+  ResearchSynthesizeInput,
+  ResearchSynthesisResponse,
   RoutingMode,
   RoutingModeState,
   SessionResponse,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
+  SupportedFileFormat,
+  TaskCreateInput,
+  TaskItem,
+  TaskListOptions,
+  TaskListResponse,
   TaskRouteInfo,
+  TaskUpdateInput,
   VoiceCancelResponse,
   VoiceReadinessCheck,
   VoiceStreamEvent,
@@ -344,6 +388,523 @@ function isReadyResponse(value: unknown): value is ReadyResponse {
 function isSessionResponse(value: unknown): value is SessionResponse {
   return (
     isRecord(value) && value.authenticated === true && isString(value.expires_at)
+  );
+}
+
+const TASK_STATUSES: readonly TaskItem['status'][] = [
+  'open',
+  'in_progress',
+  'done',
+  'archived',
+];
+const TASK_PRIORITIES: readonly TaskItem['priority'][] = [
+  'low',
+  'medium',
+  'high',
+  'urgent',
+];
+const REMINDER_RECURRENCES: readonly Reminder['recurrence'][] = [
+  'none',
+  'daily',
+  'weekly',
+  'monthly',
+];
+const REMINDER_STATUSES: readonly Reminder['status'][] = [
+  'pending',
+  'delivered',
+  'cancelled',
+];
+const RESEARCH_SOURCE_STATUSES: readonly ResearchSource['status'][] = [
+  'unverified',
+  'fetched',
+  'failed',
+];
+const AGGREGATE_FUNCTIONS: readonly AggregateFunction[] = [
+  'count',
+  'sum',
+  'avg',
+  'min',
+  'max',
+];
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isString);
+}
+
+function isTaskItem(value: unknown): value is TaskItem {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.title) &&
+    isString(value.description) &&
+    isString(value.status) &&
+    (TASK_STATUSES as readonly string[]).includes(value.status) &&
+    isString(value.priority) &&
+    (TASK_PRIORITIES as readonly string[]).includes(value.priority) &&
+    isNullableString(value.due_at) &&
+    isString(value.source) &&
+    isString(value.created_at) &&
+    isString(value.updated_at) &&
+    isNullableString(value.completed_at) &&
+    isNullableString(value.archived_at)
+  );
+}
+
+function isTaskListResponse(value: unknown): value is TaskListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.tasks) &&
+    value.tasks.every(isTaskItem) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+function isReminder(value: unknown): value is Reminder {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.title) &&
+    isString(value.note) &&
+    isString(value.remind_at) &&
+    isString(value.timezone) &&
+    isString(value.recurrence) &&
+    (REMINDER_RECURRENCES as readonly string[]).includes(value.recurrence) &&
+    isString(value.status) &&
+    (REMINDER_STATUSES as readonly string[]).includes(value.status) &&
+    isNullableString(value.task_id) &&
+    isString(value.source) &&
+    isString(value.created_at) &&
+    isString(value.updated_at) &&
+    isNullableString(value.last_fired_at) &&
+    isNullableString(value.delivered_at) &&
+    isFiniteNumber(value.fire_count)
+  );
+}
+
+function isReminderListResponse(value: unknown): value is ReminderListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.reminders) &&
+    value.reminders.every(isReminder) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+function isBriefing(value: unknown): value is Briefing {
+  if (!isRecord(value) || !isRecord(value.counts)) {
+    return false;
+  }
+  const counts = value.counts;
+  return (
+    (value.briefing_type === 'daily' || value.briefing_type === 'weekly') &&
+    isString(value.timezone) &&
+    isString(value.period_start) &&
+    isString(value.period_end) &&
+    isString(value.generated_at) &&
+    isString(value.summary) &&
+    isFiniteNumber(counts.active_tasks) &&
+    isFiniteNumber(counts.due_in_period) &&
+    isFiniteNumber(counts.overdue_tasks) &&
+    isFiniteNumber(counts.completed_in_period) &&
+    isFiniteNumber(counts.unscheduled_tasks) &&
+    isFiniteNumber(counts.upcoming_reminders) &&
+    isFiniteNumber(counts.overdue_reminders) &&
+    Array.isArray(value.overdue_tasks) &&
+    value.overdue_tasks.every(isTaskItem) &&
+    Array.isArray(value.tasks_due) &&
+    value.tasks_due.every(isTaskItem) &&
+    Array.isArray(value.tasks_completed) &&
+    value.tasks_completed.every(isTaskItem) &&
+    Array.isArray(value.upcoming_reminders) &&
+    value.upcoming_reminders.every(isReminder) &&
+    Array.isArray(value.overdue_reminders) &&
+    value.overdue_reminders.every(isReminder)
+  );
+}
+
+function isResearchSource(value: unknown): value is ResearchSource {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.url) &&
+    isString(value.title) &&
+    isString(value.domain) &&
+    isString(value.snippet) &&
+    isString(value.status) &&
+    (RESEARCH_SOURCE_STATUSES as readonly string[]).includes(value.status) &&
+    typeof value.readable === 'boolean' &&
+    isNullableString(value.fetched_at) &&
+    isString(value.content_type) &&
+    isFiniteNumber(value.word_count) &&
+    isNullableString(value.error_code) &&
+    isString(value.excerpt) &&
+    isNullableString(value.created_at) &&
+    isNullableString(value.updated_at) &&
+    (value.text === undefined || isString(value.text)) &&
+    (value.final_url === undefined || isNullableString(value.final_url)) &&
+    (value.truncated === undefined || typeof value.truncated === 'boolean')
+  );
+}
+
+function isResearchStatusResponse(value: unknown): value is ResearchStatusResponse {
+  if (!isRecord(value) || !isRecord(value.counts)) {
+    return false;
+  }
+  return (
+    isString(value.provider) &&
+    typeof value.configured === 'boolean' &&
+    isString(value.privacy_note) &&
+    isFiniteNumber(value.search_max_results) &&
+    isFiniteNumber(value.counts.unverified) &&
+    isFiniteNumber(value.counts.fetched) &&
+    isFiniteNumber(value.counts.failed) &&
+    isFiniteNumber(value.counts.total) &&
+    isNullableString(value.notice)
+  );
+}
+
+function isResearchSearchResponse(value: unknown): value is ResearchSearchResponse {
+  return (
+    isRecord(value) &&
+    isString(value.query) &&
+    isString(value.provider) &&
+    isString(value.privacy_note) &&
+    isFiniteNumber(value.result_count) &&
+    Array.isArray(value.results) &&
+    value.results.every(isResearchSource) &&
+    isString(value.notice)
+  );
+}
+
+function isResearchReadResponse(value: unknown): value is ResearchReadResponse {
+  return (
+    isRecord(value) &&
+    value.read === true &&
+    isResearchSource(value.source) &&
+    (value.final_url === undefined || isNullableString(value.final_url)) &&
+    (value.truncated === undefined || typeof value.truncated === 'boolean')
+  );
+}
+
+function isResearchSourcesResponse(value: unknown): value is ResearchSourcesResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.sources) &&
+    value.sources.every(isResearchSource) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+function isModelAttribution(value: unknown): value is ModelAttribution {
+  return (
+    isRecord(value) &&
+    isNullableString(value.model_key) &&
+    isNullableString(value.provider_id) &&
+    isNullableString(value.model_id) &&
+    isString(value.route_mode) &&
+    isString(value.task_category) &&
+    typeof value.fallback_used === 'boolean'
+  );
+}
+
+function isResearchSynthesisResponse(
+  value: unknown,
+): value is ResearchSynthesisResponse {
+  return (
+    isRecord(value) &&
+    isString(value.question) &&
+    isString(value.answer) &&
+    Array.isArray(value.sources) &&
+    value.sources.every(isResearchSource) &&
+    Array.isArray(value.citations) &&
+    value.citations.every(
+      (citation) =>
+        isRecord(citation) &&
+        isString(citation.marker) &&
+        isString(citation.source_id) &&
+        isString(citation.url) &&
+        isString(citation.title),
+    ) &&
+    isStringArray(value.invalid_citations) &&
+    isStringArray(value.warnings) &&
+    isModelAttribution(value.attribution) &&
+    isRecord(value.grounding) &&
+    value.grounding.only_fetched_sources_used === true &&
+    value.grounding.untrusted_source_content === true
+  );
+}
+
+function isFileRoot(value: unknown): value is FileRoot {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.label) &&
+    typeof value.available === 'boolean'
+  );
+}
+
+function isSupportedFileFormat(value: unknown): value is SupportedFileFormat {
+  return (
+    isRecord(value) &&
+    isString(value.extension) &&
+    isString(value.media_type) &&
+    isString(value.parser)
+  );
+}
+
+function isFileRootsResponse(value: unknown): value is FileRootsResponse {
+  return (
+    isRecord(value) &&
+    typeof value.enabled === 'boolean' &&
+    Array.isArray(value.roots) &&
+    value.roots.every(isFileRoot) &&
+    Array.isArray(value.supported_formats) &&
+    value.supported_formats.every(isSupportedFileFormat) &&
+    isNullableString(value.notice)
+  );
+}
+
+function isFileEntry(value: unknown): value is FileEntry {
+  return (
+    isRecord(value) &&
+    isString(value.name) &&
+    isString(value.relative_path) &&
+    (value.kind === 'directory' || value.kind === 'file') &&
+    isNullableString(value.extension) &&
+    isNullableString(value.media_type) &&
+    typeof value.supported === 'boolean' &&
+    isNullableNumber(value.size_bytes) &&
+    isNullableString(value.modified_at)
+  );
+}
+
+function isFileListResponse(value: unknown): value is FileListResponse {
+  return (
+    isRecord(value) &&
+    isString(value.root_id) &&
+    isString(value.relative_path) &&
+    Array.isArray(value.entries) &&
+    value.entries.every(isFileEntry) &&
+    typeof value.truncated === 'boolean'
+  );
+}
+
+function isProcessedDocument(value: unknown): value is ProcessedDocument {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.root_id) &&
+    typeof value.root_available === 'boolean' &&
+    isString(value.relative_path) &&
+    isString(value.display_name) &&
+    isString(value.extension) &&
+    isString(value.media_type) &&
+    isFiniteNumber(value.size_bytes) &&
+    isNullableString(value.source_modified_at) &&
+    isFiniteNumber(value.word_count) &&
+    isFiniteNumber(value.char_count) &&
+    typeof value.has_text === 'boolean' &&
+    (value.status === 'processed' || value.status === 'processed_with_warnings') &&
+    isRecord(value.metadata) &&
+    isStringArray(value.warnings) &&
+    isFiniteNumber(value.table_count) &&
+    Array.isArray(value.table_summaries) &&
+    value.table_summaries.every(
+      (summary) =>
+        isRecord(summary) &&
+        isFiniteNumber(summary.index) &&
+        isString(summary.name) &&
+        isFiniteNumber(summary.row_count) &&
+        isFiniteNumber(summary.column_count) &&
+        typeof summary.truncated === 'boolean',
+    ) &&
+    isString(value.created_at)
+  );
+}
+
+function isDocumentTable(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isString(value.name) &&
+    isStringArray(value.columns) &&
+    Array.isArray(value.rows) &&
+    value.rows.every(isStringArray) &&
+    isFiniteNumber(value.row_count) &&
+    isFiniteNumber(value.column_count) &&
+    typeof value.truncated === 'boolean'
+  );
+}
+
+function isProcessedDocumentDetail(
+  value: unknown,
+): value is ProcessedDocumentDetail {
+  if (!isProcessedDocument(value)) {
+    return false;
+  }
+  const record = value as unknown as Record<string, unknown>;
+  return (
+    isString(record.extracted_text) &&
+    isString(record.excerpt) &&
+    Array.isArray(record.tables) &&
+    record.tables.every(isDocumentTable)
+  );
+}
+
+function isDocumentsResponse(value: unknown): value is DocumentsResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.documents) &&
+    value.documents.every(isProcessedDocument) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+function isDocumentDetailResponse(
+  value: unknown,
+): value is DocumentDetailResponse {
+  return isRecord(value) && isProcessedDocumentDetail(value.document);
+}
+
+function isDocumentSearchResponse(
+  value: unknown,
+): value is DocumentSearchResponse {
+  return (
+    isRecord(value) &&
+    isString(value.query) &&
+    isFiniteNumber(value.count) &&
+    isFiniteNumber(value.total_matches) &&
+    Array.isArray(value.results) &&
+    value.results.every(
+      (result) =>
+        isRecord(result) &&
+        isString(result.document_id) &&
+        isString(result.display_name) &&
+        isString(result.relative_path) &&
+        isString(result.root_id) &&
+        isString(result.extension) &&
+        isString(result.snippet) &&
+        isFiniteNumber(result.offset) &&
+        isFiniteNumber(result.score) &&
+        isStringArray(result.matched_terms) &&
+        isNullableString(result.created_at),
+    )
+  );
+}
+
+function isDocumentAnalysisBase(value: Record<string, unknown>): boolean {
+  return (
+    isString(value.document_id) &&
+    isString(value.display_name) &&
+    isFiniteNumber(value.table_index) &&
+    isString(value.table_name) &&
+    isStringArray(value.columns) &&
+    isFiniteNumber(value.row_count) &&
+    isFiniteNumber(value.column_count) &&
+    typeof value.table_truncated === 'boolean'
+  );
+}
+
+function isColumnDescription(value: unknown): value is DocumentColumnDescription {
+  return (
+    isRecord(value) &&
+    isString(value.name) &&
+    isString(value.inferred_type) &&
+    isFiniteNumber(value.non_empty) &&
+    isFiniteNumber(value.empty) &&
+    isFiniteNumber(value.unique_count) &&
+    Array.isArray(value.top_values) &&
+    value.top_values.every(
+      (item) =>
+        isRecord(item) && isString(item.value) && isFiniteNumber(item.count),
+    ) &&
+    (value.min === null || isString(value.min) || isFiniteNumber(value.min)) &&
+    (value.max === null || isString(value.max) || isFiniteNumber(value.max)) &&
+    isNullableNumber(value.mean)
+  );
+}
+
+function isDocumentAnalysisResponse(
+  value: unknown,
+): value is DocumentAnalysisResponse {
+  if (!isRecord(value) || !isDocumentAnalysisBase(value)) {
+    return false;
+  }
+  if (value.operation === 'preview') {
+    return (
+      Array.isArray(value.rows) &&
+      value.rows.every(isStringArray) &&
+      isFiniteNumber(value.returned_rows)
+    );
+  }
+  if (value.operation === 'describe') {
+    return (
+      Array.isArray(value.descriptions) &&
+      value.descriptions.every(isColumnDescription)
+    );
+  }
+  if (value.operation === 'aggregate') {
+    return (
+      isString(value.function) &&
+      (AGGREGATE_FUNCTIONS as readonly string[]).includes(value.function) &&
+      isNullableString(value.column) &&
+      isNullableString(value.group_by) &&
+      (value.filter === null ||
+        (isRecord(value.filter) &&
+          isString(value.filter.column) &&
+          isString(value.filter.value))) &&
+      isFiniteNumber(value.rows_considered) &&
+      Array.isArray(value.groups) &&
+      value.groups.every(
+        (group) =>
+          isRecord(group) &&
+          isNullableString(group.group) &&
+          isNullableNumber(group.value) &&
+          isFiniteNumber(group.row_count) &&
+          isFiniteNumber(group.skipped_non_numeric),
+      )
+    );
+  }
+  return false;
+}
+
+function isDocumentSummaryResponse(
+  value: unknown,
+): value is DocumentSummaryResponse {
+  return (
+    isRecord(value) &&
+    isString(value.document_id) &&
+    isString(value.display_name) &&
+    (value.mode === 'local' || value.mode === 'external') &&
+    isString(value.summary) &&
+    isStringArray(value.key_points) &&
+    isNullableString(value.focus) &&
+    typeof value.external_processing === 'boolean' &&
+    typeof value.consent_confirmed === 'boolean' &&
+    isFiniteNumber(value.sent_chars) &&
+    isFiniteNumber(value.document_chars) &&
+    typeof value.truncated === 'boolean' &&
+    (value.attribution === null || isModelAttribution(value.attribution)) &&
+    (value.warnings === undefined || isStringArray(value.warnings)) &&
+    (value.notice === undefined || isString(value.notice))
+  );
+}
+
+function isDocumentDeleteResponse(
+  value: unknown,
+): value is DocumentDeleteResponse {
+  return (
+    isRecord(value) &&
+    value.deleted === true &&
+    isString(value.document_id) &&
+    value.original_file_modified === false
   );
 }
 
@@ -1142,4 +1703,559 @@ export class LiveAthenaApi implements AthenaApi {
     return { session_id: payload.session_id, cancelled: true };
   }
 
+  async listTasks(options: TaskListOptions = {}): Promise<TaskListResponse> {
+    const params = new URLSearchParams();
+    if (options.query?.trim()) {
+      params.set('query', options.query.trim());
+    }
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.priority) {
+      params.set('priority', options.priority);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/tasks${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isTaskListResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async createTask(
+    input: TaskCreateInput,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    const response = await this.fetchRaw('/tasks', {
+      method: 'POST',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isTaskItem(payload.task)) {
+      throw invalidResponse();
+    }
+    return payload.task;
+  }
+
+  async updateTask(
+    taskId: string,
+    input: TaskUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    const response = await this.fetchRaw(
+      `/tasks/${encodeURIComponent(taskId)}`,
+      {
+        method: 'PATCH',
+        body: input,
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isTaskItem(payload.task)) {
+      throw invalidResponse();
+    }
+    return payload.task;
+  }
+
+  async completeTask(
+    taskId: string,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    const response = await this.fetchRaw(
+      `/tasks/${encodeURIComponent(taskId)}/complete`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isTaskItem(payload.task)) {
+      throw invalidResponse();
+    }
+    return payload.task;
+  }
+
+  async archiveTask(
+    taskId: string,
+    options: RequestOptions = {},
+  ): Promise<TaskItem> {
+    const response = await this.fetchRaw(
+      `/tasks/${encodeURIComponent(taskId)}/archive`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isTaskItem(payload.task)) {
+      throw invalidResponse();
+    }
+    return payload.task;
+  }
+
+  async listReminders(
+    options: ReminderListOptions = {},
+  ): Promise<ReminderListResponse> {
+    const params = new URLSearchParams();
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.upcoming_before?.trim()) {
+      params.set('upcoming_before', options.upcoming_before.trim());
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/reminders${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isReminderListResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async createReminder(
+    input: ReminderCreateInput,
+    options: RequestOptions = {},
+  ): Promise<Reminder> {
+    const response = await this.fetchRaw('/reminders', {
+      method: 'POST',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isReminder(payload.reminder)) {
+      throw invalidResponse();
+    }
+    return payload.reminder;
+  }
+
+  async cancelReminder(
+    reminderId: string,
+    options: RequestOptions = {},
+  ): Promise<Reminder> {
+    const response = await this.fetchRaw(
+      `/reminders/${encodeURIComponent(reminderId)}/cancel`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isReminder(payload.reminder)) {
+      throw invalidResponse();
+    }
+    return payload.reminder;
+  }
+
+  private async getBriefing(
+    path: '/briefings/daily' | '/briefings/weekly',
+    options: BriefingOptions = {},
+  ): Promise<Briefing> {
+    const timezone = options.timezone?.trim();
+    const query = timezone ? `?timezone=${encodeURIComponent(timezone)}` : '';
+    const response = await this.fetchRaw(`${path}${query}`, {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isBriefing(payload.briefing)) {
+      throw invalidResponse();
+    }
+    return payload.briefing;
+  }
+
+  async getDailyBriefing(options: BriefingOptions = {}): Promise<Briefing> {
+    return this.getBriefing('/briefings/daily', options);
+  }
+
+  async getWeeklyBriefing(options: BriefingOptions = {}): Promise<Briefing> {
+    return this.getBriefing('/briefings/weekly', options);
+  }
+
+  async getResearchStatus(
+    options: RequestOptions = {},
+  ): Promise<ResearchStatusResponse> {
+    const response = await this.fetchRaw('/research/status', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isResearchStatusResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async researchSearch(
+    input: ResearchSearchInput,
+    options: RequestOptions = {},
+  ): Promise<ResearchSearchResponse> {
+    const body: Record<string, unknown> = { query: input.query };
+    if (input.max_results !== undefined) {
+      body.max_results = input.max_results;
+    }
+    const response = await this.fetchRaw('/research/search', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isResearchSearchResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async researchRead(
+    url: string,
+    options: RequestOptions = {},
+  ): Promise<ResearchReadResponse> {
+    const response = await this.fetchRaw('/research/read', {
+      method: 'POST',
+      body: { url },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isResearchReadResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async listResearchSources(
+    options: ResearchSourcesOptions = {},
+  ): Promise<ResearchSourcesResponse> {
+    const params = new URLSearchParams();
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/research/sources${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isResearchSourcesResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getResearchSource(
+    sourceId: string,
+    options: RequestOptions = {},
+  ): Promise<ResearchSourceResponse> {
+    const response = await this.fetchRaw(
+      `/research/sources/${encodeURIComponent(sourceId)}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isResearchSource(payload.source)) {
+      throw invalidResponse();
+    }
+    return { source: payload.source };
+  }
+
+  async synthesizeResearch(
+    input: ResearchSynthesizeInput,
+    options: RequestOptions = {},
+  ): Promise<ResearchSynthesisResponse> {
+    const body: Record<string, unknown> = { source_ids: input.source_ids };
+    if (input.question !== undefined) {
+      body.question = input.question;
+    }
+    const response = await this.fetchRaw('/research/synthesize', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isResearchSynthesisResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async listFileRoots(options: RequestOptions = {}): Promise<FileRootsResponse> {
+    const response = await this.fetchRaw('/files/roots', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isFileRootsResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async listFiles(options: FileListOptions): Promise<FileListResponse> {
+    const params = new URLSearchParams();
+    params.set('root_id', options.rootId);
+    if (options.relativePath !== undefined) {
+      params.set('relative_path', options.relativePath);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    const response = await this.fetchRaw(
+      `/files/list?${params.toString()}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isFileListResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async processFile(
+    input: FileProcessInput,
+    options: RequestOptions = {},
+  ): Promise<ProcessFileResponse> {
+    const response = await this.fetchRaw('/files/process', {
+      method: 'POST',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isProcessedDocument(payload.document)) {
+      throw invalidResponse();
+    }
+    return { document: payload.document };
+  }
+
+  async listDocuments(
+    options: DocumentsListOptions = {},
+  ): Promise<DocumentsResponse> {
+    const params = new URLSearchParams();
+    if (options.rootId?.trim()) {
+      params.set('root_id', options.rootId.trim());
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/files/documents${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isDocumentsResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getDocument(
+    documentId: string,
+    options: RequestOptions = {},
+  ): Promise<DocumentDetailResponse> {
+    const response = await this.fetchRaw(
+      `/files/documents/${encodeURIComponent(documentId)}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isDocumentDetailResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async searchDocuments(
+    input: DocumentSearchInput,
+    options: RequestOptions = {},
+  ): Promise<DocumentSearchResponse> {
+    const body: Record<string, unknown> = { query: input.query };
+    if (input.document_ids !== undefined) {
+      body.document_ids = input.document_ids;
+    }
+    if (input.limit !== undefined) {
+      body.limit = input.limit;
+    }
+    const response = await this.fetchRaw('/files/search', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isDocumentSearchResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async analyzeDocument(
+    input: DocumentAnalyzeInput,
+    options: RequestOptions = {},
+  ): Promise<DocumentAnalysisResponse> {
+    const body: Record<string, unknown> = { document_id: input.document_id };
+    if (input.operation !== undefined) {
+      body.operation = input.operation;
+    }
+    if (input.table_index !== undefined) {
+      body.table_index = input.table_index;
+    }
+    if (input.column !== undefined) {
+      body.column = input.column;
+    }
+    if (input.group_by !== undefined) {
+      body.group_by = input.group_by;
+    }
+    if (input.function !== undefined) {
+      body.function = input.function;
+    }
+    if (input.filter_column !== undefined) {
+      body.filter_column = input.filter_column;
+    }
+    if (input.filter_value !== undefined) {
+      body.filter_value = input.filter_value;
+    }
+    if (input.limit !== undefined) {
+      body.limit = input.limit;
+    }
+    const response = await this.fetchRaw('/files/analyze', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isDocumentAnalysisResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async summarizeDocument(
+    input: DocumentSummarizeInput,
+    options: RequestOptions = {},
+  ): Promise<DocumentSummaryResponse> {
+    const body: Record<string, unknown> = { document_id: input.document_id };
+    if (input.mode !== undefined) {
+      body.mode = input.mode;
+    }
+    if (input.focus !== undefined) {
+      body.focus = input.focus;
+    }
+    if (input.confirm_external !== undefined) {
+      body.confirm_external = input.confirm_external;
+    }
+    if (input.max_sentences !== undefined) {
+      body.max_sentences = input.max_sentences;
+    }
+    const response = await this.fetchRaw('/files/summarize', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isDocumentSummaryResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async deleteDocument(
+    documentId: string,
+    confirm: boolean,
+    options: RequestOptions = {},
+  ): Promise<DocumentDeleteResponse> {
+    const response = await this.fetchRaw('/files/delete', {
+      method: 'POST',
+      body: { document_id: documentId, confirm },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isDocumentDeleteResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
 }

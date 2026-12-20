@@ -198,6 +198,50 @@ export function MemoryIcon(props: IconProps) {
   );
 }
 
+export function TaskIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <path d="M8 9.5l1.7 1.7L12.8 8M8 15h8" />
+    </IconBase>
+  );
+}
+
+export function ResearchIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M15.8 15.8L20 20M8.5 11h5M11 8.5v5" />
+    </IconBase>
+  );
+}
+
+export function FilesIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H9l2 2h6.5A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z" />
+    </IconBase>
+  );
+}
+
+export function ExternalLinkIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M13.5 5H19v5.5M19 5l-8 8" />
+      <path d="M17 13.5V17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.5" />
+    </IconBase>
+  );
+}
+
+export function CalendarIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="4" y="5.5" width="16" height="14" rx="2.5" />
+      <path d="M4 10h16M8 3.5v4M16 3.5v4" />
+    </IconBase>
+  );
+}
+
 export function BrandMark({ size = 34, className }: IconProps) {
   return (
     <svg

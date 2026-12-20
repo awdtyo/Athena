@@ -448,6 +448,484 @@ export interface MemoryUpdateInput {
   source?: MemorySource;
 }
 
+/* ---------- Phase 6: personal productivity, research and files ---------- */
+
+export type TaskStatus = 'open' | 'in_progress' | 'done' | 'archived';
+export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type ReminderRecurrence = 'none' | 'daily' | 'weekly' | 'monthly';
+export type ReminderStatus = 'pending' | 'delivered' | 'cancelled';
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  due_at: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  archived_at: string | null;
+}
+
+export interface TaskListResponse {
+  tasks: TaskItem[];
+  total: number;
+}
+
+export interface TaskCreateInput {
+  title: string;
+  description?: string;
+  priority?: TaskPriority;
+  due_at?: string | null;
+}
+
+export interface TaskUpdateInput {
+  title?: string;
+  description?: string;
+  priority?: TaskPriority;
+  due_at?: string | null;
+  status?: TaskStatus;
+}
+
+export interface TaskListOptions extends RequestOptions {
+  query?: string;
+  status?: TaskStatus | '';
+  priority?: TaskPriority | '';
+  limit?: number;
+  offset?: number;
+}
+
+export interface Reminder {
+  id: string;
+  title: string;
+  note: string;
+  remind_at: string;
+  timezone: string;
+  recurrence: ReminderRecurrence;
+  status: ReminderStatus;
+  task_id: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+  last_fired_at: string | null;
+  delivered_at: string | null;
+  fire_count: number;
+}
+
+export interface ReminderListResponse {
+  reminders: Reminder[];
+  total: number;
+}
+
+export interface ReminderCreateInput {
+  title: string;
+  note?: string;
+  remind_at: string;
+  timezone?: string | null;
+  recurrence?: ReminderRecurrence;
+  task_id?: string | null;
+}
+
+export interface ReminderListOptions extends RequestOptions {
+  status?: ReminderStatus | '';
+  upcoming_before?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ReminderDelivery {
+  id: number;
+  reminder_id: string;
+  scheduled_for: string;
+  delivered_at: string;
+}
+
+export interface BriefingCounts {
+  active_tasks: number;
+  due_in_period: number;
+  overdue_tasks: number;
+  completed_in_period: number;
+  unscheduled_tasks: number;
+  upcoming_reminders: number;
+  overdue_reminders: number;
+}
+
+export interface Briefing {
+  briefing_type: 'daily' | 'weekly';
+  timezone: string;
+  period_start: string;
+  period_end: string;
+  generated_at: string;
+  summary: string;
+  counts: BriefingCounts;
+  overdue_tasks: TaskItem[];
+  tasks_due: TaskItem[];
+  tasks_completed: TaskItem[];
+  upcoming_reminders: Reminder[];
+  overdue_reminders: Reminder[];
+}
+
+export interface BriefingOptions extends RequestOptions {
+  timezone?: string;
+}
+
+export type ResearchSourceStatus = 'unverified' | 'fetched' | 'failed';
+
+export interface ResearchSource {
+  id: string;
+  url: string;
+  title: string;
+  domain: string;
+  snippet: string;
+  status: ResearchSourceStatus;
+  readable: boolean;
+  fetched_at: string | null;
+  content_type: string;
+  word_count: number;
+  error_code: string | null;
+  excerpt: string;
+  created_at: string | null;
+  updated_at: string | null;
+  /** Only present on source detail and read responses. */
+  text?: string;
+  /** Only present on read responses. */
+  final_url?: string | null;
+  /** Only present on read responses. */
+  truncated?: boolean;
+}
+
+export interface ResearchStatusResponse {
+  provider: string;
+  configured: boolean;
+  privacy_note: string;
+  search_max_results: number;
+  counts: {
+    unverified: number;
+    fetched: number;
+    failed: number;
+    total: number;
+  };
+  notice: string | null;
+}
+
+export interface ResearchSearchInput {
+  query: string;
+  max_results?: number;
+}
+
+export interface ResearchSearchResponse {
+  query: string;
+  provider: string;
+  privacy_note: string;
+  result_count: number;
+  results: ResearchSource[];
+  notice: string;
+}
+
+export interface ResearchReadResponse {
+  read: true;
+  source: ResearchSource;
+  final_url?: string | null;
+  truncated?: boolean;
+}
+
+export interface ResearchSourcesOptions extends RequestOptions {
+  status?: ResearchSourceStatus | '';
+  limit?: number;
+  offset?: number;
+}
+
+export interface ResearchSourcesResponse {
+  sources: ResearchSource[];
+  total: number;
+}
+
+export interface ResearchSourceResponse {
+  source: ResearchSource;
+}
+
+export interface ResearchCitation {
+  marker: string;
+  source_id: string;
+  url: string;
+  title: string;
+}
+
+export interface ModelAttribution {
+  model_key: string | null;
+  provider_id: string | null;
+  model_id: string | null;
+  route_mode: string;
+  task_category: string;
+  fallback_used: boolean;
+}
+
+export interface ResearchGrounding {
+  only_fetched_sources_used: true;
+  untrusted_source_content: true;
+}
+
+export interface ResearchSynthesizeInput {
+  question?: string | null;
+  source_ids: string[];
+}
+
+export interface ResearchSynthesisResponse {
+  question: string;
+  answer: string;
+  sources: ResearchSource[];
+  citations: ResearchCitation[];
+  invalid_citations: string[];
+  warnings: string[];
+  attribution: ModelAttribution;
+  grounding: ResearchGrounding;
+}
+
+export interface FileRoot {
+  id: string;
+  label: string;
+  available: boolean;
+}
+
+export interface SupportedFileFormat {
+  extension: string;
+  media_type: string;
+  parser: string;
+}
+
+export interface FileRootsResponse {
+  enabled: boolean;
+  roots: FileRoot[];
+  supported_formats: SupportedFileFormat[];
+  notice: string | null;
+}
+
+export interface FileEntry {
+  name: string;
+  relative_path: string;
+  kind: 'directory' | 'file';
+  extension?: string | null;
+  media_type?: string | null;
+  supported?: boolean;
+  size_bytes?: number | null;
+  modified_at?: string | null;
+}
+
+export interface FileListResponse {
+  root_id: string;
+  relative_path: string;
+  entries: FileEntry[];
+  truncated: boolean;
+}
+
+export interface FileListOptions extends RequestOptions {
+  rootId: string;
+  relativePath?: string;
+  limit?: number;
+}
+
+export interface FileProcessInput {
+  root_id: string;
+  relative_path: string;
+}
+
+export interface DocumentTableSummary {
+  index: number;
+  name: string;
+  row_count: number;
+  column_count: number;
+  truncated: boolean;
+}
+
+export interface ProcessedDocument {
+  id: string;
+  root_id: string;
+  root_available: boolean;
+  relative_path: string;
+  display_name: string;
+  extension: string;
+  media_type: string;
+  size_bytes: number;
+  source_modified_at: string | null;
+  word_count: number;
+  char_count: number;
+  has_text: boolean;
+  status: 'processed' | 'processed_with_warnings';
+  metadata: Record<string, unknown>;
+  warnings: string[];
+  table_count: number;
+  table_summaries: DocumentTableSummary[];
+  created_at: string;
+}
+
+export interface DocumentTable {
+  name: string;
+  columns: string[];
+  rows: string[][];
+  row_count: number;
+  column_count: number;
+  truncated: boolean;
+}
+
+export interface ProcessedDocumentDetail extends ProcessedDocument {
+  extracted_text: string;
+  excerpt: string;
+  tables: DocumentTable[];
+}
+
+export interface ProcessFileResponse {
+  document: ProcessedDocument;
+}
+
+export interface DocumentsResponse {
+  documents: ProcessedDocument[];
+  total: number;
+}
+
+export interface DocumentDetailResponse {
+  document: ProcessedDocumentDetail;
+}
+
+export interface DocumentsListOptions extends RequestOptions {
+  rootId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface DocumentSearchInput {
+  query: string;
+  document_ids?: string[] | null;
+  limit?: number;
+}
+
+export interface DocumentSearchResult {
+  document_id: string;
+  display_name: string;
+  relative_path: string;
+  root_id: string;
+  extension: string;
+  snippet: string;
+  offset: number;
+  score: number;
+  matched_terms: string[];
+  created_at: string | null;
+}
+
+export interface DocumentSearchResponse {
+  query: string;
+  count: number;
+  total_matches: number;
+  results: DocumentSearchResult[];
+}
+
+export interface DocumentAnalysisBase {
+  document_id: string;
+  display_name: string;
+  table_index: number;
+  table_name: string;
+  columns: string[];
+  row_count: number;
+  column_count: number;
+  table_truncated: boolean;
+}
+
+export interface DocumentAnalysisPreview extends DocumentAnalysisBase {
+  operation: 'preview';
+  rows: string[][];
+  returned_rows: number;
+}
+
+export interface DocumentColumnDescription {
+  name: string;
+  inferred_type: string;
+  non_empty: number;
+  empty: number;
+  unique_count: number;
+  top_values: Array<{ value: string; count: number }>;
+  min: number | string | null;
+  max: number | string | null;
+  mean: number | null;
+}
+
+export interface DocumentAnalysisDescribe extends DocumentAnalysisBase {
+  operation: 'describe';
+  descriptions: DocumentColumnDescription[];
+}
+
+export interface DocumentAggregateGroup {
+  group: string | null;
+  value: number | null;
+  row_count: number;
+  skipped_non_numeric: number;
+}
+
+export interface DocumentAggregateFilter {
+  column: string;
+  value: string;
+}
+
+export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max';
+
+export interface DocumentAnalysisAggregate extends DocumentAnalysisBase {
+  operation: 'aggregate';
+  function: AggregateFunction;
+  column: string | null;
+  group_by: string | null;
+  filter: DocumentAggregateFilter | null;
+  rows_considered: number;
+  groups: DocumentAggregateGroup[];
+}
+
+export type DocumentAnalysisResponse =
+  | DocumentAnalysisPreview
+  | DocumentAnalysisDescribe
+  | DocumentAnalysisAggregate;
+
+export interface DocumentAnalyzeInput {
+  document_id: string;
+  operation?: 'preview' | 'describe' | 'aggregate';
+  table_index?: number;
+  column?: string | null;
+  group_by?: string | null;
+  function?: AggregateFunction;
+  filter_column?: string | null;
+  filter_value?: string | number | null;
+  limit?: number;
+}
+
+export interface DocumentSummarizeInput {
+  document_id: string;
+  mode?: 'local' | 'external';
+  focus?: string | null;
+  confirm_external?: boolean;
+  max_sentences?: number;
+}
+
+export interface DocumentSummaryResponse {
+  document_id: string;
+  display_name: string;
+  mode: 'local' | 'external';
+  summary: string;
+  key_points: string[];
+  focus: string | null;
+  external_processing: boolean;
+  consent_confirmed: boolean;
+  sent_chars: number;
+  document_chars: number;
+  truncated: boolean;
+  attribution: ModelAttribution | null;
+  warnings?: string[];
+  notice?: string;
+}
+
+export interface DocumentDeleteResponse {
+  deleted: true;
+  document_id: string;
+  original_file_modified: false;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
@@ -501,4 +979,69 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<{ deleted: true; id: string }>;
   exportMemories(options?: RequestOptions): Promise<MemoryExport>;
+  listTasks(options?: TaskListOptions): Promise<TaskListResponse>;
+  createTask(input: TaskCreateInput, options?: RequestOptions): Promise<TaskItem>;
+  updateTask(
+    taskId: string,
+    input: TaskUpdateInput,
+    options?: RequestOptions,
+  ): Promise<TaskItem>;
+  completeTask(taskId: string, options?: RequestOptions): Promise<TaskItem>;
+  archiveTask(taskId: string, options?: RequestOptions): Promise<TaskItem>;
+  listReminders(options?: ReminderListOptions): Promise<ReminderListResponse>;
+  createReminder(
+    input: ReminderCreateInput,
+    options?: RequestOptions,
+  ): Promise<Reminder>;
+  cancelReminder(
+    reminderId: string,
+    options?: RequestOptions,
+  ): Promise<Reminder>;
+  getDailyBriefing(options?: BriefingOptions): Promise<Briefing>;
+  getWeeklyBriefing(options?: BriefingOptions): Promise<Briefing>;
+  getResearchStatus(options?: RequestOptions): Promise<ResearchStatusResponse>;
+  researchSearch(
+    input: ResearchSearchInput,
+    options?: RequestOptions,
+  ): Promise<ResearchSearchResponse>;
+  researchRead(url: string, options?: RequestOptions): Promise<ResearchReadResponse>;
+  listResearchSources(
+    options?: ResearchSourcesOptions,
+  ): Promise<ResearchSourcesResponse>;
+  getResearchSource(
+    sourceId: string,
+    options?: RequestOptions,
+  ): Promise<ResearchSourceResponse>;
+  synthesizeResearch(
+    input: ResearchSynthesizeInput,
+    options?: RequestOptions,
+  ): Promise<ResearchSynthesisResponse>;
+  listFileRoots(options?: RequestOptions): Promise<FileRootsResponse>;
+  listFiles(options: FileListOptions): Promise<FileListResponse>;
+  processFile(
+    input: FileProcessInput,
+    options?: RequestOptions,
+  ): Promise<ProcessFileResponse>;
+  listDocuments(options?: DocumentsListOptions): Promise<DocumentsResponse>;
+  getDocument(
+    documentId: string,
+    options?: RequestOptions,
+  ): Promise<DocumentDetailResponse>;
+  searchDocuments(
+    input: DocumentSearchInput,
+    options?: RequestOptions,
+  ): Promise<DocumentSearchResponse>;
+  analyzeDocument(
+    input: DocumentAnalyzeInput,
+    options?: RequestOptions,
+  ): Promise<DocumentAnalysisResponse>;
+  summarizeDocument(
+    input: DocumentSummarizeInput,
+    options?: RequestOptions,
+  ): Promise<DocumentSummaryResponse>;
+  deleteDocument(
+    documentId: string,
+    confirm: boolean,
+    options?: RequestOptions,
+  ): Promise<DocumentDeleteResponse>;
 }

@@ -11,10 +11,13 @@ import { InlineEmpty, InlineError } from './Feedback';
 import {
   CloseIcon,
   ConversationIcon,
+  FilesIcon,
   LogOutIcon,
   MemoryIcon,
   PlusIcon,
+  ResearchIcon,
   SparkIcon,
+  TaskIcon,
 } from './Icons';
 
 interface SidebarProps {
@@ -32,6 +35,9 @@ interface SidebarProps {
   onSelect: (conversationId: string) => void;
   onNew: () => void;
   onShowChat: () => void;
+  onShowTasks: () => void;
+  onShowResearch: () => void;
+  onShowFiles: () => void;
   onShowIntelligence: () => void;
   onShowMemory: () => void;
   onRetry: () => void;
@@ -107,6 +113,9 @@ export function Sidebar({
   onSelect,
   onNew,
   onShowChat,
+  onShowTasks,
+  onShowResearch,
+  onShowFiles,
   onShowIntelligence,
   onShowMemory,
   onRetry,
@@ -155,6 +164,33 @@ export function Sidebar({
         >
           <ConversationIcon size={16} />
           <span>Chat</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'tasks' ? 'is-active' : ''}`}
+          onClick={onShowTasks}
+          aria-current={activeView === 'tasks' ? 'page' : undefined}
+        >
+          <TaskIcon size={16} />
+          <span>Tasks</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'research' ? 'is-active' : ''}`}
+          onClick={onShowResearch}
+          aria-current={activeView === 'research' ? 'page' : undefined}
+        >
+          <ResearchIcon size={16} />
+          <span>Research</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'files' ? 'is-active' : ''}`}
+          onClick={onShowFiles}
+          aria-current={activeView === 'files' ? 'page' : undefined}
+        >
+          <FilesIcon size={16} />
+          <span>Files</span>
         </button>
         <button
           type="button"

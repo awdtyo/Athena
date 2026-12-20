@@ -188,6 +188,143 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=4,
+        name="productivity_research_files_and_tool_approvals",
+        statements=(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN (
+                    'open', 'in_progress', 'done', 'archived'
+                )),
+                priority TEXT NOT NULL CHECK (priority IN (
+                    'low', 'medium', 'high', 'urgent'
+                )),
+                due_at TEXT,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                archived_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX tasks_status_due_idx ON tasks (status, due_at)
+            """,
+            """
+            CREATE INDEX tasks_updated_idx ON tasks (updated_at DESC)
+            """,
+            """
+            CREATE TABLE reminders (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                remind_at TEXT NOT NULL,
+                timezone TEXT NOT NULL,
+                recurrence TEXT NOT NULL CHECK (recurrence IN (
+                    'none', 'daily', 'weekly', 'monthly'
+                )),
+                status TEXT NOT NULL CHECK (status IN (
+                    'pending', 'delivered', 'cancelled'
+                )),
+                task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_fired_at TEXT,
+                delivered_at TEXT,
+                fire_count INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            CREATE INDEX reminders_due_idx ON reminders (status, remind_at)
+            """,
+            """
+            CREATE TABLE reminder_deliveries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reminder_id TEXT NOT NULL
+                    REFERENCES reminders(id) ON DELETE CASCADE,
+                scheduled_for TEXT NOT NULL,
+                delivered_at TEXT NOT NULL,
+                UNIQUE (reminder_id, scheduled_for)
+            )
+            """,
+            """
+            CREATE INDEX reminder_deliveries_reminder_idx
+                ON reminder_deliveries (reminder_id, delivered_at DESC)
+            """,
+            """
+            CREATE TABLE research_sources (
+                id TEXT PRIMARY KEY,
+                url TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL DEFAULT '',
+                domain TEXT NOT NULL DEFAULT '',
+                snippet TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN (
+                    'unverified', 'fetched', 'failed'
+                )),
+                fetched_at TEXT,
+                content_type TEXT NOT NULL DEFAULT '',
+                extracted_text TEXT NOT NULL DEFAULT '',
+                word_count INTEGER NOT NULL DEFAULT 0,
+                error_code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX research_sources_status_idx
+                ON research_sources (status, updated_at DESC)
+            """,
+            """
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                root_id TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                extension TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                source_modified_at TEXT,
+                extracted_text TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                tables_json TEXT NOT NULL,
+                warnings_json TEXT NOT NULL,
+                word_count INTEGER NOT NULL,
+                char_count INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX documents_created_idx ON documents (created_at DESC)
+            """,
+            """
+            CREATE TABLE tool_approvals (
+                id TEXT PRIMARY KEY,
+                tool_name TEXT NOT NULL,
+                tier TEXT NOT NULL CHECK (tier IN ('approval', 'blocked')),
+                arguments_json TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN (
+                    'pending', 'approved', 'rejected', 'executed',
+                    'failed', 'expired'
+                )),
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                decided_at TEXT,
+                executed_at TEXT,
+                error_code TEXT
+            )
+            """,
+            """
+            CREATE INDEX tool_approvals_status_idx
+                ON tool_approvals (status, expires_at)
+            """,
+        ),
+    ),
 )
 
 

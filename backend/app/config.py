@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -91,6 +92,45 @@ class Settings(BaseSettings):
     voice_max_recording_seconds: int = Field(default=60, ge=5, le=180)
     voice_max_session_seconds: float = Field(default=90.0, gt=0, le=300)
     voice_max_active_sessions: int = Field(default=2, ge=1, le=8)
+
+    scheduler_enabled: bool = True
+    scheduler_interval_seconds: int = Field(default=15, ge=1, le=3600)
+
+    search_provider: Literal["tavily", "brave"] = "tavily"
+    tavily_api_key: SecretStr | None = None
+    brave_search_api_key: SecretStr | None = None
+    search_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    search_max_results: int = Field(default=5, ge=1, le=10)
+    research_fetch_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
+    research_max_page_bytes: int = Field(
+        default=2 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024
+    )
+    research_max_text_chars: int = Field(
+        default=20000, ge=500, le=100000
+    )
+    research_max_source_chars_for_model: int = Field(
+        default=6000, ge=500, le=20000
+    )
+
+    file_allowed_roots: str = ""
+    file_max_bytes: int = Field(
+        default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024
+    )
+    file_max_text_chars: int = Field(
+        default=200000, ge=1000, le=1000000
+    )
+    file_max_table_rows: int = Field(default=5000, ge=1, le=50000)
+    file_max_zip_member_bytes: int = Field(
+        default=8 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024
+    )
+    file_max_zip_total_bytes: int = Field(
+        default=32 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024
+    )
+    file_external_summary_max_chars: int = Field(
+        default=12000, ge=500, le=50000
+    )
+
+    tool_approval_ttl_seconds: int = Field(default=600, ge=30, le=3600)
 
     @field_validator("host")
     @classmethod
@@ -206,6 +246,8 @@ class Settings(BaseSettings):
         "gemini_api_key",
         "voice_stt_api_key",
         "voice_tts_api_key",
+        "tavily_api_key",
+        "brave_search_api_key",
         mode="before",
     )
     @classmethod
@@ -239,6 +281,34 @@ class Settings(BaseSettings):
         if parsed.query or parsed.fragment:
             raise ValueError("base URLs must not contain query or fragment")
         return cleaned
+
+    @field_validator("file_allowed_roots", mode="before")
+    @classmethod
+    def _validate_file_allowed_roots(cls, value: Any) -> Any:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("file_allowed_roots must be a path list string")
+        cleaned: list[str] = []
+        for raw in value.split(os.pathsep):
+            item = raw.strip()
+            if not item:
+                continue
+            if "\x00" in item:
+                raise ValueError("file_allowed_roots must not contain NUL bytes")
+            if item.startswith("~"):
+                item = str(Path(item).expanduser())
+            path = Path(item)
+            if not path.is_absolute():
+                raise ValueError(
+                    "file_allowed_roots entries must be absolute directories"
+                )
+            if path == Path(path.anchor):
+                raise ValueError(
+                    "file_allowed_roots must not include the filesystem root"
+                )
+            cleaned.append(path.as_posix())
+        return os.pathsep.join(cleaned)
 
     @field_validator("system_prompt_file", mode="before")
     @classmethod
@@ -298,6 +368,32 @@ class Settings(BaseSettings):
                 return value
         return self.provider_api_key
 
+    @property
+    def tavily_search_api_key(self) -> str | None:
+        if self.tavily_api_key is None:
+            return None
+        value = self.tavily_api_key.get_secret_value().strip()
+        return value or None
+
+    @property
+    def brave_search_api_key_value(self) -> str | None:
+        if self.brave_search_api_key is None:
+            return None
+        value = self.brave_search_api_key.get_secret_value().strip()
+        return value or None
+
+    @property
+    def file_allowed_root_paths(self) -> tuple[Path, ...]:
+        paths: list[Path] = []
+        for raw in self.file_allowed_roots.split(os.pathsep):
+            item = raw.strip()
+            if not item:
+                continue
+            resolved = Path(item).expanduser().resolve(strict=False)
+            if resolved not in paths:
+                paths.append(resolved)
+        return tuple(paths)
+
     def credential_value(self, credential_name: str) -> str | None:
         """Resolve an allowlisted provider credential name safely."""
         mapping = {
@@ -323,6 +419,8 @@ class Settings(BaseSettings):
             self.gemini_api_key,
             self.voice_stt_api_key,
             self.voice_tts_api_key,
+            self.tavily_api_key,
+            self.brave_search_api_key,
         ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()
