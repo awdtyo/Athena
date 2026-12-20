@@ -128,6 +128,7 @@ def create_app(
             max_prompt_items=settings.memory_max_prompt_items,
             max_prompt_chars=settings.memory_max_prompt_chars,
             min_score=settings.memory_search_min_score,
+            max_auto_write_chars=settings.memory_auto_write_max_chars,
             secret_values=settings.secret_values,
         )
 
@@ -260,6 +261,7 @@ def create_app(
             research=research_service,
             files=file_service,
             settings=settings,
+            memory_service=app.state.memory_service,
             google=google_service,
         )
         tool_registry = ToolRegistry(tool_context)
@@ -271,6 +273,7 @@ def create_app(
         app.state.tool_approvals_repo = approvals_repository
         app.state.tool_registry = tool_registry
         app.state.tools = tool_service
+        app.state.conversation_turns.tool_service = tool_service
 
         wake_word = build_wake_word_detector(settings)
         system_monitor = SystemMonitor(

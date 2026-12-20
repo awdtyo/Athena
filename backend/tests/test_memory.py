@@ -13,10 +13,12 @@ from backend.app.main import create_app
 from backend.app.memory import (
     MemorySensitiveError,
     MemoryService,
+    MemoryValidationError,
     extract_explicit_memory_intent,
     summarize_messages,
 )
 from backend.app.memory_repository import MemoryRepository
+from backend.app.repositories import ConversationRepository
 from backend.llm.registry import ModelRegistry
 from backend.tests.helpers import (
     DEFAULT_API_KEY,
@@ -243,6 +245,77 @@ def test_retrieval_is_relevant_bounded_and_excludes_unrelated(tmp_path):
     assert all(item.get("subject") != "python-note-0" for item in excluded)
 
 
+def test_tool_search_is_active_only_bounded_and_supports_recent_listing(tmp_path):
+    service = _service(tmp_path, max_prompt_items=2, max_prompt_chars=300)
+    first = service.create(
+        category="user_fact",
+        content="I live in a synthetic city.",
+        subject="location",
+    )
+    old = service.create(
+        category="user_preference",
+        content="I prefer tabs for indentation.",
+        subject="indentation",
+    )
+    service.create(
+        category="user_preference",
+        content="I prefer spaces for indentation.",
+        subject="indentation",
+    )
+    long_memory = service.create(
+        category="user_fact",
+        content="Synthetic long note " + ("x" * 300),
+        subject="long-note",
+    )
+
+    recent = service.search_for_tool()
+    assert recent["total"] >= 2
+    assert len(recent["memories"]) <= 2
+    assert recent["has_more"] is True
+    assert all("status" not in item for item in recent["memories"])
+    assert all("source_ref" not in item for item in recent["memories"])
+
+    found = service.search_for_tool(query="indentation")
+    assert found["total"] == 1
+    assert found["memories"][0]["content"] == "I prefer spaces for indentation."
+    assert found["memories"][0]["id"] != old["id"]
+
+    filtered = service.search_for_tool(category="user_fact")
+    assert filtered["total"] == 2
+    assert {item["id"] for item in filtered["memories"]} <= {
+        first["id"],
+        long_memory["id"],
+    }
+
+    bounded = service.search_for_tool(query="long")
+    assert bounded["memories"]
+    assert bounded["truncated"] is True
+    assert len(bounded["memories"][0]["content"]) <= service.max_prompt_chars
+
+    missing = service.search_for_tool(query="no-such-memory-term")
+    assert missing == {
+        "memories": [],
+        "total": 0,
+        "returned": 0,
+        "has_more": False,
+        "truncated": False,
+    }
+
+    for kwargs in [
+        {"query": 123},
+        {"limit": 0},
+        {"limit": 21},
+        {"limit": True},
+        {"category": "invalid"},
+    ]:
+        try:
+            service.search_for_tool(**kwargs)
+        except Exception as exc:
+            assert exc.__class__.__name__ == "MemoryValidationError"
+        else:
+            raise AssertionError(f"Invalid search arguments accepted: {kwargs}")
+
+
 def test_secret_like_memory_is_rejected_and_not_echoed(tmp_path):
     service = _service(tmp_path)
     for content in [
@@ -258,6 +331,86 @@ def test_secret_like_memory_is_rejected_and_not_echoed(tmp_path):
         else:
             raise AssertionError("Sensitive content was stored")
     assert service.list()[1] == 0
+
+
+def test_autonomous_chat_memory_validation_provenance_and_supersede(tmp_path):
+    service = _service(tmp_path, max_auto_write_chars=200)
+    conversation = ConversationRepository(
+        service.repository.database
+    ).create_conversation("Synthetic autonomous memory test")
+    conversation_id = conversation["id"]
+
+    stored = service.store_autonomous_chat_memory(
+        content="Synthetic fact: the test user studies computer science.",
+        category="user_fact",
+        subject="Study",
+        confidence=0.72,
+        conversation_id=conversation_id,
+        message_id="msg-1",
+    )
+    assert stored["source"] == "assistant_inferred"
+    assert stored["source_ref"] == "msg-1"
+    assert stored["subject"] == "study"
+    assert stored["confidence"] == 0.72
+    assert stored["conversation_id"] == conversation_id
+    assert stored["status"] == "active"
+    assert service.history(stored["id"])[0]["actor"] == "assistant"
+
+    duplicate = service.store_autonomous_chat_memory(
+        content="Synthetic fact: the test user studies computer science.",
+        category="user_fact",
+        subject="study",
+        confidence=0.7,
+        conversation_id=conversation_id,
+        message_id="msg-1",
+    )
+    assert duplicate["id"] == stored["id"]
+
+    replacement = service.store_autonomous_chat_memory(
+        content="Synthetic update: the test user studies data science.",
+        category="user_fact",
+        subject="study",
+        confidence=0.8,
+        conversation_id=conversation_id,
+        message_id="msg-2",
+    )
+    assert replacement["id"] != stored["id"]
+    assert replacement["supersedes_id"] == stored["id"]
+    assert service.get(stored["id"])["status"] == "superseded"
+    assert service.get(stored["id"])["superseded_by"] == replacement["id"]
+    old_history = service.history(stored["id"])
+    assert [entry["action"] for entry in old_history] == ["created", "superseded"]
+
+    for kwargs, error_type in [
+        (
+            {"category": "episodic_summary", "content": "Synthetic summary."},
+            MemoryValidationError,
+        ),
+        ({"category": "user_fact", "content": "x" * 201}, MemoryValidationError),
+        (
+            {
+                "category": "user_fact",
+                "content": f"my api key is {DEFAULT_API_KEY}",
+            },
+            MemorySensitiveError,
+        ),
+        ({"category": "user_fact", "content": "   "}, MemoryValidationError),
+    ]:
+        try:
+            service.store_autonomous_chat_memory(
+                subject=None,
+                confidence=0.7,
+                conversation_id=conversation_id,
+                message_id="msg-invalid",
+                **kwargs,
+            )
+        except error_type:
+            pass
+        else:
+            raise AssertionError(f"Invalid autonomous memory accepted: {kwargs}")
+
+    active = service.list(source="assistant_inferred", status="active")[0]
+    assert {item["id"] for item in active} == {replacement["id"]}
 
 
 def test_explicit_chat_intent_is_conservative_and_categorized(tmp_path):

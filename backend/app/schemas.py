@@ -62,6 +62,7 @@ MemorySource = Literal[
     "chat_explicit",
     "conversation_summary",
     "memory_correction",
+    "assistant_inferred",
 ]
 MemoryStatus = Literal["active", "superseded"]
 

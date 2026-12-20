@@ -2,6 +2,7 @@
 
 from backend.llm.base import (
     LLMProvider,
+    LLMStreamEvent,
     ProviderAuthenticationError,
     ProviderError,
     ProviderNotConfiguredError,
@@ -10,6 +11,9 @@ from backend.llm.base import (
     ProviderResponseError,
     ProviderTemporaryError,
     ProviderTimeoutError,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
 )
 from backend.llm.factory import build_provider
 from backend.llm.groq import GroqProvider
@@ -17,6 +21,7 @@ from backend.llm.openai_compatible import OpenAICompatibleProvider
 
 __all__ = [
     "LLMProvider",
+    "LLMStreamEvent",
     "GroqProvider",
     "OpenAICompatibleProvider",
     "ProviderAuthenticationError",
@@ -27,5 +32,8 @@ __all__ = [
     "ProviderResponseError",
     "ProviderTemporaryError",
     "ProviderTimeoutError",
+    "TextDelta",
+    "ToolCall",
+    "ToolCallEvent",
     "build_provider",
 ]

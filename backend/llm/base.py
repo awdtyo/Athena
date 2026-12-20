@@ -3,7 +3,34 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One complete tool call requested by a model."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class TextDelta:
+    """One streamed text fragment."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolCallEvent:
+    """One complete tool call emitted after streaming fragments settle."""
+
+    call: ToolCall
+
+
+LLMStreamEvent = TextDelta | ToolCallEvent
 
 
 class ProviderError(Exception):
@@ -86,4 +113,15 @@ class LLMProvider(Protocol):
         temperature: float,
     ) -> AsyncIterator[str]:
         """Yield text deltas from a streaming chat completion."""
+        ...
+
+    def stream_chat_events(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        max_output_tokens: int,
+        temperature: float,
+    ) -> AsyncIterator[LLMStreamEvent]:
+        """Yield text deltas and complete tool calls from one model round."""
         ...

@@ -367,6 +367,68 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=6,
+        name="assistant_inferred_memory_source",
+        statements=(
+            "PRAGMA foreign_keys = OFF",
+            """
+            CREATE TABLE memories_new (
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL CHECK (category IN (
+                    'user_fact',
+                    'user_preference',
+                    'project_goal',
+                    'episodic_summary',
+                    'active_context',
+                    'procedural_preference'
+                )),
+                content TEXT NOT NULL,
+                subject TEXT,
+                source TEXT NOT NULL CHECK (source IN (
+                    'user_explicit',
+                    'chat_explicit',
+                    'conversation_summary',
+                    'memory_correction',
+                    'assistant_inferred'
+                )),
+                source_ref TEXT,
+                confidence REAL NOT NULL DEFAULT 1.0
+                    CHECK (confidence >= 0.0 AND confidence <= 1.0),
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'superseded')),
+                supersedes_id TEXT REFERENCES memories(id) ON DELETE SET NULL,
+                superseded_by TEXT REFERENCES memories(id) ON DELETE SET NULL,
+                conversation_id TEXT REFERENCES conversations(id)
+                    ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            INSERT INTO memories_new
+                (id, category, content, subject, source, source_ref, confidence,
+                 status, supersedes_id, superseded_by, conversation_id,
+                 created_at, updated_at)
+            SELECT
+                id, category, content, subject, source, source_ref, confidence,
+                status, supersedes_id, superseded_by, conversation_id,
+                created_at, updated_at
+            FROM memories
+            """,
+            "DROP TABLE memories",
+            "ALTER TABLE memories_new RENAME TO memories",
+            """
+            CREATE INDEX memories_status_category_idx
+                ON memories (status, category, updated_at)
+            """,
+            "CREATE INDEX memories_source_idx ON memories (source)",
+            """
+            CREATE INDEX memories_subject_idx
+                ON memories (category, subject, status)
+            """,
+        ),
+    ),
 )
 
 

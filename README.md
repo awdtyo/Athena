@@ -1,8 +1,9 @@
-# ATHENA
+![ATHENA](assets/banner.png)
+# Athena
 
-ATHENA is a zero-cost, local-first personal AI assistant for one user. It combines a React + TypeScript dashboard with a FastAPI backend and local SQLite persistence, designed for a laptop-first workflow with Raspberry Pi deployment constraints in mind.
+Athena is a zero-cost, local-first personal AI assistant for one user. It combines a React + TypeScript dashboard with a FastAPI backend and local SQLite persistence, designed for a laptop-first workflow with Raspberry Pi deployment constraints in mind.
 
-ATHENA is private by default: the backend binds to `127.0.0.1`, secrets stay in a gitignored `.env` or protected credential files, external content is treated as untrusted, and state-changing tools are enforced in backend code rather than prompt instructions alone.
+Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in a gitignored `.env` or protected credential files, external content is treated as untrusted, and state-changing tools are enforced in backend code rather than prompt instructions alone.
 
 ## Features
 

@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from backend.llm.base import (
+    LLMStreamEvent,
     ProviderAuthenticationError,
     ProviderNotConfiguredError,
     ProviderRateLimitError,
@@ -16,7 +17,22 @@ from backend.llm.base import (
     ProviderResponseError,
     ProviderTemporaryError,
     ProviderTimeoutError,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
 )
+
+
+def _extract_text_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return "".join(parts)
+    return ""
 
 
 def _extract_text_delta(chunk: Any) -> str:
@@ -31,16 +47,46 @@ def _extract_text_delta(chunk: Any) -> str:
     delta = first.get("delta")
     if not isinstance(delta, dict):
         return ""
-    content = delta.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for part in content:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
-                parts.append(part["text"])
-        return "".join(parts)
-    return ""
+    return _extract_text_content(delta.get("content"))
+
+
+def _collect_tool_call_deltas(
+    chunk: Any, accumulated: dict[int, dict[str, str]]
+) -> None:
+    if not isinstance(chunk, dict):
+        return
+    choices = chunk.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return
+    first = choices[0]
+    if not isinstance(first, dict):
+        return
+    delta = first.get("delta")
+    if not isinstance(delta, dict):
+        return
+    tool_deltas = delta.get("tool_calls")
+    if not isinstance(tool_deltas, list):
+        return
+    for item in tool_deltas:
+        if not isinstance(item, dict):
+            continue
+        raw_index = item.get("index")
+        index = raw_index if isinstance(raw_index, int) and raw_index >= 0 else 0
+        entry = accumulated.setdefault(
+            index, {"id": "", "name": "", "arguments": ""}
+        )
+        call_id = item.get("id")
+        if isinstance(call_id, str) and call_id:
+            entry["id"] = call_id
+        function = item.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = function.get("name")
+        if isinstance(name, str) and name:
+            entry["name"] += name
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            entry["arguments"] += arguments
 
 
 class OpenAICompatibleProvider:
@@ -80,16 +126,35 @@ class OpenAICompatibleProvider:
         max_output_tokens: int,
         temperature: float,
     ) -> AsyncIterator[str]:
+        async for event in self.stream_chat_events(
+            messages,
+            tools=None,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+        ):
+            if isinstance(event, TextDelta):
+                yield event.text
+
+    async def stream_chat_events(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        max_output_tokens: int,
+        temperature: float,
+    ) -> AsyncIterator[LLMStreamEvent]:
         if not self._api_key:
             raise ProviderNotConfiguredError()
 
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": True,
             "max_completion_tokens": max_output_tokens,
             "temperature": temperature,
         }
+        if tools:
+            payload["tools"] = tools
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -120,6 +185,7 @@ class OpenAICompatibleProvider:
                         raise ProviderTemporaryError()
                     if response.status_code >= 400:
                         raise ProviderRequestError()
+                    tool_calls: dict[int, dict[str, str]] = {}
                     async for line in response.aiter_lines():
                         if not line or line.startswith(":"):
                             continue
@@ -134,7 +200,21 @@ class OpenAICompatibleProvider:
                             raise ProviderResponseError() from exc
                         delta = _extract_text_delta(event)
                         if delta:
-                            yield delta
+                            yield TextDelta(delta)
+                        _collect_tool_call_deltas(event, tool_calls)
+                    for index in sorted(tool_calls):
+                        entry = tool_calls[index]
+                        name = entry["name"].strip()
+                        if not name:
+                            continue
+                        call_id = entry["id"].strip() or f"call_{index}"
+                        yield ToolCallEvent(
+                            ToolCall(
+                                id=call_id,
+                                name=name,
+                                arguments=entry["arguments"] or "{}",
+                            )
+                        )
             except httpx.TimeoutException as exc:
                 raise ProviderTimeoutError() from exc
             except httpx.RequestError as exc:

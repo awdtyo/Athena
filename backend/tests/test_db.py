@@ -18,10 +18,10 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
     db_path = tmp_path / "data" / "athena.db"
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 5
+    assert database.schema_version() == 6
     assert database.ping() is True
     database.initialize()
-    assert database.schema_version() == 5
+    assert database.schema_version() == 6
 
     with database.connect() as conn:
         tables = {
@@ -111,7 +111,7 @@ def test_v1_database_upgrades_additively(tmp_path):
 
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 5
+    assert database.schema_version() == 6
     repo = ConversationRepository(database)
     conversation = repo.get_conversation("c1")
     assert conversation["title"] == "Legacy"
@@ -121,6 +121,99 @@ def test_v1_database_upgrades_additively(tmp_path):
     assert messages[0]["content"] == "Legacy reply"
     assert messages[0]["model_key"] is None
     assert messages[0]["fallback_used"] is False
+
+
+def test_assistant_inferred_migration_preserves_memories_history_and_fts(tmp_path):
+    db_path = tmp_path / "legacy-v5.db"
+    database = Database(db_path)
+    with database.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+        for migration in MIGRATIONS[:5]:
+            for statement in migration.statements:
+                conn.execute(statement)
+            conn.execute(
+                """
+                INSERT INTO schema_migrations (version, name, applied_at)
+                VALUES (?, ?, ?)
+                """,
+                (migration.version, migration.name, "2026-01-01T00:00:00+00:00"),
+            )
+        conn.execute(
+            """
+            INSERT INTO conversations (id, title, created_at, updated_at)
+            VALUES ('c1', 'Synthetic', '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO memories
+                (id, category, content, subject, source, source_ref, confidence,
+                 status, conversation_id, created_at, updated_at)
+            VALUES
+                ('m1', 'user_fact', 'Synthetic saved fact.', 'fact',
+                 'user_explicit', 'manual', 0.9, 'active', 'c1',
+                 '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO memory_history
+                (memory_id, action, previous_content, new_content, actor,
+                 created_at)
+            VALUES ('m1', 'created', NULL, 'Synthetic saved fact.', 'user',
+                    '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO memories_fts (memory_id, content, subject)
+            VALUES ('m1', 'Synthetic saved fact.', 'fact')
+            """
+        )
+        conn.commit()
+
+    database.initialize()
+    assert database.schema_version() == 6
+    with database.connect() as conn:
+        memory = conn.execute("SELECT * FROM memories WHERE id = 'm1'").fetchone()
+        assert memory["content"] == "Synthetic saved fact."
+        assert memory["source"] == "user_explicit"
+        history = conn.execute(
+            "SELECT * FROM memory_history WHERE memory_id = 'm1'"
+        ).fetchall()
+        assert len(history) == 1
+        assert history[0]["new_content"] == "Synthetic saved fact."
+        fts = conn.execute(
+            "SELECT * FROM memories_fts WHERE memory_id = 'm1'"
+        ).fetchone()
+        assert fts is not None
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        conn.execute(
+            """
+            INSERT INTO memories
+                (id, category, content, subject, source, source_ref, confidence,
+                 status, conversation_id, created_at, updated_at)
+            VALUES
+                ('m2', 'user_preference', 'Synthetic inferred preference.',
+                 'preference', 'assistant_inferred', 'msg-1', 0.7, 'active', 'c1',
+                 '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.commit()
+        inferred = conn.execute(
+            "SELECT * FROM memories WHERE id = 'm2'"
+        ).fetchone()
+        assert inferred["source"] == "assistant_inferred"
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_conversation_and_message_persistence(tmp_path):

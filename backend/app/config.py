@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     memory_max_prompt_items: int = Field(default=5, ge=1, le=20)
     memory_max_prompt_chars: int = Field(default=1600, ge=200, le=8000)
     memory_search_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    memory_auto_write_enabled: bool = True
+    memory_auto_write_max_per_turn: int = Field(default=2, ge=1, le=10)
+    memory_auto_write_max_chars: int = Field(default=800, ge=100, le=10000)
 
     voice_enabled: bool = True
     voice_stt_provider: Literal["groq"] = "groq"

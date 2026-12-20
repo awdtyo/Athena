@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from backend.app.config import Settings
 from backend.app.passwords import hash_password
+from backend.llm.base import TextDelta, ToolCallEvent
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,6 +58,7 @@ class MockProvider:
         configured: bool = True,
         name: str = "mock",
         model: str = "mock-model",
+        responses: list[list[Any]] | None = None,
     ) -> None:
         self.chunks = list(chunks) if chunks is not None else ["Hello", " world"]
         self.delay = delay
@@ -65,10 +67,33 @@ class MockProvider:
         self.name = name
         self.model = model
         self.calls: list[dict[str, Any]] = []
+        self.responses = (
+            [list(response) for response in responses]
+            if responses is not None
+            else None
+        )
+        self.response_index = 0
 
     @property
     def is_configured(self) -> bool:
         return self.configured
+
+    def _record_call(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        max_output_tokens: int,
+        temperature: float,
+    ) -> None:
+        self.calls.append(
+            {
+                "messages": [dict(message) for message in messages],
+                "tools": tools,
+                "max_output_tokens": max_output_tokens,
+                "temperature": temperature,
+            }
+        )
 
     async def stream_chat(
         self,
@@ -77,12 +102,11 @@ class MockProvider:
         max_output_tokens: int,
         temperature: float,
     ):
-        self.calls.append(
-            {
-                "messages": [dict(message) for message in messages],
-                "max_output_tokens": max_output_tokens,
-                "temperature": temperature,
-            }
+        self._record_call(
+            messages,
+            tools=None,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
         )
         if self.error is not None:
             raise self.error
@@ -90,6 +114,40 @@ class MockProvider:
             if self.delay:
                 await asyncio.sleep(self.delay)
             yield chunk
+
+    async def stream_chat_events(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        max_output_tokens: int,
+        temperature: float,
+    ):
+        self._record_call(
+            messages,
+            tools=tools,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+        )
+        if self.error is not None:
+            raise self.error
+        if self.responses is not None:
+            if self.response_index >= len(self.responses):
+                raise AssertionError("Unexpected extra provider call.")
+            events = self.responses[self.response_index]
+            self.response_index += 1
+            for event in events:
+                if isinstance(event, str):
+                    yield TextDelta(event)
+                elif isinstance(event, (TextDelta, ToolCallEvent)):
+                    yield event
+                else:
+                    raise AssertionError("Unsupported scripted event.")
+            return
+        for chunk in self.chunks:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield TextDelta(chunk)
 
 
 class PartialThenHangProvider(MockProvider):
@@ -102,14 +160,30 @@ class PartialThenHangProvider(MockProvider):
         max_output_tokens: int,
         temperature: float,
     ):
-        self.calls.append(
-            {
-                "messages": [dict(message) for message in messages],
-                "max_output_tokens": max_output_tokens,
-                "temperature": temperature,
-            }
+        self._record_call(
+            messages,
+            tools=None,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
         )
         yield "partial"
+        await asyncio.sleep(5)
+
+    async def stream_chat_events(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        max_output_tokens: int,
+        temperature: float,
+    ):
+        self._record_call(
+            messages,
+            tools=tools,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+        )
+        yield TextDelta("partial")
         await asyncio.sleep(5)
 
 
@@ -137,17 +211,36 @@ class PartialThenFailProvider(MockProvider):
         max_output_tokens: int,
         temperature: float,
     ):
-        self.calls.append(
-            {
-                "messages": [dict(message) for message in messages],
-                "max_output_tokens": max_output_tokens,
-                "temperature": temperature,
-            }
+        self._record_call(
+            messages,
+            tools=None,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
         )
         for chunk in self.chunks:
             if self.delay:
                 await asyncio.sleep(self.delay)
             yield chunk
+        raise self.fail_error
+
+    async def stream_chat_events(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        max_output_tokens: int,
+        temperature: float,
+    ):
+        self._record_call(
+            messages,
+            tools=tools,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+        )
+        for chunk in self.chunks:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield TextDelta(chunk)
         raise self.fail_error
 
 

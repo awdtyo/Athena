@@ -123,6 +123,7 @@ const MEMORY_SOURCES: readonly MemorySource[] = [
   'chat_explicit',
   'conversation_summary',
   'memory_correction',
+  'assistant_inferred',
 ];
 const MEMORY_STATUSES: readonly MemoryStatus[] = ['active', 'superseded'];
 

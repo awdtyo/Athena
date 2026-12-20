@@ -86,6 +86,14 @@ _ACTIVE_RE = re.compile(
     re.IGNORECASE,
 )
 
+AUTONOMOUS_MEMORY_CATEGORIES: tuple[str, ...] = (
+    "user_fact",
+    "user_preference",
+    "project_goal",
+    "active_context",
+    "procedural_preference",
+)
+
 
 def contains_sensitive_data(text: str, secret_values: Iterable[str] = ()) -> bool:
     """Return True if text appears to contain credentials or configured secrets."""
@@ -203,6 +211,7 @@ class MemoryService:
         max_prompt_items: int = 5,
         max_prompt_chars: int = 1600,
         min_score: float = 0.5,
+        max_auto_write_chars: int = 800,
         secret_values: Iterable[str] = (),
     ) -> None:
         self.repository = repository
@@ -210,6 +219,7 @@ class MemoryService:
         self.max_prompt_items = max_prompt_items
         self.max_prompt_chars = max_prompt_chars
         self.min_score = min_score
+        self.max_auto_write_chars = max_auto_write_chars
         self.secret_values = tuple(value for value in secret_values if value)
 
     def _clean_content(self, content: Any) -> str:
@@ -467,6 +477,79 @@ class MemoryService:
             used_chars += line_budget
         return selected
 
+    def search_for_tool(
+        self,
+        *,
+        query: Any = None,
+        category: Any = None,
+        limit: Any = None,
+    ) -> dict[str, Any]:
+        """Return bounded active memories for the model's read-only tool."""
+        if query is not None and not isinstance(query, str):
+            raise MemoryValidationError("Memory search query must be text.")
+        cleaned_query = (query or "").strip()
+        if len(cleaned_query) > 200:
+            raise MemoryValidationError(
+                "Memory search query must be 200 characters or fewer."
+            )
+        cleaned_category = (
+            self._clean_category(category) if category is not None else None
+        )
+        if limit is None:
+            max_items = self.max_prompt_items
+        else:
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise MemoryValidationError("Memory search limit must be an integer.")
+            if limit < 1 or limit > 20:
+                raise MemoryValidationError(
+                    "Memory search limit must be between 1 and 20."
+                )
+            max_items = min(limit, self.max_prompt_items)
+        memories, total = self.repository.list_memories(
+            query=cleaned_query or None,
+            category=cleaned_category,
+            status="active",
+            limit=max_items,
+            offset=0,
+        )
+        selected: list[dict[str, Any]] = []
+        used_chars = 0
+        truncated = False
+        for memory in memories:
+            content = str(memory.get("content", ""))
+            metadata_budget = 80
+            remaining = self.max_prompt_chars - used_chars - metadata_budget
+            if remaining <= 0:
+                truncated = True
+                break
+            if len(content) > remaining:
+                if remaining > 1:
+                    content = content[: remaining - 1].rstrip() + "…"
+                else:
+                    content = content[:1]
+                truncated = True
+            selected.append(
+                {
+                    "id": memory.get("id"),
+                    "category": memory.get("category"),
+                    "subject": memory.get("subject"),
+                    "content": content,
+                    "confidence": memory.get("confidence"),
+                    "updated_at": memory.get("updated_at"),
+                }
+            )
+            used_chars += len(content) + metadata_budget
+            if truncated:
+                break
+        has_more = total > len(selected) or truncated
+        return {
+            "memories": selected,
+            "total": total,
+            "returned": len(selected),
+            "has_more": has_more,
+            "truncated": truncated,
+        }
+
     def build_memory_context(self, memories: list[dict[str, Any]]) -> str | None:
         if not memories:
             return None
@@ -552,6 +635,38 @@ class MemoryService:
             )
         except MemorySensitiveError:
             return None
+
+    def store_autonomous_chat_memory(
+        self,
+        *,
+        content: Any,
+        category: Any,
+        subject: Any = None,
+        confidence: Any = 0.7,
+        conversation_id: str,
+        message_id: str,
+    ) -> dict[str, Any]:
+        """Validate and store a model-inferred chat memory with provenance."""
+        if category not in AUTONOMOUS_MEMORY_CATEGORIES:
+            raise MemoryValidationError(
+                "Autonomous memories must use a supported user-memory category."
+            )
+        cleaned_content = self._clean_content(content)
+        limit = min(self.max_content_chars, self.max_auto_write_chars)
+        if len(cleaned_content) > limit:
+            raise MemoryValidationError(
+                f"Autonomous memory content must be {limit} characters or fewer."
+            )
+        return self.create(
+            category=str(category),
+            content=cleaned_content,
+            source="assistant_inferred",
+            source_ref=message_id,
+            confidence=confidence,
+            subject=subject,
+            conversation_id=conversation_id,
+            actor="assistant",
+        )
 
     def export_filename(self) -> str:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

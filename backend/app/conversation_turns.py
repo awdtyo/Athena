@@ -7,6 +7,7 @@ routing pipeline so the two interfaces cannot drift apart.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -18,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.app.errors import APIError
 from backend.app.memory import summarize_messages
-from backend.app.prompt import build_llm_messages
+from backend.app.prompt import MEMORY_TOOL_INSTRUCTIONS, build_llm_messages
 from backend.app.routing import (
     FailureInfo,
     RoutePlan,
@@ -27,9 +28,19 @@ from backend.app.routing import (
     provider_error_status,
 )
 from backend.app.schemas import MessageCreateRequest
-from backend.llm.base import ProviderNotConfiguredError
+from backend.app.tools import ToolError
+from backend.llm.base import (
+    ProviderNotConfiguredError,
+    ProviderResponseError,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
+)
 
 logger = logging.getLogger("athena")
+
+MAX_CHAT_TOOL_ROUNDS = 3
+MAX_CHAT_TOOL_CALLS = 3
 
 
 class TurnCancelled(Exception):
@@ -40,7 +51,7 @@ class TurnCancelled(Exception):
 class TurnContext:
     conversation_id: str
     plan: RoutePlan
-    llm_messages: list[dict[str, str]]
+    llm_messages: list[dict[str, Any]]
     user_message: dict[str, Any]
     assistant_placeholder: dict[str, Any]
     assistant_id: str
@@ -123,12 +134,210 @@ class ConversationTurnService:
         model_router: Any,
         memory_service: Any,
         identity_prompt: str,
+        tool_service: Any = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.model_router = model_router
         self.memory_service = memory_service
         self.identity_prompt = identity_prompt
+        self.tool_service = tool_service
+
+    def _chat_tools_for_target(self, target: RouteTarget) -> list[dict[str, Any]]:
+        tool_service = self.tool_service
+        if tool_service is None:
+            return []
+        if "tool_calling" not in target.model.capabilities:
+            return []
+        try:
+            return tool_service.registry.chat_model_tools()
+        except Exception:
+            return []
+
+    @staticmethod
+    def _messages_for_target(
+        ctx: TurnContext, tools: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        messages = [dict(message) for message in ctx.llm_messages]
+        if tools:
+            insert_at = (
+                len(messages) - 1
+                if messages and messages[-1].get("role") == "user"
+                else len(messages)
+            )
+            messages.insert(
+                insert_at,
+                {"role": "system", "content": MEMORY_TOOL_INSTRUCTIONS},
+            )
+        return messages
+
+    async def _execute_chat_tool_call(
+        self, call: ToolCall, ctx: TurnContext
+    ) -> dict[str, Any]:
+        tool_service = self.tool_service
+        if tool_service is None:
+            return {
+                "error": {
+                    "code": "tool_unavailable",
+                    "message": "Tools are not available.",
+                }
+            }
+        try:
+            arguments = json.loads(call.arguments or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return {
+                "error": {
+                    "code": "invalid_tool_arguments",
+                    "message": "Tool arguments were not valid JSON.",
+                }
+            }
+        if not isinstance(arguments, dict):
+            return {
+                "error": {
+                    "code": "invalid_tool_arguments",
+                    "message": "Tool arguments must be a JSON object.",
+                }
+            }
+        safe_name = str(call.name)[:80]
+        if not tool_service.registry.is_chat_tool_allowed(call.name):
+            logger.warning(
+                "chat_tool_not_allowed",
+                extra={"fields": {"tool_name": safe_name}},
+            )
+            return {
+                "error": {
+                    "code": "tool_not_allowed",
+                    "message": "That tool is not available in chat.",
+                }
+            }
+        try:
+            result = await tool_service.execute_chat_tool(
+                call.name,
+                arguments,
+                conversation_id=ctx.conversation_id,
+                message_id=ctx.user_message["id"],
+            )
+        except ToolError as exc:
+            return {"error": {"code": exc.code, "message": exc.public_message}}
+        except Exception as exc:
+            logger.error(
+                "chat_tool_execution_failed",
+                extra={
+                    "fields": {
+                        "tool_name": safe_name,
+                        "error_type": type(exc).__name__,
+                    }
+                },
+            )
+            return {
+                "error": {
+                    "code": "tool_execution_failed",
+                    "message": "The tool failed.",
+                }
+            }
+        if isinstance(result, dict) and "result" in result:
+            return {"tool": call.name, "result": result["result"]}
+        return {"tool": call.name, "result": result}
+
+    async def _stream_target_text(
+        self,
+        *,
+        ctx: TurnContext,
+        target: RouteTarget,
+        settings: Any,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[str]:
+        """Run bounded model/tool rounds for one target and yield text deltas."""
+        tools = self._chat_tools_for_target(target)
+        messages = self._messages_for_target(ctx, tools)
+        tool_calls_used = 0
+        memory_writes_used = 0
+        max_memory_writes = max(
+            1, int(getattr(settings, "memory_auto_write_max_per_turn", 2))
+        )
+        for round_index in range(MAX_CHAT_TOOL_ROUNDS + 1):
+            round_tools = (
+                tools
+                if (
+                    tools
+                    and round_index < MAX_CHAT_TOOL_ROUNDS
+                    and tool_calls_used < MAX_CHAT_TOOL_CALLS
+                )
+                else []
+            )
+            round_text: list[str] = []
+            round_calls: list[ToolCall] = []
+            async with asyncio.timeout(target.model.timeout_seconds):
+                iterator = target.provider.stream_chat_events(
+                    messages,
+                    tools=round_tools or None,
+                    max_output_tokens=settings.llm_max_output_tokens,
+                    temperature=settings.llm_temperature,
+                ).__aiter__()
+                while True:
+                    try:
+                        event = await _next_or_cancel(iterator, cancel_event)
+                    except StopAsyncIteration:
+                        break
+                    if isinstance(event, TextDelta):
+                        if event.text:
+                            round_text.append(event.text)
+                            yield event.text
+                    elif isinstance(event, ToolCallEvent):
+                        round_calls.append(event.call)
+            if not round_calls:
+                return
+            if not round_tools:
+                raise ProviderResponseError()
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "".join(round_text),
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": call.arguments,
+                            },
+                        }
+                        for call in round_calls
+                    ],
+                }
+            )
+            for call in round_calls:
+                if tool_calls_used >= MAX_CHAT_TOOL_CALLS:
+                    result: dict[str, Any] = {
+                        "error": {
+                            "code": "tool_limit_reached",
+                            "message": "Too many tool calls for this turn.",
+                        }
+                    }
+                elif call.name == "save_memory" and memory_writes_used >= max_memory_writes:
+                    tool_calls_used += 1
+                    result = {
+                        "error": {
+                            "code": "memory_write_limit_reached",
+                            "message": "Too many memory writes for this turn.",
+                        }
+                    }
+                else:
+                    if call.name == "save_memory":
+                        memory_writes_used += 1
+                    result = await self._execute_chat_tool_call(call, ctx)
+                    tool_calls_used += 1
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "content": json.dumps(
+                            result, ensure_ascii=False, default=str
+                        ),
+                    }
+                )
+        raise ProviderResponseError()
 
     async def prepare(
         self,
@@ -260,13 +469,12 @@ class ConversationTurnService:
             chunks = []
             started = time.perf_counter()
             try:
-                async with asyncio.timeout(target.model.timeout_seconds):
-                    async for delta in target.provider.stream_chat(
-                        ctx.llm_messages,
-                        max_output_tokens=settings.llm_max_output_tokens,
-                        temperature=settings.llm_temperature,
-                    ):
-                        chunks.append(delta)
+                async for delta in self._stream_target_text(
+                    ctx=ctx,
+                    target=target,
+                    settings=settings,
+                ):
+                    chunks.append(delta)
             except (asyncio.CancelledError, GeneratorExit):
                 attr = attribution(plan, target, fallback_used=attempt_index > 1)
                 await run_in_threadpool(
@@ -368,20 +576,20 @@ class ConversationTurnService:
                 current_target = target
                 started = time.perf_counter()
                 try:
-                    async with asyncio.timeout(target.model.timeout_seconds):
-                        iterator = target.provider.stream_chat(
-                            ctx.llm_messages,
-                            max_output_tokens=settings.llm_max_output_tokens,
-                            temperature=settings.llm_temperature,
-                        ).__aiter__()
-                        while True:
-                            try:
-                                delta = await _next_or_cancel(iterator, cancel_event)
-                            except StopAsyncIteration:
-                                break
-                            chunks.append(delta)
-                            emitted = True
-                            yield ("delta", {"text": delta})
+                    iterator = self._stream_target_text(
+                        ctx=ctx,
+                        target=target,
+                        settings=settings,
+                        cancel_event=cancel_event,
+                    ).__aiter__()
+                    while True:
+                        try:
+                            delta = await _next_or_cancel(iterator, cancel_event)
+                        except StopAsyncIteration:
+                            break
+                        chunks.append(delta)
+                        emitted = True
+                        yield ("delta", {"text": delta})
                 except TurnCancelled:
                     raise
                 except (asyncio.CancelledError, GeneratorExit):

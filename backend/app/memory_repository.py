@@ -23,6 +23,7 @@ MEMORY_SOURCES: tuple[str, ...] = (
     "chat_explicit",
     "conversation_summary",
     "memory_correction",
+    "assistant_inferred",
 )
 MEMORY_STATUSES: tuple[str, ...] = ("active", "superseded")
 

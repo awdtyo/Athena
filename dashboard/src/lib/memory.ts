@@ -14,6 +14,7 @@ export const MEMORY_SOURCE_LABELS: Readonly<Record<MemorySource, string>> = {
   chat_explicit: 'Explicit chat request',
   conversation_summary: 'Conversation summary',
   memory_correction: 'Memory correction',
+  assistant_inferred: 'Assistant inferred',
 };
 
 export const MEMORY_CATEGORY_OPTIONS: readonly MemoryCategory[] = [
@@ -30,6 +31,7 @@ export const MEMORY_SOURCE_OPTIONS: readonly MemorySource[] = [
   'chat_explicit',
   'conversation_summary',
   'memory_correction',
+  'assistant_inferred',
 ];
 
 export function memoryCategoryLabel(category: string): string {

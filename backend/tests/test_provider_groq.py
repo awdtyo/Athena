@@ -19,6 +19,7 @@ from backend.llm.base import (
     ProviderTemporaryError,
     ProviderTimeoutError,
 )
+from backend.llm.base import TextDelta, ToolCallEvent
 from backend.llm.factory import build_provider
 from backend.llm.groq import GroqProvider
 from backend.llm.openai_compatible import OpenAICompatibleProvider
@@ -28,6 +29,54 @@ SSE_BODY = (
     b'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n'
     b"data: [DONE]\n\n"
 )
+
+TOOL_SSE_BODY = b"".join(
+    f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
+    for chunk in [
+        {"choices": [{"delta": {"content": "Checking. "}}]},
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "search_memories",
+                                    "arguments": '{"query":',
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"arguments": '"biodata"}'},
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "choices": [
+                {
+                    "delta": {},
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        },
+    ]
+) + b"data: [DONE]\n\n"
 
 
 def _provider(http_client: httpx.AsyncClient, api_key: str | None = "gsk_mock_key_123456"):
@@ -84,6 +133,59 @@ def test_streaming_request_format_and_delta_parsing():
         "max_completion_tokens": 128,
         "temperature": 0.2,
     }
+
+
+def test_streaming_tool_call_events_and_request_schema():
+    captured: dict = {}
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_memories",
+                "description": "Synthetic memory search tool.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["json"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=TOOL_SSE_BODY,
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as http_client:
+            provider = _provider(http_client)
+            return [
+                event
+                async for event in provider.stream_chat_events(
+                    [{"role": "user", "content": "synthetic hello"}],
+                    tools=tools,
+                    max_output_tokens=128,
+                    temperature=0.2,
+                )
+            ]
+
+    events = asyncio.run(run())
+    assert captured["json"]["tools"] == tools
+    assert captured["json"]["messages"] == [
+        {"role": "user", "content": "synthetic hello"}
+    ]
+    assert "".join(
+        event.text for event in events if isinstance(event, TextDelta)
+    ) == "Checking. "
+    calls = [
+        event.call for event in events if isinstance(event, ToolCallEvent)
+    ]
+    assert len(calls) == 1
+    assert calls[0].id == "call_1"
+    assert calls[0].name == "search_memories"
+    assert json.loads(calls[0].arguments) == {"query": "biodata"}
 
 
 def test_unconfigured_provider_does_not_call_network():

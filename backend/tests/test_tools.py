@@ -7,9 +7,12 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from backend.app.tools import (
     ToolApprovalMismatchError,
     ToolBlockedError,
+    ToolNotFoundError,
     ToolValidationError,
 )
 from backend.app.tools_repository import canonical_arguments
@@ -29,7 +32,9 @@ FREE_TOOLS = {
     "list_files",
     "list_processed_documents",
     "research_status",
+    "search_memories",
 }
+CHAT_WRITE_TOOLS = {"save_memory"}
 APPROVAL_TOOLS = {
     "create_task",
     "create_reminder",
@@ -58,10 +63,19 @@ def test_tool_catalog_exposes_only_free_tools_to_model_and_requires_auth(
     with phase6_client(tmp_path) as client:
         catalog = client.get("/tools").json()
         tools = {item["name"]: item for item in catalog["tools"]}
-        assert set(tools) == FREE_TOOLS | APPROVAL_TOOLS | BLOCKED_TOOLS
-        assert {item["name"] for item in catalog["model_tools"]} == FREE_TOOLS
+        assert set(tools) == FREE_TOOLS | CHAT_WRITE_TOOLS | APPROVAL_TOOLS | BLOCKED_TOOLS
+        assert {
+            item["name"] for item in catalog["model_tools"]
+        } == FREE_TOOLS | CHAT_WRITE_TOOLS
         assert all(tools[name]["tier"] == "free" for name in FREE_TOOLS)
         assert all(tools[name]["exposed_to_model"] is True for name in FREE_TOOLS)
+        assert all(tools[name]["tier"] == "chat_write" for name in CHAT_WRITE_TOOLS)
+        assert all(
+            tools[name]["exposed_to_model"] is True
+            and tools[name]["requires_approval"] is False
+            and tools[name]["blocked"] is False
+            for name in CHAT_WRITE_TOOLS
+        )
         assert all(tools[name]["tier"] == "approval" for name in APPROVAL_TOOLS)
         assert all(
             tools[name]["requires_approval"] is True
@@ -78,12 +92,77 @@ def test_tool_catalog_exposes_only_free_tools_to_model_and_requires_auth(
             "free_tools_exposed_to_model": True,
             "approval_tools_require_exact_arguments": True,
             "blocked_tools_never_execute": True,
+            "chat_write_tools_require_chat_context": True,
             "max_model_tool_schemas": 64,
         }
         assert catalog["approvals"] == {"pending": 0, "approved": 0}
         model_schema_text = json.dumps(catalog["model_tools"])
         for name in APPROVAL_TOOLS | BLOCKED_TOOLS:
             assert name not in model_schema_text
+
+
+def test_search_memories_tool_is_free_chat_allowlisted_and_bounded(tmp_path):
+    with phase6_client(tmp_path) as client:
+        created = client.post(
+            "/memories",
+            json={
+                "category": "user_fact",
+                "content": "Synthetic profile fact for tool search.",
+                "subject": "profile",
+            },
+        )
+        assert created.status_code == 201
+        catalog = client.get("/tools").json()
+        tools = {item["name"]: item for item in catalog["tools"]}
+        assert tools["search_memories"]["tier"] == "free"
+        assert tools["search_memories"]["exposed_to_model"] is True
+        chat_tools = client.app.state.tool_registry.chat_model_tools()
+        assert [
+            item["function"]["name"] for item in chat_tools
+        ] == ["save_memory", "search_memories"]
+
+        # Chat-write tools cannot be invoked through the generic free endpoint.
+        generic_write = client.post(
+            "/tools/execute",
+            json={
+                "tool_name": "save_memory",
+                "arguments": {
+                    "category": "user_fact",
+                    "content": "Synthetic generic write should fail.",
+                },
+            },
+        )
+        assert generic_write.status_code == 404
+        assert generic_write.json()["error"]["code"] == "tool_not_found"
+
+        result = client.post(
+            "/tools/execute",
+            json={"tool_name": "search_memories", "arguments": {}},
+        )
+        assert result.status_code == 200
+        body = result.json()
+        assert body["tier"] == "free"
+        assert body["result"]["total"] == 1
+        assert (
+            body["result"]["memories"][0]["content"]
+            == "Synthetic profile fact for tool search."
+        )
+
+        invalid = client.post(
+            "/tools/execute",
+            json={
+                "tool_name": "search_memories",
+                "arguments": {"limit": 0},
+            },
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["error"]["code"] == "invalid_tool_arguments"
+
+        async def run_disallowed() -> None:
+            with pytest.raises(ToolNotFoundError):
+                await client.app.state.tools.execute_chat_free("list_tasks", {})
+
+        asyncio.run(run_disallowed())
 
 
 def test_free_tool_execution_blocked_and_approval_tiers_enforced(tmp_path):

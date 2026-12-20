@@ -374,7 +374,8 @@ export type MemorySource =
   | 'user_explicit'
   | 'chat_explicit'
   | 'conversation_summary'
-  | 'memory_correction';
+  | 'memory_correction'
+  | 'assistant_inferred';
 
 export type MemoryStatus = 'active' | 'superseded';
 
