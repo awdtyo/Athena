@@ -2,6 +2,7 @@ import type { Message } from '../api/types';
 import { formatRouteMode, formatTaskCategory } from '../lib/routing';
 import { formatMessageTimestamp, fullTimestamp } from '../lib/time';
 import { BrandMark } from './Icons';
+import { Markdown } from './Markdown';
 
 function providerModelLabel(message: Message): string | null {
   if (message.provider_id && message.model_id) {
@@ -81,10 +82,10 @@ function MessageItem({ message }: { message: Message }) {
 
         <div className="message-content">
           {message.content ? (
-            <p className="message-text">
-              {message.content}
+            <div className="message-text markdown-body">
+              <Markdown content={message.content} />
               {isStreaming && <span className="stream-cursor" aria-hidden="true" />}
-            </p>
+            </div>
           ) : (
             <p className="message-text message-placeholder">
               {isStreaming
