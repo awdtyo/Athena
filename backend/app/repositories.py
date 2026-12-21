@@ -123,6 +123,60 @@ class ConversationRepository:
             ).fetchall()
         return [_row_to_message(row) for row in rows]
 
+    def get_message(self, message_id: str) -> dict[str, Any] | None:
+        with self.database.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, conversation_id, role, content, status, model_key,
+                       provider_id, model_id, route_mode, task_category,
+                       fallback_used, created_at, updated_at
+                FROM messages WHERE id = ?
+                """,
+                (message_id,),
+            ).fetchone()
+        return _row_to_message(row) if row is not None else None
+
+    def start_assistant_message(
+        self, conversation_id: str
+    ) -> dict[str, Any]:
+        """Persist a follow-up assistant placeholder without a new user message."""
+        message_id = str(uuid4())
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
+                ).fetchone()
+                if exists is None:
+                    raise ConversationNotFoundError(conversation_id)
+                conn.execute(
+                    """
+                    INSERT INTO messages
+                        (id, conversation_id, role, content, status, created_at, updated_at)
+                    VALUES (?, ?, 'assistant', '', 'streaming', ?, ?)
+                    """,
+                    (message_id, conversation_id, now, now),
+                )
+                conn.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (now, conversation_id),
+                )
+        return {
+            "id": message_id,
+            "conversation_id": conversation_id,
+            "role": "assistant",
+            "content": "",
+            "status": "streaming",
+            "model_key": None,
+            "provider_id": None,
+            "model_id": None,
+            "route_mode": None,
+            "task_category": None,
+            "fallback_used": False,
+            "created_at": now,
+            "updated_at": now,
+        }
+
     def get_completed_messages(
         self, conversation_id: str, *, limit: int
     ) -> list[dict[str, Any]]:

@@ -83,11 +83,16 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.7, ge=0.0, le=2.0)
 
     models_config_file: Path = Field(default=Path("config/models.yaml"))
+    custom_provider_file: Path = Field(
+        default=Path("credentials/custom_provider.json")
+    )
     routing_max_attempts: int = Field(default=3, ge=1, le=5)
     routing_cooldown_seconds: int = Field(default=60, ge=1, le=3600)
 
     chat_max_message_chars: int = Field(default=8000, ge=1, le=100000)
     chat_max_history_messages: int = Field(default=40, ge=1, le=200)
+    chat_tools_enabled: bool = True
+    tool_policy_file: Path = Field(default=Path("config/tool_policy.yaml"))
     system_prompt_file: Path | None = Path("data/system_prompt.md")
     identity_config_file: Path = Field(default=Path("config/identity.yaml"))
 
@@ -100,6 +105,7 @@ class Settings(BaseSettings):
     memory_auto_write_max_chars: int = Field(default=800, ge=100, le=10000)
 
     voice_enabled: bool = True
+    voice_chat_tools_enabled: bool = False
     voice_stt_provider: Literal["groq"] = "groq"
     voice_stt_model: str = "whisper-large-v3-turbo"
     voice_stt_base_url: str = "https://api.groq.com/openai/v1"
@@ -239,6 +245,7 @@ class Settings(BaseSettings):
         "data_dir",
         "log_dir",
         "models_config_file",
+        "custom_provider_file",
         "identity_config_file",
         "backup_dir",
         "storage_mountinfo_file",

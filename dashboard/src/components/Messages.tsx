@@ -10,6 +10,27 @@ function providerModelLabel(message: Message): string | null {
   return message.model_key ?? message.provider_id ?? message.model_id ?? null;
 }
 
+function safeSourceUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
+function toolStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending_approval':
+      return 'awaiting approval';
+    case 'running':
+      return 'running';
+    case 'completed':
+      return 'done';
+    case 'rejected':
+      return 'rejected';
+    case 'executed':
+      return 'executed';
+    default:
+      return status;
+  }
+}
+
 function MessageItem({ message }: { message: Message }) {
   const isUser = message.role === 'user';
   const isStreaming = message.status === 'streaming';
@@ -100,6 +121,49 @@ function MessageItem({ message }: { message: Message }) {
               </span>
             )}
           </footer>
+        )}
+
+        {message.tool_calls && message.tool_calls.length > 0 && (
+          <ul className="tool-activity" aria-label="Tool activity">
+            {message.tool_calls.map((call) => (
+              <li
+                key={call.id}
+                className={`tool-activity-chip tool-activity-chip--${call.status}`}
+              >
+                <span className="tool-activity-name">{call.tool_name}</span>
+                <span className="tool-activity-status">{toolStatusLabel(call.status)}</span>
+                {call.summary && (
+                  <span className="tool-activity-summary">{call.summary}</span>
+                )}
+                {call.error_code && (
+                  <span className="tool-activity-error">{call.error_code}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {message.sources && message.sources.length > 0 && (
+          <div className="message-sources" aria-label="Sources">
+            <span className="message-sources-label">Sources</span>
+            <ul>
+              {message.sources.map((source) => (
+                <li key={source.id}>
+                  {safeSourceUrl(source.url) ? (
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {source.title || source.url}
+                    </a>
+                  ) : (
+                    <span>{source.title || source.url}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
 
         {isError && message.notice && (

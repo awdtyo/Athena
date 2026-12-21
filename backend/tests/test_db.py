@@ -18,10 +18,10 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
     db_path = tmp_path / "data" / "athena.db"
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 6
+    assert database.schema_version() == 7
     assert database.ping() is True
     database.initialize()
-    assert database.schema_version() == 6
+    assert database.schema_version() == 7
 
     with database.connect() as conn:
         tables = {
@@ -55,6 +55,7 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
         "research_sources",
         "documents",
         "tool_approvals",
+        "chat_tool_calls",
         "google_oauth_states",
         "google_audit_log",
     } <= tables
@@ -111,7 +112,7 @@ def test_v1_database_upgrades_additively(tmp_path):
 
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 6
+    assert database.schema_version() == 7
     repo = ConversationRepository(database)
     conversation = repo.get_conversation("c1")
     assert conversation["title"] == "Legacy"
@@ -182,7 +183,7 @@ def test_assistant_inferred_migration_preserves_memories_history_and_fts(tmp_pat
         conn.commit()
 
     database.initialize()
-    assert database.schema_version() == 6
+    assert database.schema_version() == 7
     with database.connect() as conn:
         memory = conn.execute("SELECT * FROM memories WHERE id = 'm1'").fetchone()
         assert memory["content"] == "Synthetic saved fact."
@@ -213,6 +214,82 @@ def test_assistant_inferred_migration_preserves_memories_history_and_fts(tmp_pat
             "SELECT * FROM memories WHERE id = 'm2'"
         ).fetchone()
         assert inferred["source"] == "assistant_inferred"
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_chat_tool_calls_migration_is_additive_from_v6(tmp_path):
+    db_path = tmp_path / "v6.db"
+    database = Database(db_path)
+    with database.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+        for migration in MIGRATIONS[:6]:
+            for statement in migration.statements:
+                conn.execute(statement)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) "
+                "VALUES (?, ?, ?)",
+                (migration.version, migration.name, "2026-01-01T00:00:00+00:00"),
+            )
+        conn.execute(
+            """
+            INSERT INTO conversations (id, title, created_at, updated_at)
+            VALUES ('c1', 'Legacy', '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO messages
+                (id, conversation_id, role, content, status, created_at, updated_at)
+            VALUES ('m1', 'c1', 'assistant', 'Legacy reply', 'complete',
+                    '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.commit()
+
+    database.initialize()
+    assert database.schema_version() == 7
+    with database.connect() as conn:
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(chat_tool_calls)")
+        }
+        message = conn.execute("SELECT * FROM messages WHERE id = 'm1'").fetchone()
+        indexes = {
+            row["name"]
+            for row in conn.execute("PRAGMA index_list(chat_tool_calls)")
+        }
+    assert {
+        "id",
+        "conversation_id",
+        "user_message_id",
+        "assistant_message_id",
+        "provider_call_id",
+        "round_index",
+        "tool_name",
+        "tier",
+        "arguments_json",
+        "status",
+        "result_json",
+        "result_summary",
+        "error_code",
+        "approval_id",
+        "sources_json",
+        "created_at",
+        "updated_at",
+    } <= columns
+    assert {"chat_tool_calls_conversation_idx", "chat_tool_calls_message_idx",
+            "chat_tool_calls_approval_idx", "chat_tool_calls_tool_created_idx"} <= indexes
+    assert message["content"] == "Legacy reply"
+    with database.connect() as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

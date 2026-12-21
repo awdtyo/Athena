@@ -121,10 +121,20 @@ class ProductivityService:
         return str(value)
 
     @staticmethod
-    def _clean_due_at(value: Any) -> str | None:
+    def _ensure_future(value: datetime, field_name: str) -> datetime:
+        if value <= datetime.now(timezone.utc):
+            raise ProductivityValidationError(
+                f"{field_name} must be in the future."
+            )
+        return value
+
+    @classmethod
+    def _clean_due_at(cls, value: Any) -> str | None:
         if value is None:
             return None
-        return _normalize_utc(parse_aware_datetime(value, "due_at"))
+        parsed = parse_aware_datetime(value, "due_at")
+        cls._ensure_future(parsed, "due_at")
+        return _normalize_utc(parsed)
 
     def create_task(
         self,
@@ -279,7 +289,10 @@ class ProductivityService:
             title, field_name="title", max_chars=200, required=True
         )
         clean_note = self._clean_text(note, field_name="note", max_chars=2000)
-        remind_utc = _normalize_utc(parse_aware_datetime(remind_at, "remind_at"))
+        remind_dt = self._ensure_future(
+            parse_aware_datetime(remind_at, "remind_at"), "remind_at"
+        )
+        remind_utc = _normalize_utc(remind_dt)
         clean_timezone = validate_timezone(
             timezone_name, default=self.default_timezone
         )

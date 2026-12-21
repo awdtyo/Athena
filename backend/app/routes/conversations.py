@@ -72,7 +72,9 @@ def get_messages(
         raise APIError(404, "conversation_not_found", "Conversation not found.")
     return {
         "conversation": conversation,
-        "messages": repository.get_messages(conversation_id),
+        "messages": request.app.state.conversation_turns.enrich_messages(
+            repository.get_messages(conversation_id)
+        ),
     }
 
 

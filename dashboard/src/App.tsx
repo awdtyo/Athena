@@ -436,6 +436,20 @@ export function App({ api }: AppProps) {
                 void app.runModelTest(modelKey);
               }}
               onClearActionError={app.clearIntelligenceActionError}
+              customProvider={app.customProvider}
+              customProviderStatus={app.customProviderStatus}
+              customProviderError={app.customProviderError}
+              isSavingCustomProvider={app.isSavingCustomProvider}
+              isFetchingCustomModels={app.isFetchingCustomModels}
+              onSaveCustomProvider={app.saveCustomProvider}
+              onRemoveCustomProvider={app.removeCustomProvider}
+              onFetchCustomProviderModels={app.fetchCustomProviderModels}
+              onRefreshCustomProvider={app.retryCustomProvider}
+              onClearCustomProviderError={app.clearCustomProviderError}
+              toolPolicy={app.toolPolicy}
+              toolPolicyStatus={app.toolPolicyStatus}
+              toolPolicyError={app.toolPolicyError}
+              onRefreshToolPolicy={app.retryToolPolicy}
             />
           ) : isMemory ? (
             <MemoryPage
@@ -489,6 +503,20 @@ export function App({ api }: AppProps) {
               chatError={app.chatError}
               routing={routingProps}
               voice={voiceProps}
+              toolsEnabled={app.toolsEnabled}
+              onToggleTools={app.toggleToolsEnabled}
+              toolApprovals={app.toolApprovals}
+              approvalBusyId={app.approvalBusyId}
+              approvalActionError={app.approvalActionError}
+              onApproveApproval={(approvalId) => {
+                void app.resolveToolApproval(approvalId, 'approve');
+              }}
+              onRejectApproval={(approvalId) => {
+                void app.resolveToolApproval(approvalId, 'reject');
+              }}
+              onExecuteApproval={(approvalId) => {
+                void app.resolveToolApproval(approvalId, 'execute');
+              }}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -508,6 +536,20 @@ export function App({ api }: AppProps) {
               chatError={app.chatError}
               routing={routingProps}
               voice={voiceProps}
+              toolsEnabled={app.toolsEnabled}
+              onToggleTools={app.toggleToolsEnabled}
+              toolApprovals={app.toolApprovals}
+              approvalBusyId={app.approvalBusyId}
+              approvalActionError={app.approvalActionError}
+              onApproveApproval={(approvalId) => {
+                void app.resolveToolApproval(approvalId, 'approve');
+              }}
+              onRejectApproval={(approvalId) => {
+                void app.resolveToolApproval(approvalId, 'reject');
+              }}
+              onExecuteApproval={(approvalId) => {
+                void app.resolveToolApproval(approvalId, 'execute');
+              }}
               focusSignal={app.focusComposerNonce}
               onSend={(content) => {
                 void app.sendMessage(content);

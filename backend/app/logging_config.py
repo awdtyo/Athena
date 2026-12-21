@@ -13,6 +13,13 @@ from logging.handlers import RotatingFileHandler
 from typing import Any
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+_active_redactor: "SecretRedactor | None" = None
+
+
+def register_secret(secret: str | None) -> None:
+    """Register a runtime secret with the active logging redactor."""
+    if _active_redactor is not None:
+        _active_redactor.add_secret(secret)
 
 _PATTERN_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -47,6 +54,16 @@ class SecretRedactor:
             {s for s in (secrets or []) if isinstance(s, str) and s},
             key=len,
             reverse=True,
+        )
+
+    def add_secret(self, secret: str | None) -> None:
+        """Add a runtime secret value and keep longest-first ordering."""
+        if not isinstance(secret, str) or not secret:
+            return
+        if secret in self._secrets:
+            return
+        self._secrets = sorted(
+            {*self._secrets, secret}, key=len, reverse=True
         )
 
     def redact(self, text: str) -> str:
@@ -128,7 +145,9 @@ def configure_logging(settings: Any) -> logging.Logger:
         except Exception:
             pass
 
+    global _active_redactor
     redactor = SecretRedactor(settings.secret_values)
+    _active_redactor = redactor
     formatter = JsonFormatter(redactor)
 
     stream_handler = logging.StreamHandler(sys.stderr)

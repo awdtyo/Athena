@@ -4,7 +4,11 @@ import type {
   AthenaApi,
   Briefing,
   BriefingOptions,
+  ChatToolSource,
   Conversation,
+  CustomProviderFetchModelsResponse,
+  CustomProviderInfo,
+  CustomProviderInput,
   DashboardMode,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
@@ -79,6 +83,10 @@ import type {
   StreamMessageOptions,
   StreamVoiceTurnOptions,
   TaskRouteInfo,
+  ToolApproval,
+  ToolApprovalActionResponse,
+  ToolApprovalListResponse,
+  ToolPolicy,
   VoiceCancelResponse,
 } from '../api/types';
 
@@ -100,6 +108,44 @@ export const fakeConversation: Conversation = {
   override_model_key: null,
   created_at: NOW_ISO,
   updated_at: NOW_ISO,
+};
+
+export const fakeToolSource: ChatToolSource = {
+  id: 'source-1',
+  title: 'Synthetic source page',
+  url: 'https://example.test/source-1',
+};
+
+export const fakeToolApproval: ToolApproval = {
+  id: 'approval-1',
+  tool_name: 'create_task',
+  tier: 'approval',
+  arguments: { title: 'Synthetic approval task' },
+  summary: 'Create task: Synthetic approval task',
+  status: 'pending',
+  created_at: NOW_ISO,
+  expires_at: EXPIRES_ISO,
+  decided_at: null,
+  executed_at: null,
+  error_code: null,
+};
+
+export const fakeToolPolicy: ToolPolicy = {
+  version: 1,
+  chat_tools_enabled: true,
+  voice_chat_tools_enabled: false,
+  auto_approve: ['read_webpage', 'web_search'],
+  read_webpage_auto_approve_scope: ['same_turn_web_search', 'user_message'],
+  limits: {
+    max_tool_calls_per_turn: 6,
+    max_model_round_trips_per_turn: 5,
+    max_web_searches_per_turn: 3,
+    max_web_searches_per_day: 20,
+    per_tool_timeout_seconds: 30,
+    turn_timeout_seconds: 90,
+    max_tool_result_chars: 8000,
+  },
+  timezone: 'Asia/Kolkata',
 };
 
 export const fakeAssistantMessage: Message = {
@@ -136,6 +182,32 @@ export const fakeMemoryHistory: MemoryHistoryEntry = {
   new_content: fakeMemory.content,
   actor: 'user',
   created_at: NOW_ISO,
+};
+
+export const EMPTY_CUSTOM_PROVIDER_INFO: CustomProviderInfo = {
+  configured: false,
+  provider_id: 'custom-openai',
+  model_key: 'custom-openai',
+  label: null,
+  base_url: null,
+  model_id: null,
+  timeout_seconds: null,
+  supports_tool_calling: false,
+  api_key_configured: false,
+  updated_at: null,
+};
+
+export const CONFIGURED_CUSTOM_PROVIDER_INFO: CustomProviderInfo = {
+  configured: true,
+  provider_id: 'custom-openai',
+  model_key: 'custom-openai',
+  label: 'Synthetic custom model',
+  base_url: 'https://provider.invalid/v1',
+  model_id: 'synthetic-custom-model',
+  timeout_seconds: 30,
+  supports_tool_calling: false,
+  api_key_configured: true,
+  updated_at: NOW_ISO,
 };
 
 export function makeModelHealth(
@@ -1133,6 +1205,36 @@ export class FakeAthenaApi implements AthenaApi {
     }),
   );
 
+  getCustomProvider = vi.fn(
+    async (_options?: RequestOptions): Promise<CustomProviderInfo> => ({
+      ...EMPTY_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  saveCustomProvider = vi.fn(
+    async (
+      _input: CustomProviderInput,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...CONFIGURED_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  removeCustomProvider = vi.fn(
+    async (_options?: RequestOptions): Promise<CustomProviderInfo> => ({
+      ...EMPTY_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  fetchCustomProviderModels = vi.fn(
+    async (
+      _input: { base_url: string; api_key?: string },
+      _options?: RequestOptions,
+    ): Promise<CustomProviderFetchModelsResponse> => ({
+      models: ['synthetic-custom-model', 'synthetic-custom-model-fast'],
+    }),
+  );
+
   listMemories = vi.fn(
     async (_options?: MemoryListOptions): Promise<MemoryListResponse> => ({
       memories: [{ ...fakeMemory }],
@@ -1636,6 +1738,68 @@ export class FakeAthenaApi implements AthenaApi {
   getSystemStatus = vi.fn(
     async (_options?: RequestOptions): Promise<SystemStatusResponse> =>
       cloneSystemStatus(),
+  );
+
+  getToolPolicy = vi.fn(
+    async (_options?: RequestOptions): Promise<ToolPolicy> => ({
+      ...fakeToolPolicy,
+      auto_approve: [...fakeToolPolicy.auto_approve],
+      read_webpage_auto_approve_scope: [
+        ...fakeToolPolicy.read_webpage_auto_approve_scope,
+      ],
+      limits: { ...fakeToolPolicy.limits },
+    }),
+  );
+
+  listToolApprovals = vi.fn(
+    async (_options?: RequestOptions): Promise<ToolApprovalListResponse> => ({
+      approvals: [],
+      total: 0,
+    }),
+  );
+
+  approveToolApproval = vi.fn(
+    async (
+      approvalId: string,
+      _options?: RequestOptions,
+    ): Promise<ToolApprovalActionResponse> => ({
+      approval: {
+        ...fakeToolApproval,
+        id: approvalId,
+        status: 'approved',
+        decided_at: NOW_ISO,
+      },
+    }),
+  );
+
+  rejectToolApproval = vi.fn(
+    async (
+      approvalId: string,
+      _options?: RequestOptions,
+    ): Promise<ToolApprovalActionResponse> => ({
+      approval: {
+        ...fakeToolApproval,
+        id: approvalId,
+        status: 'rejected',
+        decided_at: NOW_ISO,
+      },
+    }),
+  );
+
+  executeToolApproval = vi.fn(
+    async (
+      approvalId: string,
+      _options?: RequestOptions,
+    ): Promise<ToolApprovalActionResponse> => ({
+      approval: {
+        ...fakeToolApproval,
+        id: approvalId,
+        status: 'executed',
+        decided_at: NOW_ISO,
+        executed_at: NOW_ISO,
+      },
+      result: { synthetic: true },
+    }),
   );
 
   constructor(mode: DashboardMode = 'live') {

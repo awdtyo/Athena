@@ -23,6 +23,77 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface ChatToolSource {
+  id: string;
+  title: string;
+  url: string;
+}
+
+export interface ToolApproval {
+  id: string;
+  tool_name: string;
+  tier: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  status: string;
+  created_at: string;
+  expires_at?: string | null;
+  decided_at?: string | null;
+  executed_at?: string | null;
+  error_code?: string | null;
+}
+
+export interface ChatToolCall {
+  id: string;
+  conversation_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+  tool_call_id: string;
+  round_index: number;
+  tool_name: string;
+  tier: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  result?: unknown;
+  summary?: string | null;
+  error_code?: string | null;
+  approval_id?: string | null;
+  approval?: ToolApproval | null;
+  sources?: ChatToolSource[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ToolPolicyLimits {
+  max_tool_calls_per_turn: number;
+  max_model_round_trips_per_turn: number;
+  max_web_searches_per_turn: number;
+  max_web_searches_per_day: number;
+  per_tool_timeout_seconds: number;
+  turn_timeout_seconds: number;
+  max_tool_result_chars: number;
+}
+
+export interface ToolPolicy {
+  version: number;
+  chat_tools_enabled: boolean;
+  voice_chat_tools_enabled: boolean;
+  auto_approve: string[];
+  read_webpage_auto_approve_scope: string[];
+  limits: ToolPolicyLimits;
+  timezone: string;
+}
+
+export interface ToolApprovalListResponse {
+  approvals: ToolApproval[];
+  total: number;
+}
+
+export interface ToolApprovalActionResponse {
+  approval: ToolApproval;
+  result?: unknown;
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -38,6 +109,9 @@ export interface Message {
   route_mode?: string | null;
   task_category?: string | null;
   fallback_used?: boolean;
+  /** Persisted tool calls and safe source metadata enriched by the backend. */
+  tool_calls?: ChatToolCall[];
+  sources?: ChatToolSource[];
   /** Client-only safe error/status detail shown alongside an error message. */
   notice?: string;
 }
@@ -179,6 +253,37 @@ export interface ModelTestResult {
   health: ModelHealth;
 }
 
+export interface CustomProviderInfo {
+  configured: boolean;
+  provider_id: string;
+  model_key: string;
+  label: string | null;
+  base_url: string | null;
+  model_id: string | null;
+  timeout_seconds: number | null;
+  supports_tool_calling: boolean;
+  api_key_configured: boolean;
+  updated_at: string | null;
+}
+
+export interface CustomProviderInput {
+  base_url: string;
+  model_id: string;
+  api_key?: string;
+  label?: string;
+  timeout_seconds?: number;
+  supports_tool_calling?: boolean;
+}
+
+export interface CustomProviderFetchModelsInput {
+  base_url: string;
+  api_key?: string;
+}
+
+export interface CustomProviderFetchModelsResponse {
+  models: string[];
+}
+
 export interface MessageStreamStartEvent {
   type: 'start';
   conversation_id: string;
@@ -207,11 +312,68 @@ export interface MessageStreamErrorEvent {
   assistant_message: Message;
 }
 
+export interface MessageStreamToolStartedEvent {
+  type: 'tool_started';
+  conversation_id: string;
+  assistant_message_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  label?: string;
+  status?: string;
+  summary?: string;
+  error_code?: string;
+}
+
+export interface MessageStreamToolFinishedEvent {
+  type: 'tool_finished';
+  conversation_id: string;
+  assistant_message_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  label?: string;
+  status?: string;
+  summary?: string;
+  error_code?: string;
+}
+
+export interface MessageStreamApprovalRequiredEvent {
+  type: 'approval_required';
+  conversation_id: string;
+  assistant_message_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  label?: string;
+  status?: string;
+  summary?: string;
+  error_code?: string;
+  approval: ToolApproval;
+}
+
+export interface MessageStreamSourcesEvent {
+  type: 'sources';
+  conversation_id: string;
+  assistant_message_id: string;
+  sources: ChatToolSource[];
+}
+
+export interface MessageStreamNoticeEvent {
+  type: 'notice';
+  conversation_id: string;
+  assistant_message_id: string;
+  code: string;
+  message: string;
+}
+
 export type ChatStreamEvent =
   | MessageStreamStartEvent
   | MessageStreamDeltaEvent
   | MessageStreamDoneEvent
-  | MessageStreamErrorEvent;
+  | MessageStreamErrorEvent
+  | MessageStreamToolStartedEvent
+  | MessageStreamToolFinishedEvent
+  | MessageStreamApprovalRequiredEvent
+  | MessageStreamSourcesEvent
+  | MessageStreamNoticeEvent;
 
 export interface RequestOptions {
   signal?: AbortSignal;
@@ -220,6 +382,7 @@ export interface RequestOptions {
 export interface StreamMessageOptions extends RequestOptions {
   taskCategory?: TaskCategory;
   temporaryModelKey?: string | null;
+  toolsEnabled?: boolean;
   onEvent: (event: ChatStreamEvent) => void;
 }
 
@@ -1274,6 +1437,16 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<TaskRouteInfo>;
   testModel(modelKey: string, options?: RequestOptions): Promise<ModelTestResult>;
+  getCustomProvider(options?: RequestOptions): Promise<CustomProviderInfo>;
+  saveCustomProvider(
+    input: CustomProviderInput,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
+  removeCustomProvider(options?: RequestOptions): Promise<CustomProviderInfo>;
+  fetchCustomProviderModels(
+    input: CustomProviderFetchModelsInput,
+    options?: RequestOptions,
+  ): Promise<CustomProviderFetchModelsResponse>;
   listMemories(options?: MemoryListOptions): Promise<MemoryListResponse>;
   getMemory(memoryId: string, options?: RequestOptions): Promise<MemoryDetailResponse>;
   createMemory(input: MemoryCreateInput, options?: RequestOptions): Promise<Memory>;
@@ -1366,4 +1539,18 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<GoogleCheckResult>;
   getSystemStatus(options?: RequestOptions): Promise<SystemStatusResponse>;
+  getToolPolicy(options?: RequestOptions): Promise<ToolPolicy>;
+  listToolApprovals(options?: RequestOptions): Promise<ToolApprovalListResponse>;
+  approveToolApproval(
+    approvalId: string,
+    options?: RequestOptions,
+  ): Promise<ToolApprovalActionResponse>;
+  rejectToolApproval(
+    approvalId: string,
+    options?: RequestOptions,
+  ): Promise<ToolApprovalActionResponse>;
+  executeToolApproval(
+    approvalId: string,
+    options?: RequestOptions,
+  ): Promise<ToolApprovalActionResponse>;
 }

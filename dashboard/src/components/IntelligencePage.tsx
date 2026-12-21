@@ -1,8 +1,13 @@
 import { useId, useState } from 'react';
 import type {
+  CustomProviderFetchModelsInput,
+  CustomProviderFetchModelsResponse,
+  CustomProviderInfo,
+  CustomProviderInput,
   IntelligenceResponse,
   ModelInfo,
   RoutingMode,
+  ToolPolicy,
 } from '../api/types';
 import type { LoadStatus, ModelTestState } from '../hooks/useAthenaApp';
 import {
@@ -36,6 +41,22 @@ interface IntelligencePageProps {
   onSetTaskRoute: (category: string, modelKeys: string[]) => Promise<boolean> | void;
   onTestModel: (modelKey: string) => void;
   onClearActionError: () => void;
+  toolPolicy: ToolPolicy | null;
+  toolPolicyStatus: LoadStatus;
+  toolPolicyError: string | null;
+  onRefreshToolPolicy: () => void;
+  customProvider: CustomProviderInfo | null;
+  customProviderStatus: LoadStatus;
+  customProviderError: string | null;
+  isSavingCustomProvider: boolean;
+  isFetchingCustomModels: boolean;
+  onSaveCustomProvider: (input: CustomProviderInput) => Promise<boolean> | void;
+  onRemoveCustomProvider: () => Promise<boolean> | void;
+  onFetchCustomProviderModels: (
+    input: CustomProviderFetchModelsInput,
+  ) => Promise<CustomProviderFetchModelsResponse | null> | void;
+  onRefreshCustomProvider: () => void;
+  onClearCustomProviderError: () => void;
 }
 
 function timestampLabel(value: string | null): string {
@@ -223,6 +244,384 @@ function ModelCard({
   );
 }
 
+function CustomProviderSection({
+  customProvider,
+  customProviderStatus,
+  customProviderError,
+  isSaving,
+  isFetchingModels,
+  onSave,
+  onRemove,
+  onFetchModels,
+  onRefresh,
+  onClearError,
+}: {
+  customProvider: CustomProviderInfo | null;
+  customProviderStatus: LoadStatus;
+  customProviderError: string | null;
+  isSaving: boolean;
+  isFetchingModels: boolean;
+  onSave: (input: CustomProviderInput) => Promise<boolean> | void;
+  onRemove: () => Promise<boolean> | void;
+  onFetchModels: (
+    input: CustomProviderFetchModelsInput,
+  ) => Promise<CustomProviderFetchModelsResponse | null> | void;
+  onRefresh: () => void;
+  onClearError: () => void;
+}) {
+  const fieldId = useId();
+  const [label, setLabel] = useState(customProvider?.label ?? '');
+  const [baseUrl, setBaseUrl] = useState(customProvider?.base_url ?? '');
+  const [modelId, setModelId] = useState(customProvider?.model_id ?? '');
+  const [apiKey, setApiKey] = useState('');
+  const [timeoutSeconds, setTimeoutSeconds] = useState(
+    String(customProvider?.timeout_seconds ?? 30),
+  );
+  const [supportsToolCalling, setSupportsToolCalling] = useState(
+    customProvider?.supports_tool_calling ?? false,
+  );
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const configured = customProvider?.configured === true;
+  const isHttpEndpoint = baseUrl.trim().toLowerCase().startsWith('http://');
+
+  const handleFetchModels = async () => {
+    const input: CustomProviderFetchModelsInput = { base_url: baseUrl.trim() };
+    if (apiKey.trim() !== '') {
+      input.api_key = apiKey.trim();
+    }
+    const result = await onFetchModels(input);
+    if (result?.models) {
+      setFetchedModels(result.models);
+    }
+  };
+
+  const handleSave = async () => {
+    const input: CustomProviderInput = {
+      base_url: baseUrl.trim(),
+      model_id: modelId.trim(),
+      label: label.trim(),
+      timeout_seconds: Number(timeoutSeconds),
+      supports_tool_calling: supportsToolCalling,
+    };
+    if (apiKey.trim() !== '') {
+      input.api_key = apiKey.trim();
+    }
+    const saved = await onSave(input);
+    if (saved) {
+      setApiKey('');
+      setFetchedModels([]);
+      setConfirmRemove(false);
+    }
+  };
+
+  const handleRemove = async () => {
+    const removed = await onRemove();
+    if (removed) {
+      setLabel('');
+      setBaseUrl('');
+      setModelId('');
+      setApiKey('');
+      setTimeoutSeconds('30');
+      setSupportsToolCalling(false);
+      setFetchedModels([]);
+      setConfirmRemove(false);
+    }
+  };
+
+  return (
+    <section className="intel-section" aria-labelledby="intel-custom-provider-heading">
+      <header className="intel-section-head">
+        <div>
+          <h2 id="intel-custom-provider-heading">Custom OpenAI-compatible provider</h2>
+          <p>
+            Connect any OpenAI-compatible endpoint using your own base URL, API key and model ID.
+            The key is sent only to the backend and saved in a protected credential file, never in
+            the database, logs or browser storage. Custom models are opt-in: they are excluded from
+            automatic routing and fallback until you explicitly select them in routing mode, task
+            assignments or a conversation override.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="button button--small"
+          onClick={onRefresh}
+          disabled={customProviderStatus === 'loading'}
+        >
+          <RefreshIcon size={14} />
+          {customProviderStatus === 'loading' ? 'Refreshing…' : 'Refresh provider'}
+        </button>
+      </header>
+
+      {customProviderStatus === 'loading' && !customProvider && (
+        <p className="policy-loading" role="status">
+          Loading custom provider…
+        </p>
+      )}
+      {customProviderError && (
+        <div className="intel-action-error" role="alert">
+          <AlertIcon size={17} />
+          <p>{customProviderError}</p>
+          <button
+            type="button"
+            className="icon-button icon-button--small"
+            onClick={onClearError}
+            aria-label="Dismiss custom provider error"
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+      )}
+      {customProviderStatus === 'error' && !customProvider && (
+        <p className="intel-warning" role="alert">
+          Could not load custom provider settings. Use Refresh provider to try again.
+        </p>
+      )}
+
+      {configured && customProvider && (
+        <div className="custom-provider-summary">
+          <div className="custom-provider-summary-head">
+            <h3>{customProvider.label ?? customProvider.model_id ?? 'Custom provider'}</h3>
+            <div className="badge-row">
+              <span className="badge badge--ok">Configured</span>
+              <span className="badge">Model key: {customProvider.model_key}</span>
+              <span className="badge">API key: saved</span>
+              <span className="badge">
+                {customProvider.supports_tool_calling
+                  ? 'Tool calling enabled'
+                  : 'Tool calling disabled'}
+              </span>
+            </div>
+          </div>
+          <dl className="custom-provider-facts">
+            <div>
+              <dt>Base URL</dt>
+              <dd>{customProvider.base_url}</dd>
+            </div>
+            <div>
+              <dt>Model ID</dt>
+              <dd>{customProvider.model_id}</dd>
+            </div>
+            <div>
+              <dt>Timeout</dt>
+              <dd>{customProvider.timeout_seconds}s</dd>
+            </div>
+            <div>
+              <dt>Updated</dt>
+              <dd>{timestampLabel(customProvider.updated_at)}</dd>
+            </div>
+          </dl>
+          <p className="custom-provider-hint">
+            Only the API key presence is reported back; the saved key is never displayed. Requests
+            to this endpoint send conversation content to the base URL above. Review that
+            provider&apos;s data handling before selecting it.
+          </p>
+        </div>
+      )}
+
+      <form
+        className="custom-provider-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleSave();
+        }}
+      >
+        <div className="custom-provider-grid">
+          <div className="custom-provider-field">
+            <label htmlFor={`${fieldId}-base-url`}>Base URL</label>
+            <input
+              id={`${fieldId}-base-url`}
+              type="url"
+              inputMode="url"
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+              placeholder="https://provider.example/v1"
+              required
+              autoComplete="off"
+              disabled={isSaving}
+            />
+            <span className="custom-provider-hint">
+              OpenAI-compatible root URL. Include the version path if the provider requires it.
+            </span>
+          </div>
+
+          <div className="custom-provider-field">
+            <label htmlFor={`${fieldId}-api-key`}>API key</label>
+            <input
+              id={`${fieldId}-api-key`}
+              type="password"
+              value={apiKey}
+              onChange={(event) => setApiKey(event.target.value)}
+              placeholder={
+                configured
+                  ? 'Leave blank to keep the saved key (same base URL)'
+                  : 'Enter API key'
+              }
+              required={!configured}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={isSaving || isFetchingModels}
+            />
+            <span className="custom-provider-hint">
+              Write-only: the browser never receives the saved key back. A saved key is reused only
+              when the base URL is unchanged.
+            </span>
+          </div>
+
+          <div className="custom-provider-field custom-provider-model-field">
+            <label htmlFor={`${fieldId}-model-id`}>Model ID</label>
+            <input
+              id={`${fieldId}-model-id`}
+              type="text"
+              value={modelId}
+              onChange={(event) => setModelId(event.target.value)}
+              placeholder="Exact model ID from the provider"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              disabled={isSaving}
+            />
+            {fetchedModels.length > 0 && (
+              <div className="custom-provider-field">
+                <label htmlFor={`${fieldId}-fetched-models`}>Fetched models</label>
+                <select
+                  id={`${fieldId}-fetched-models`}
+                  className="intel-select"
+                  value={fetchedModels.includes(modelId) ? modelId : ''}
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setModelId(event.target.value);
+                    }
+                  }}
+                  disabled={isSaving}
+                >
+                  <option value="">Choose a model ({fetchedModels.length})</option>
+                  {fetchedModels.map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className="custom-provider-field">
+            <label htmlFor={`${fieldId}-label`}>Display label (optional)</label>
+            <input
+              id={`${fieldId}-label`}
+              type="text"
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              placeholder="Defaults to the model ID"
+              autoComplete="off"
+              disabled={isSaving}
+            />
+          </div>
+
+          <div className="custom-provider-field">
+            <label htmlFor={`${fieldId}-timeout`}>Timeout (seconds)</label>
+            <input
+              id={`${fieldId}-timeout`}
+              type="number"
+              min={1}
+              max={600}
+              step={1}
+              value={timeoutSeconds}
+              onChange={(event) => setTimeoutSeconds(event.target.value)}
+              required
+              disabled={isSaving}
+            />
+          </div>
+
+          <div className="custom-provider-field custom-provider-checkbox">
+            <label htmlFor={`${fieldId}-tools`}>
+              <input
+                id={`${fieldId}-tools`}
+                type="checkbox"
+                checked={supportsToolCalling}
+                onChange={(event) => setSupportsToolCalling(event.target.checked)}
+                disabled={isSaving}
+              />
+              <span>Endpoint supports tool calling</span>
+            </label>
+            <span className="custom-provider-hint">
+              Off by default. Leave disabled unless the endpoint reliably supports OpenAI-style
+              function calling; tool planning requires this capability.
+            </span>
+          </div>
+        </div>
+
+        {isHttpEndpoint && (
+          <p className="intel-warning" role="status">
+            This base URL uses unencrypted HTTP. Prefer HTTPS unless you control a local endpoint.
+          </p>
+        )}
+
+        <div className="custom-provider-actions">
+          <button
+            type="button"
+            className="button button--small"
+            onClick={() => {
+              void handleFetchModels();
+            }}
+            disabled={
+              isFetchingModels || isSaving || baseUrl.trim() === ''
+            }
+          >
+            {isFetchingModels ? 'Fetching models…' : 'Fetch models'}
+          </button>
+          <button
+            type="submit"
+            className="button button--small button--primary"
+            disabled={isSaving || isFetchingModels}
+          >
+            {isSaving ? 'Saving…' : configured ? 'Update custom provider' : 'Save custom provider'}
+          </button>
+          {configured && !confirmRemove && (
+            <button
+              type="button"
+              className="button button--small button--quiet"
+              onClick={() => setConfirmRemove(true)}
+              disabled={isSaving}
+            >
+              Remove custom provider
+            </button>
+          )}
+          {configured && confirmRemove && (
+            <>
+              <button
+                type="button"
+                className="button button--small custom-provider-danger"
+                onClick={() => {
+                  void handleRemove();
+                }}
+                disabled={isSaving}
+              >
+                {isSaving ? 'Removing…' : 'Confirm removal'}
+              </button>
+              <button
+                type="button"
+                className="button button--small button--quiet"
+                onClick={() => setConfirmRemove(false)}
+                disabled={isSaving}
+              >
+                Cancel
+              </button>
+            </>
+          )}
+        </div>
+        <p className="custom-provider-hint">
+          The model appears in the registry as <code>custom-openai</code>. Fetching models calls
+          the backend, which contacts <code>{'{base_url}'}/models</code> with the supplied or saved
+          key; saving does not test chat completion.
+        </p>
+      </form>
+    </section>
+  );
+}
+
 export function IntelligencePage({
   intelligence,
   status,
@@ -237,6 +636,20 @@ export function IntelligencePage({
   onSetTaskRoute,
   onTestModel,
   onClearActionError,
+  toolPolicy,
+  toolPolicyStatus,
+  toolPolicyError,
+  onRefreshToolPolicy,
+  customProvider,
+  customProviderStatus,
+  customProviderError,
+  isSavingCustomProvider,
+  isFetchingCustomModels,
+  onSaveCustomProvider,
+  onRemoveCustomProvider,
+  onFetchCustomProviderModels,
+  onRefreshCustomProvider,
+  onClearCustomProviderError,
 }: IntelligencePageProps) {
   const manualSelectId = useId();
   const [manualChoice, setManualChoice] = useState('');
@@ -342,6 +755,121 @@ export function IntelligencePage({
             onAction={onRefresh}
           />
         )}
+
+        <section className="intel-section" aria-labelledby="intel-tools-heading">
+          <header className="intel-section-head">
+            <div>
+              <h2 id="intel-tools-heading">Tool policy</h2>
+              <p>
+                Read-only view of the backend chat tool policy. Tool limits and approval rules
+                are enforced on the backend.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button button--small"
+              onClick={onRefreshToolPolicy}
+              disabled={toolPolicyStatus === 'loading'}
+            >
+              <RefreshIcon size={14} />
+              {toolPolicyStatus === 'loading' ? 'Refreshing…' : 'Refresh policy'}
+            </button>
+          </header>
+
+          {toolPolicyStatus === 'loading' && !toolPolicy && (
+            <p className="policy-loading" role="status">
+              Loading tool policy…
+            </p>
+          )}
+          {toolPolicyError && !toolPolicy && (
+            <p className="intel-warning" role="alert">
+              Could not load tool policy: {toolPolicyError}
+            </p>
+          )}
+          {toolPolicyError && toolPolicy && (
+            <p className="intel-warning" role="alert">
+              Could not refresh tool policy: {toolPolicyError}
+            </p>
+          )}
+          {toolPolicy && (
+            <dl className="tool-policy-facts">
+              <div>
+                <dt>Policy version</dt>
+                <dd>{toolPolicy.version}</dd>
+              </div>
+              <div>
+                <dt>Chat tools</dt>
+                <dd>{toolPolicy.chat_tools_enabled ? 'Enabled' : 'Disabled'}</dd>
+              </div>
+              <div>
+                <dt>Voice tools</dt>
+                <dd>{toolPolicy.voice_chat_tools_enabled ? 'Enabled' : 'Disabled'}</dd>
+              </div>
+              <div>
+                <dt>Policy auto-approve tools</dt>
+                <dd>
+                  {toolPolicy.auto_approve.length > 0
+                    ? toolPolicy.auto_approve.join(', ')
+                    : 'None'}
+                </dd>
+              </div>
+              <div>
+                <dt>Webpage URL scope</dt>
+                <dd>{toolPolicy.read_webpage_auto_approve_scope.join(', ')}</dd>
+              </div>
+              <div>
+                <dt>Max tool calls per turn</dt>
+                <dd>{toolPolicy.limits.max_tool_calls_per_turn}</dd>
+              </div>
+              <div>
+                <dt>Max model round trips per turn</dt>
+                <dd>{toolPolicy.limits.max_model_round_trips_per_turn}</dd>
+              </div>
+              <div>
+                <dt>Max web searches per turn</dt>
+                <dd>{toolPolicy.limits.max_web_searches_per_turn}</dd>
+              </div>
+              <div>
+                <dt>Max web searches per day</dt>
+                <dd>{toolPolicy.limits.max_web_searches_per_day}</dd>
+              </div>
+              <div>
+                <dt>Per-tool timeout</dt>
+                <dd>{toolPolicy.limits.per_tool_timeout_seconds}s</dd>
+              </div>
+              <div>
+                <dt>Turn timeout</dt>
+                <dd>{toolPolicy.limits.turn_timeout_seconds}s</dd>
+              </div>
+              <div>
+                <dt>Max tool result characters</dt>
+                <dd>{toolPolicy.limits.max_tool_result_chars}</dd>
+              </div>
+              <div>
+                <dt>Timezone</dt>
+                <dd>{toolPolicy.timezone}</dd>
+              </div>
+            </dl>
+          )}
+        </section>
+
+        <CustomProviderSection
+          key={
+            customProvider?.configured
+              ? `${customProvider.updated_at ?? ''}:${customProvider.base_url ?? ''}:${customProvider.model_id ?? ''}`
+              : 'unconfigured'
+          }
+          customProvider={customProvider}
+          customProviderStatus={customProviderStatus}
+          customProviderError={customProviderError}
+          isSaving={isSavingCustomProvider}
+          isFetchingModels={isFetchingCustomModels}
+          onSave={onSaveCustomProvider}
+          onRemove={onRemoveCustomProvider}
+          onFetchModels={onFetchCustomProviderModels}
+          onRefresh={onRefreshCustomProvider}
+          onClearError={onClearCustomProviderError}
+        />
 
         {intelligence && mode && (
           <>

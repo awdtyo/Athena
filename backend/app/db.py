@@ -429,6 +429,60 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=7,
+        name="chat_tool_calls",
+        statements=(
+            """
+            CREATE TABLE chat_tool_calls (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                user_message_id TEXT NOT NULL
+                    REFERENCES messages(id) ON DELETE CASCADE,
+                assistant_message_id TEXT NOT NULL
+                    REFERENCES messages(id) ON DELETE CASCADE,
+                provider_call_id TEXT NOT NULL,
+                round_index INTEGER NOT NULL,
+                tool_name TEXT NOT NULL,
+                tier TEXT NOT NULL CHECK (tier IN (
+                    'free', 'chat_write', 'approval'
+                )),
+                arguments_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN (
+                    'running', 'completed', 'failed', 'pending_approval',
+                    'approved', 'executed', 'rejected', 'expired',
+                    'cancelled'
+                )),
+                result_json TEXT,
+                result_summary TEXT NOT NULL DEFAULT '',
+                error_code TEXT,
+                approval_id TEXT REFERENCES tool_approvals(id)
+                    ON DELETE SET NULL,
+                sources_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_message_id, round_index, provider_call_id)
+            )
+            """,
+            """
+            CREATE INDEX chat_tool_calls_conversation_idx
+                ON chat_tool_calls (conversation_id, created_at)
+            """,
+            """
+            CREATE INDEX chat_tool_calls_message_idx
+                ON chat_tool_calls (assistant_message_id, created_at)
+            """,
+            """
+            CREATE INDEX chat_tool_calls_approval_idx
+                ON chat_tool_calls (approval_id)
+            """,
+            """
+            CREATE INDEX chat_tool_calls_tool_created_idx
+                ON chat_tool_calls (tool_name, created_at)
+            """,
+        ),
+    ),
 )
 
 

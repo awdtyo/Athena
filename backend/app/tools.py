@@ -29,6 +29,7 @@ from backend.app.productivity import (
     ProductivityRuleError,
     ProductivityService,
     ProductivityValidationError,
+    parse_aware_datetime,
 )
 from backend.app.research import (
     ResearchError,
@@ -49,8 +50,35 @@ from backend.app.web_research import FetchError
 logger = logging.getLogger("athena")
 
 MAX_MODEL_TOOL_SCHEMAS = 64
-CHAT_MODEL_TOOL_NAMES = frozenset({"search_memories", "save_memory"})
+CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "list_tasks": "List local ATHENA tasks with optional filters.",
+    "get_task": "Read one local ATHENA task by identifier.",
+    "list_reminders": "List local reminders with optional filters.",
+    "get_briefing": "Build a local daily or weekly task/reminder briefing.",
+    "list_file_roots": "List approved file roots as opaque identifiers.",
+    "list_files": "List files inside an approved file root.",
+    "list_processed_documents": "List local processed document metadata.",
+    "research_status": "Report web research readiness and source counts.",
+    "search_memories": "Search saved long-term memories.",
+    "save_memory": "Save a durable user fact or preference to memory.",
+    "create_task": "Propose creating a local task; requires approval.",
+    "create_reminder": "Propose creating a timezone-aware reminder; requires approval.",
+    "cancel_reminder": "Propose cancelling a reminder; requires approval.",
+    "web_search": "Search the web for current information.",
+    "read_webpage": "Fetch and read text from a public webpage URL.",
+    "summarize_document_external": "Share a local document excerpt with the model provider; requires approval.",
+    "delete_processed_document": "Propose deleting a processed document record; requires approval.",
+    "shell_command": "Blocked shell command placeholder.",
+    "unrestricted_browser": "Blocked browser automation placeholder.",
+}
 _APPROVAL_STATUS_SET = set(APPROVAL_STATUSES)
+
+
+def _model_description(spec: ToolSpec) -> str:
+    short = CHAT_TOOL_DESCRIPTIONS.get(spec.name)
+    if short:
+        return short
+    return _short(spec.description, 150)
 
 
 class ToolError(Exception):
@@ -156,6 +184,8 @@ class ToolSpec:
     handler: Callable[..., Any] | None = None
     summarizer: Callable[[ToolContext, dict[str, Any]], str] | None = None
     availability: Callable[[ToolContext], bool] | None = None
+    service: str | None = None
+    feature: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1593,6 +1623,8 @@ class ToolRegistry:
                     handler=handler,
                     summarizer=summarizer,
                     availability=_google_available(service, feature),
+                    service=service,
+                    feature=feature,
                 )
             )
 
@@ -2099,30 +2131,42 @@ class ToolRegistry:
             raise ToolNotFoundError()
         return definition
 
+    def raw_definition(self, name: Any) -> ToolDefinition | None:
+        if not isinstance(name, str):
+            return None
+        return self._tools.get(name.strip())
+
     def is_chat_tool_allowed(self, name: Any) -> bool:
-        if not isinstance(name, str) or name not in CHAT_MODEL_TOOL_NAMES:
+        if not isinstance(name, str):
             return False
-        definition = self._tools.get(name)
-        if definition is None or definition.spec.tier not in ("free", "chat_write"):
+        definition = self._tools.get(name.strip())
+        if definition is None:
+            return False
+        if definition.spec.tier not in ("free", "chat_write", "approval"):
             return False
         return self._is_available(definition.spec)
 
-    def chat_model_tools(self) -> list[dict[str, Any]]:
-        """Return chat-allowlisted free and chat-write tools as provider schemas."""
+    def chat_model_tools(
+        self, *, tiers: frozenset[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Return available non-blocked tools as concise provider schemas."""
+        allowed_tiers = tiers or frozenset({"free", "chat_write", "approval"})
         tools: list[dict[str, Any]] = []
-        for name in sorted(CHAT_MODEL_TOOL_NAMES):
-            definition = self._tools.get(name)
-            if definition is None or definition.spec.tier not in ("free", "chat_write"):
-                continue
-            if not self._is_available(definition.spec):
-                continue
+        for name in sorted(self._tools):
+            definition = self._tools[name]
             spec = definition.spec
+            if spec.tier == "blocked" or spec.tier not in allowed_tiers:
+                continue
+            if not self._is_available(spec):
+                continue
+            if len(tools) >= MAX_MODEL_TOOL_SCHEMAS:
+                break
             tools.append(
                 {
                     "type": "function",
                     "function": {
                         "name": spec.name,
-                        "description": spec.description,
+                        "description": _model_description(spec),
                         "parameters": spec.parameters,
                     },
                 }
@@ -2136,7 +2180,7 @@ class ToolRegistry:
             spec = definition.spec
             if not self._is_available(spec):
                 continue
-            exposed = spec.tier in ("free", "chat_write")
+            exposed = spec.tier in ("free", "chat_write", "approval")
             tools.append(
                 {
                     "name": spec.name,
@@ -2152,7 +2196,7 @@ class ToolRegistry:
                 model_tools.append(
                     {
                         "name": spec.name,
-                        "description": spec.description,
+                        "description": _model_description(spec),
                         "parameters": spec.parameters,
                     }
                 )
@@ -2170,7 +2214,9 @@ class ToolRegistry:
 
     @staticmethod
     def validate_arguments(spec: ToolSpec, arguments: Any) -> dict[str, Any]:
-        return _validate_object(arguments, spec.parameters)
+        validated = _validate_object(arguments, spec.parameters)
+        _validate_scheduled_tool_arguments(spec.name, validated)
+        return validated
 
     def _approval_check(
         self,
@@ -2241,6 +2287,23 @@ class ToolRegistry:
             ):
                 raise ToolNotFoundError()
         return await _invoke_tool(definition.handler, effective_context, validated)
+
+    async def execute_policy_approved(
+        self, name: Any, arguments: Any
+    ) -> Any:
+        """Execute an approval-tier tool after a verified policy decision."""
+        definition = self.get(name)
+        spec = definition.spec
+        if spec.tier == "blocked":
+            raise ToolBlockedError()
+        if spec.tier != "approval":
+            raise ToolValidationError(
+                "Only approval-tier tools can use policy approval."
+            )
+        validated = self.validate_arguments(spec, arguments)
+        return await _invoke_tool(
+            definition.handler, self.context, validated
+        )
 
 
 def _blocked_handler(*_args: Any, **_kwargs: Any) -> Any:
@@ -2321,6 +2384,39 @@ async def _invoke_tool(
             extra={"fields": {"error_type": type(exc).__name__}},
         )
         raise ToolExecutionError() from exc
+
+
+def _validate_scheduled_tool_arguments(
+    tool_name: str, arguments: dict[str, Any]
+) -> None:
+    """Reject naive or past explicit scheduled timestamps before approval."""
+    now = datetime.now(timezone.utc)
+    parsed: dict[str, datetime] = {}
+
+    def check(field: str) -> None:
+        value = arguments.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return
+        try:
+            moment = parse_aware_datetime(value, field)
+        except ProductivityValidationError as exc:
+            raise ToolValidationError(str(exc)) from exc
+        if moment <= now:
+            raise ToolValidationError(f"{field} must be in the future.")
+        parsed[field] = moment
+
+    if tool_name in {
+        "create_task",
+        "create_reminder",
+        "google_calendar_create_event",
+        "google_calendar_update_event",
+        "google_tasks_create_task",
+        "google_tasks_update_task",
+    }:
+        for field in ("due_at", "remind_at", "due", "start", "end"):
+            check(field)
+        if "start" in parsed and "end" in parsed and parsed["end"] <= parsed["start"]:
+            raise ToolValidationError("end must be after start.")
 
 
 def _validate_object(value: Any, schema: dict[str, Any]) -> dict[str, Any]:
@@ -2409,11 +2505,28 @@ class ToolService:
         repository: ToolApprovalsRepository,
         ttl_seconds: int = 600,
         now_fn: Callable[[], datetime] | None = None,
+        policy: Any | None = None,
     ) -> None:
         self.registry = registry
         self.repository = repository
         self.ttl_seconds = max(1, int(ttl_seconds))
         self._now_fn = now_fn
+        self.policy = policy
+        self.chat_tool_calls: Any = None
+
+    def _sync_linked_call(self, approval_id: str, **fields: Any) -> None:
+        repository = self.chat_tool_calls
+        if repository is None:
+            return
+        try:
+            call = repository.get_by_approval_id(approval_id)
+            if call is not None:
+                repository.update_call(call["id"], **fields)
+        except Exception as exc:
+            logger.error(
+                "chat_tool_call_sync_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
 
     def _now(self) -> datetime:
         if self._now_fn is not None:
@@ -2572,6 +2685,57 @@ class ToolService:
         )
         return {"tool": spec.name, "tier": spec.tier, "result": result}
 
+    async def execute_chat_auto_approved(
+        self, tool_name: Any, arguments: Any
+    ) -> dict[str, Any]:
+        """Execute an approval-tier tool only when policy allows auto-approval."""
+        definition = self.registry.raw_definition(tool_name)
+        if definition is None:
+            raise ToolNotFoundError()
+        spec = definition.spec
+        if spec.tier == "blocked":
+            logger.warning(
+                "tool_blocked",
+                extra={"fields": {"tool_name": spec.name}},
+            )
+            raise ToolBlockedError()
+        if spec.tier != "approval":
+            raise ToolValidationError(
+                "This tool does not use approval-tier policy execution."
+            )
+        if self.policy is None or not self.policy.auto_approves(spec.name):
+            raise ToolApprovalRequiredError()
+        validated = self.registry.validate_arguments(spec, arguments)
+        try:
+            result = await self.registry.execute_policy_approved(
+                spec.name, validated
+            )
+        except ToolError as exc:
+            logger.warning(
+                "tool_execution_failed",
+                extra={
+                    "fields": {
+                        "tool_name": spec.name,
+                        "tier": spec.tier,
+                        "error_code": exc.code,
+                        "authorization": "policy_auto_approve",
+                    }
+                },
+            )
+            raise
+        logger.info(
+            "tool_executed",
+            extra={
+                "fields": {
+                    "tool_name": spec.name,
+                    "tier": spec.tier,
+                    "success": True,
+                    "authorization": "policy_auto_approve",
+                }
+            },
+        )
+        return {"tool": spec.name, "tier": spec.tier, "result": result}
+
     def request_approval(
         self, tool_name: Any, arguments: Any
     ) -> dict[str, Any]:
@@ -2687,6 +2851,7 @@ class ToolService:
                 }
             },
         )
+        self._sync_linked_call(clean_id, status="approved")
         return {"approval": self._serialize(updated)}
 
     def reject(self, approval_id: Any) -> dict[str, Any]:
@@ -2725,6 +2890,7 @@ class ToolService:
                 }
             },
         )
+        self._sync_linked_call(clean_id, status="rejected")
         return {"approval": self._serialize(updated)}
 
     async def execute_approved(self, approval_id: Any) -> dict[str, Any]:
@@ -2800,6 +2966,9 @@ class ToolService:
             self.repository.finish_execution(
                 clean_id, "failed", error_code=exc.code
             )
+            self._sync_linked_call(
+                clean_id, status="failed", error_code=exc.code
+            )
             logger.warning(
                 "tool_approval_execution_failed",
                 extra={
@@ -2815,6 +2984,9 @@ class ToolService:
             self.repository.finish_execution(
                 clean_id, "failed", error_code="tool_execution_failed"
             )
+            self._sync_linked_call(
+                clean_id, status="failed", error_code="tool_execution_failed"
+            )
             logger.error(
                 "tool_approval_execution_error",
                 extra={
@@ -2827,6 +2999,7 @@ class ToolService:
             )
             raise ToolExecutionError() from exc
         self.repository.finish_execution(clean_id, "executed")
+        self._sync_linked_call(clean_id, status="executed")
         updated = self.repository.get_approval(clean_id)
         logger.info(
             "tool_approval_executed",

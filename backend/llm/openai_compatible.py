@@ -104,6 +104,7 @@ class OpenAICompatibleProvider:
         max_output_tokens: int,
         temperature: float,
         http_client: httpx.AsyncClient | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.name = name
         self._api_key = api_key.strip() if isinstance(api_key, str) else None
@@ -114,6 +115,7 @@ class OpenAICompatibleProvider:
         self.max_output_tokens = max_output_tokens
         self.temperature = temperature
         self._http_client = http_client
+        self._transport = transport
 
     @property
     def is_configured(self) -> bool:
@@ -169,52 +171,83 @@ class OpenAICompatibleProvider:
                 timeout=httpx.Timeout(
                     self.timeout_seconds,
                     connect=self.connect_timeout_seconds,
-                )
+                ),
+                transport=self._transport,
             )
 
         try:
             try:
-                async with client.stream(
-                    "POST", url, headers=headers, json=payload
-                ) as response:
-                    if response.status_code in {401, 403}:
-                        raise ProviderAuthenticationError()
-                    if response.status_code == 429:
-                        raise ProviderRateLimitError()
-                    if response.status_code >= 500:
-                        raise ProviderTemporaryError()
-                    if response.status_code >= 400:
-                        raise ProviderRequestError()
-                    tool_calls: dict[int, dict[str, str]] = {}
-                    async for line in response.aiter_lines():
-                        if not line or line.startswith(":"):
-                            continue
-                        if not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            break
-                        try:
-                            event = json.loads(data)
-                        except json.JSONDecodeError as exc:
-                            raise ProviderResponseError() from exc
-                        delta = _extract_text_delta(event)
-                        if delta:
-                            yield TextDelta(delta)
-                        _collect_tool_call_deltas(event, tool_calls)
-                    for index in sorted(tool_calls):
-                        entry = tool_calls[index]
-                        name = entry["name"].strip()
-                        if not name:
-                            continue
-                        call_id = entry["id"].strip() or f"call_{index}"
-                        yield ToolCallEvent(
-                            ToolCall(
-                                id=call_id,
-                                name=name,
-                                arguments=entry["arguments"] or "{}",
-                            )
-                        )
+                for attempt in range(2):
+                    retry_with_legacy_tokens = False
+                    async with client.stream(
+                        "POST", url, headers=headers, json=payload
+                    ) as response:
+                        if (
+                            response.status_code == 400
+                            and attempt == 0
+                            and "max_completion_tokens" in payload
+                        ):
+                            payload = {
+                                (
+                                    "max_tokens"
+                                    if key == "max_completion_tokens"
+                                    else key
+                                ): value
+                                for key, value in payload.items()
+                            }
+                            retry_with_legacy_tokens = True
+                        else:
+                            if response.status_code in {401, 403}:
+                                raise ProviderAuthenticationError()
+                            if response.status_code == 429:
+                                raise ProviderRateLimitError()
+                            if response.status_code >= 500:
+                                raise ProviderTemporaryError()
+                            if response.status_code >= 400:
+                                raise ProviderRequestError()
+                            tool_calls: dict[int, dict[str, str]] = {}
+                            finish_reason: str | None = None
+                            async for line in response.aiter_lines():
+                                if not line or line.startswith(":"):
+                                    continue
+                                if not line.startswith("data:"):
+                                    continue
+                                data = line[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                try:
+                                    event = json.loads(data)
+                                except json.JSONDecodeError as exc:
+                                    raise ProviderResponseError() from exc
+                                if isinstance(event, dict):
+                                    choices = event.get("choices")
+                                    if isinstance(choices, list) and choices:
+                                        first = choices[0]
+                                        if isinstance(first, dict):
+                                            reason = first.get("finish_reason")
+                                            if isinstance(reason, str) and reason:
+                                                finish_reason = reason
+                                delta = _extract_text_delta(event)
+                                if delta:
+                                    yield TextDelta(delta)
+                                _collect_tool_call_deltas(event, tool_calls)
+                            if finish_reason not in {"length", "content_filter"}:
+                                for index in sorted(tool_calls):
+                                    entry = tool_calls[index]
+                                    name = entry["name"].strip()
+                                    if not name:
+                                        continue
+                                    call_id = entry["id"].strip() or f"call_{index}"
+                                    yield ToolCallEvent(
+                                        ToolCall(
+                                            id=call_id,
+                                            name=name,
+                                            arguments=entry["arguments"] or "{}",
+                                            finish_reason=finish_reason,
+                                        )
+                                    )
+                    if not retry_with_legacy_tokens:
+                        break
             except httpx.TimeoutException as exc:
                 raise ProviderTimeoutError() from exc
             except httpx.RequestError as exc:

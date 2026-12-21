@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Message } from '../api/types';
+import type { Message, ToolApproval } from '../api/types';
 import type { ChatErrorState, LoadStatus } from '../hooks/useAthenaApp';
+import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner, InlineError } from './Feedback';
 import { BrandMark } from './Icons';
 import { Composer } from './Composer';
@@ -24,6 +25,14 @@ interface ChatViewProps {
   chatError: ChatErrorState | null;
   routing: RoutingControlsProps;
   voice: VoiceControlsProps;
+  toolsEnabled: boolean;
+  onToggleTools: () => void;
+  toolApprovals: ToolApproval[];
+  approvalBusyId: string | null;
+  approvalActionError: string | null;
+  onApproveApproval: (approvalId: string) => void;
+  onRejectApproval: (approvalId: string) => void;
+  onExecuteApproval: (approvalId: string) => void;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryMessages: () => void;
@@ -43,6 +52,14 @@ export function ChatView({
   chatError,
   routing,
   voice,
+  toolsEnabled,
+  onToggleTools,
+  toolApprovals,
+  approvalBusyId,
+  approvalActionError,
+  onApproveApproval,
+  onRejectApproval,
+  onExecuteApproval,
   onSend,
   onStop,
   onRetryMessages,
@@ -119,6 +136,14 @@ export function ChatView({
             />
           )}
           <VoiceStatus {...voice} />
+          <ApprovalCards
+            approvals={toolApprovals}
+            busyId={approvalBusyId}
+            actionError={approvalActionError}
+            onApprove={onApproveApproval}
+            onReject={onRejectApproval}
+            onExecute={onExecuteApproval}
+          />
           <RoutingControls variant="thread" {...routing} />
           <Composer
             variant="thread"
@@ -132,6 +157,8 @@ export function ChatView({
             unavailableReason={unavailableReason}
             voiceSlot={<VoiceMicButton {...voice} />}
             voiceActive={voiceActive}
+            toolsEnabled={toolsEnabled}
+            onToggleTools={onToggleTools}
           />
         </div>
       </div>

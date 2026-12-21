@@ -1288,8 +1288,8 @@ def test_gmail_approval_workflow_confirmation_and_api_confirmation(tmp_path):
         assert "google_gmail_search" in model_names
         assert tools["google_gmail_create_draft"]["tier"] == "approval"
         assert tools["google_gmail_send_message"]["tier"] == "approval"
-        assert tools["google_gmail_send_message"]["exposed_to_model"] is False
-        assert "google_gmail_send_message" not in model_names
+        assert tools["google_gmail_send_message"]["exposed_to_model"] is True
+        assert "google_gmail_send_message" in model_names
 
         with pytest.raises(GoogleConfirmationRequiredError):
             service.gmail_send_message(
@@ -1444,8 +1444,8 @@ def test_calendar_writes_require_confirmation_and_use_safe_params(tmp_path):
 
         create_args = {
             "summary": "Synthetic study session",
-            "start": "2026-07-01T09:00:00+05:30",
-            "end": "2026-07-01T10:00:00+05:30",
+            "start": "2027-07-01T09:00:00+05:30",
+            "end": "2027-07-01T10:00:00+05:30",
             "location": "Synthetic Library",
             "attendees": "study@example.test",
         }
@@ -1459,7 +1459,7 @@ def test_calendar_writes_require_confirmation_and_use_safe_params(tmp_path):
         assert approval_request.status_code == 201
         summary = approval_request.json()["approval"]["summary"]
         assert "Synthetic study session" in summary
-        assert "2026-07-01T09:00:00+05:30" in summary
+        assert "2027-07-01T09:00:00+05:30" in summary
         assert "Synthetic Library" in summary
         approval_id = approval_request.json()["approval"]["id"]
         client.post(f"/tools/approvals/{approval_id}/approve")
@@ -1474,8 +1474,8 @@ def test_calendar_writes_require_confirmation_and_use_safe_params(tmp_path):
         assert post_request.url.params["sendUpdates"] == "none"
         body = json_body(post_request)
         assert body["summary"] == "Synthetic study session"
-        assert body["start"] == {"dateTime": "2026-07-01T03:30:00+00:00"}
-        assert body["end"] == {"dateTime": "2026-07-01T04:30:00+00:00"}
+        assert body["start"] == {"dateTime": "2027-07-01T03:30:00+00:00"}
+        assert body["end"] == {"dateTime": "2027-07-01T04:30:00+00:00"}
         assert body["location"] == "Synthetic Library"
         assert body["attendees"] == [{"email": "study@example.test"}]
 
@@ -1635,7 +1635,7 @@ def test_drive_docs_tasks_writes_confirmation_and_delete_gate(tmp_path):
         ]:
             assert tool_map[name]["tier"] == "approval"
             assert tool_map[name]["requires_approval"] is True
-            assert tool_map[name]["exposed_to_model"] is False
+            assert tool_map[name]["exposed_to_model"] is True
         assert "google_drive_delete_file" not in tool_map
 
         with pytest.raises(GoogleConfirmationRequiredError):
@@ -2144,14 +2144,11 @@ def test_google_tool_availability_tracks_connection_scope_and_features(tmp_path)
             "google_calendar_delete_event",
         ]:
             assert name in tool_names
-            assert name not in model_names
+            assert name in model_names
         assert all(
             item["name"] in model_names
             for item in catalog["model_tools"]
             if item["name"].startswith("google_calendar_")
-            and "create" not in item["name"]
-            and "update" not in item["name"]
-            and "delete" not in item["name"]
         )
 
         # An unavailable/approval tool cannot be invoked through free execute.

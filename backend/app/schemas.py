@@ -34,6 +34,7 @@ class MessageCreateRequest(BaseModel):
         default="everyday_conversation", min_length=1, max_length=64
     )
     temporary_model_key: str | None = Field(default=None, max_length=120)
+    tools_enabled: bool = True
 
 
 class ModeUpdateRequest(BaseModel):
@@ -47,6 +48,24 @@ class TaskRouteUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model_keys: list[str] = Field(default_factory=list)
+
+
+class CustomProviderSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(min_length=1, max_length=2048)
+    model_id: str = Field(min_length=1, max_length=200)
+    api_key: str | None = Field(default=None, max_length=4096)
+    label: str | None = Field(default=None, max_length=120)
+    timeout_seconds: float = Field(default=30.0, ge=1, le=600)
+    supports_tool_calling: bool = False
+
+
+class CustomProviderFetchModelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(min_length=1, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=4096)
 
 
 MemoryCategory = Literal[

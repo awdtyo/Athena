@@ -53,14 +53,14 @@ def test_task_crud_search_complete_archive_and_validation(tmp_path):
                 "title": "Synthetic report draft",
                 "description": "Write the synthetic summary",
                 "priority": "high",
-                "due_at": "2026-07-01T09:00:00+05:30",
+                "due_at": "2027-07-01T09:00:00+05:30",
             },
         )
         assert created.status_code == 201
         task = created.json()["task"]
         assert task["status"] == "open"
         assert task["priority"] == "high"
-        assert task["due_at"] == "2026-07-01T03:30:00+00:00"
+        assert task["due_at"] == "2027-07-01T03:30:00+00:00"
         task_id = task["id"]
 
         patched = client.patch(
@@ -107,10 +107,19 @@ def test_task_crud_search_complete_archive_and_validation(tmp_path):
 
         invalid_due = client.post(
             "/tasks",
-            json={"title": "Synthetic no timezone", "due_at": "2026-07-01T09:00:00"},
+            json={"title": "Synthetic no timezone", "due_at": "2027-07-01T09:00:00"},
         )
         assert invalid_due.status_code == 422
         assert invalid_due.json()["error"]["code"] == "invalid_productivity_request"
+        past_due = client.post(
+            "/tasks",
+            json={
+                "title": "Synthetic past due",
+                "due_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+            },
+        )
+        assert past_due.status_code == 422
+        assert past_due.json()["error"]["code"] == "invalid_productivity_request"
 
         empty_title = client.post("/tasks", json={"title": " "})
         assert empty_title.status_code == 422
@@ -134,7 +143,7 @@ def test_reminder_validation_cancel_and_task_link(tmp_path):
             json={
                 "title": "Synthetic standup",
                 "note": "Join the synthetic call",
-                "remind_at": "2026-07-02T10:00:00+05:30",
+                "remind_at": "2027-07-02T10:00:00+05:30",
                 "timezone": "Asia/Kolkata",
                 "recurrence": "weekly",
                 "task_id": task_id,
@@ -142,7 +151,7 @@ def test_reminder_validation_cancel_and_task_link(tmp_path):
         )
         assert created.status_code == 201
         reminder = created.json()["reminder"]
-        assert reminder["remind_at"] == "2026-07-02T04:30:00+00:00"
+        assert reminder["remind_at"] == "2027-07-02T04:30:00+00:00"
         assert reminder["timezone"] == "Asia/Kolkata"
         assert reminder["status"] == "pending"
         assert reminder["task_id"] == task_id
@@ -150,13 +159,27 @@ def test_reminder_validation_cancel_and_task_link(tmp_path):
         listed = client.get("/reminders", params={"status": "pending"})
         assert listed.json()["total"] == 1
         upcoming = client.get(
-            "/reminders", params={"upcoming_before": "2026-07-03T00:00:00+00:00"}
+            "/reminders", params={"upcoming_before": "2027-07-03T00:00:00+00:00"}
         )
         assert upcoming.json()["total"] == 1
         too_early = client.get(
-            "/reminders", params={"upcoming_before": "2026-07-01T00:00:00+00:00"}
+            "/reminders", params={"upcoming_before": "2027-07-01T00:00:00+00:00"}
         )
         assert too_early.json()["total"] == 0
+        past_reminder = client.post(
+            "/reminders",
+            json={
+                "title": "Synthetic past reminder",
+                "remind_at": (
+                    datetime.now(timezone.utc) - timedelta(minutes=5)
+                ).isoformat(),
+            },
+        )
+        assert past_reminder.status_code == 422
+        assert (
+            past_reminder.json()["error"]["code"]
+            == "invalid_productivity_request"
+        )
 
         cancelled = client.post(f"/reminders/{reminder['id']}/cancel")
         assert cancelled.status_code == 200
@@ -168,7 +191,7 @@ def test_reminder_validation_cancel_and_task_link(tmp_path):
             "/reminders",
             json={
                 "title": "Synthetic missing task reminder",
-                "remind_at": "2026-07-02T10:00:00+05:30",
+                "remind_at": "2027-07-02T10:00:00+05:30",
                 "task_id": "missing-task",
             },
         )
@@ -177,7 +200,7 @@ def test_reminder_validation_cancel_and_task_link(tmp_path):
             "/reminders",
             json={
                 "title": "Synthetic naive reminder",
-                "remind_at": "2026-07-02T10:00:00",
+                "remind_at": "2027-07-02T10:00:00",
             },
         )
         assert naive_time.status_code == 422
@@ -185,7 +208,7 @@ def test_reminder_validation_cancel_and_task_link(tmp_path):
             "/reminders",
             json={
                 "title": "Synthetic bad timezone",
-                "remind_at": "2026-07-02T10:00:00+00:00",
+                "remind_at": "2027-07-02T10:00:00+00:00",
                 "timezone": "Not/AZone",
             },
         )
@@ -198,7 +221,7 @@ def test_briefing_endpoints_group_tasks_and_reminders(tmp_path):
             "/tasks",
             json={
                 "title": "Synthetic done today",
-                "due_at": "2026-07-01T08:00:00+00:00",
+                "due_at": "2027-07-01T08:00:00+00:00",
             },
         )
         done_id = client.get("/tasks").json()["tasks"][0]["id"]
@@ -226,7 +249,7 @@ def test_briefing_endpoints_group_tasks_and_reminders(tmp_path):
 def test_service_briefing_and_timezone_aware_recurrence(tmp_path):
     service = _service(tmp_path)
     tz = ZoneInfo("Asia/Kolkata")
-    now = datetime(2026, 1, 31, 4, 0, tzinfo=tz)  # 2026-01-30T22:30Z
+    now = datetime(2027, 1, 31, 4, 0, tzinfo=tz)  # 2027-01-30T22:30Z
     overdue = service.create_task(
         title="Synthetic overdue",
         due_at=(now - timedelta(days=1)).isoformat(),
@@ -241,7 +264,7 @@ def test_service_briefing_and_timezone_aware_recurrence(tmp_path):
     service.repository.update_task(
         completed["id"],
         {
-            "completed_at": datetime(2026, 1, 31, 3, 0, tzinfo=tz)
+            "completed_at": (now - timedelta(hours=1))
             .astimezone(timezone.utc)
             .isoformat()
         },
@@ -249,11 +272,11 @@ def test_service_briefing_and_timezone_aware_recurrence(tmp_path):
 
     reminder = service.create_reminder(
         title="Synthetic monthly",
-        remind_at=datetime(2026, 1, 31, 9, 0, tzinfo=tz).isoformat(),
+        remind_at=datetime(2027, 1, 31, 9, 0, tzinfo=tz).isoformat(),
         timezone_name="Asia/Kolkata",
         recurrence="monthly",
     )
-    service.run_due(datetime(2026, 1, 31, 9, 0, tzinfo=tz))
+    service.run_due(datetime(2027, 1, 31, 9, 0, tzinfo=tz))
     after_fire = service.get_reminder(reminder["id"])
     upcoming_reminder = service.create_reminder(
         title="Synthetic upcoming",
@@ -261,7 +284,7 @@ def test_service_briefing_and_timezone_aware_recurrence(tmp_path):
     )
     # Monthly recurrence preserves the anchor day but clamps to February's end.
     assert after_fire["remind_at"] == datetime(
-        2026, 2, 28, 9, 0, tzinfo=tz
+        2027, 2, 28, 9, 0, tzinfo=tz
     ).astimezone(timezone.utc).isoformat()
     assert after_fire["status"] == "pending"
     assert after_fire["fire_count"] == 1
@@ -279,7 +302,7 @@ def test_service_briefing_and_timezone_aware_recurrence(tmp_path):
     with pytest.raises(ProductivityValidationError):
         service.create_reminder(
             title="Synthetic naive",
-            remind_at="2026-01-31T09:00:00",
+            remind_at="2027-01-31T09:00:00",
         )
 
 
@@ -290,7 +313,7 @@ def test_scheduler_delivery_dedupe_restart_and_recovery(tmp_path):
     repository = ProductivityRepository(database)
     service = ProductivityService(repository, default_timezone="Asia/Kolkata")
 
-    due_time = datetime(2026, 5, 1, 10, 0, tzinfo=timezone.utc)
+    due_time = datetime(2027, 5, 1, 10, 0, tzinfo=timezone.utc)
     one_off = service.create_reminder(
         title="Synthetic one-off",
         remind_at=due_time.isoformat(),
@@ -354,8 +377,14 @@ def test_background_scheduler_ticks_once_and_cancels(tmp_path):
     due_time = datetime.now(timezone.utc) - timedelta(minutes=1)
     reminder = service.create_reminder(
         title="Synthetic background reminder",
-        remind_at=due_time.isoformat(),
+        remind_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
     )
+    with service.repository.database.connect() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE reminders SET remind_at = ? WHERE id = ?",
+                (due_time.isoformat(), reminder["id"]),
+            )
     scheduler = ReminderScheduler(service, interval_seconds=60, enabled=True)
 
     async def scenario() -> None:
@@ -381,8 +410,17 @@ def test_scheduler_app_startup_recovers_due_reminders(tmp_path):
     )
     reminder = service.create_reminder(
         title="Synthetic startup due",
-        remind_at=(datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
+        remind_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
     )
+    with database.connect() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE reminders SET remind_at = ? WHERE id = ?",
+                (
+                    (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
+                    reminder["id"],
+                ),
+            )
     with TestClient(app) as client:
         assert login(client).status_code == 200
         deliveries = client.get("/reminders/deliveries").json()["deliveries"]

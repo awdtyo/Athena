@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { DashboardMode } from '../api/types';
+import type { DashboardMode, ToolApproval } from '../api/types';
 import type { ChatErrorState } from '../hooks/useAthenaApp';
+import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
@@ -36,6 +37,14 @@ interface ChatLandingProps {
   chatError: ChatErrorState | null;
   routing: RoutingControlsProps;
   voice: VoiceControlsProps;
+  toolsEnabled: boolean;
+  onToggleTools: () => void;
+  toolApprovals: ToolApproval[];
+  approvalBusyId: string | null;
+  approvalActionError: string | null;
+  onApproveApproval: (approvalId: string) => void;
+  onRejectApproval: (approvalId: string) => void;
+  onExecuteApproval: (approvalId: string) => void;
   focusSignal: number;
   onSend: (content: string) => void;
   onStop: () => void;
@@ -53,6 +62,14 @@ export function ChatLanding({
   chatError,
   routing,
   voice,
+  toolsEnabled,
+  onToggleTools,
+  toolApprovals,
+  approvalBusyId,
+  approvalActionError,
+  onApproveApproval,
+  onRejectApproval,
+  onExecuteApproval,
   focusSignal,
   onSend,
   onStop,
@@ -97,6 +114,14 @@ export function ChatLanding({
             />
           )}
           <VoiceStatus {...voice} />
+          <ApprovalCards
+            approvals={toolApprovals}
+            busyId={approvalBusyId}
+            actionError={approvalActionError}
+            onApprove={onApproveApproval}
+            onReject={onRejectApproval}
+            onExecute={onExecuteApproval}
+          />
           <Composer
             variant="hero"
             value={draft}
@@ -111,6 +136,8 @@ export function ChatLanding({
             focusSignal={focusSignal + starterFocus}
             voiceSlot={<VoiceMicButton {...voice} />}
             voiceActive={voiceActive}
+            toolsEnabled={toolsEnabled}
+            onToggleTools={onToggleTools}
           />
           <RoutingControls variant="landing" {...routing} />
         </div>

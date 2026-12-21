@@ -66,7 +66,7 @@ def test_tool_catalog_exposes_only_free_tools_to_model_and_requires_auth(
         assert set(tools) == FREE_TOOLS | CHAT_WRITE_TOOLS | APPROVAL_TOOLS | BLOCKED_TOOLS
         assert {
             item["name"] for item in catalog["model_tools"]
-        } == FREE_TOOLS | CHAT_WRITE_TOOLS
+        } == FREE_TOOLS | CHAT_WRITE_TOOLS | APPROVAL_TOOLS
         assert all(tools[name]["tier"] == "free" for name in FREE_TOOLS)
         assert all(tools[name]["exposed_to_model"] is True for name in FREE_TOOLS)
         assert all(tools[name]["tier"] == "chat_write" for name in CHAT_WRITE_TOOLS)
@@ -79,7 +79,7 @@ def test_tool_catalog_exposes_only_free_tools_to_model_and_requires_auth(
         assert all(tools[name]["tier"] == "approval" for name in APPROVAL_TOOLS)
         assert all(
             tools[name]["requires_approval"] is True
-            and tools[name]["exposed_to_model"] is False
+            and tools[name]["exposed_to_model"] is True
             for name in APPROVAL_TOOLS
         )
         assert all(tools[name]["tier"] == "blocked" for name in BLOCKED_TOOLS)
@@ -97,7 +97,7 @@ def test_tool_catalog_exposes_only_free_tools_to_model_and_requires_auth(
         }
         assert catalog["approvals"] == {"pending": 0, "approved": 0}
         model_schema_text = json.dumps(catalog["model_tools"])
-        for name in APPROVAL_TOOLS | BLOCKED_TOOLS:
+        for name in BLOCKED_TOOLS:
             assert name not in model_schema_text
 
 
@@ -117,9 +117,11 @@ def test_search_memories_tool_is_free_chat_allowlisted_and_bounded(tmp_path):
         assert tools["search_memories"]["tier"] == "free"
         assert tools["search_memories"]["exposed_to_model"] is True
         chat_tools = client.app.state.tool_registry.chat_model_tools()
-        assert [
-            item["function"]["name"] for item in chat_tools
-        ] == ["save_memory", "search_memories"]
+        chat_names = [item["function"]["name"] for item in chat_tools]
+        assert "save_memory" in chat_names
+        assert "search_memories" in chat_names
+        assert "web_search" in chat_names
+        assert "shell_command" not in chat_names
 
         # Chat-write tools cannot be invoked through the generic free endpoint.
         generic_write = client.post(
@@ -158,11 +160,13 @@ def test_search_memories_tool_is_free_chat_allowlisted_and_bounded(tmp_path):
         assert invalid.status_code == 422
         assert invalid.json()["error"]["code"] == "invalid_tool_arguments"
 
-        async def run_disallowed() -> None:
+        async def run_blocked() -> None:
             with pytest.raises(ToolNotFoundError):
-                await client.app.state.tools.execute_chat_free("list_tasks", {})
+                await client.app.state.tools.execute_chat_free(
+                    "shell_command", {}
+                )
 
-        asyncio.run(run_disallowed())
+        asyncio.run(run_blocked())
 
 
 def test_free_tool_execution_blocked_and_approval_tiers_enforced(tmp_path):
@@ -278,7 +282,7 @@ def test_approval_lifecycle_requires_exact_action_and_single_execution(tmp_path)
                     "title": "Synthetic approved task",
                     "description": "Synthetic description",
                     "priority": "high",
-                    "due_at": "2026-07-01T09:00:00+00:00",
+                    "due_at": "2027-07-01T09:00:00+00:00",
                 },
             },
         )
@@ -388,14 +392,39 @@ def test_approval_expiry_execution_failure_and_mismatch(tmp_path):
         assert client.get("/tasks").json()["total"] == 0
 
         tools._now_fn = None
-        failed_request = client.post(
+        invalid_schedule = client.post(
             "/tools/approvals",
             json={
                 "tool_name": "create_task",
                 "arguments": {
                     "title": "Synthetic invalid due task",
-                    "due_at": "2026-07-01T09:00:00",
+                    "due_at": "2027-07-01T09:00:00",
                 },
+            },
+        )
+        assert invalid_schedule.status_code == 422
+        assert (
+            invalid_schedule.json()["error"]["code"]
+            == "invalid_tool_arguments"
+        )
+        past_schedule = client.post(
+            "/tools/approvals",
+            json={
+                "tool_name": "create_task",
+                "arguments": {
+                    "title": "Synthetic past due task",
+                    "due_at": "2026-07-01T09:00:00+00:00",
+                },
+            },
+        )
+        assert past_schedule.status_code == 422
+        assert past_schedule.json()["error"]["code"] == "invalid_tool_arguments"
+
+        failed_request = client.post(
+            "/tools/approvals",
+            json={
+                "tool_name": "read_webpage",
+                "arguments": {"url": "https://example.org/missing-tool-page"},
             },
         ).json()["approval"]
         assert client.post(
@@ -403,12 +432,12 @@ def test_approval_expiry_execution_failure_and_mismatch(tmp_path):
         ).status_code == 200
         failed = client.post(f"/tools/approvals/{failed_request['id']}/execute")
         assert failed.status_code == 502
-        assert failed.json()["error"]["code"] == "tool_execution_failed"
+        assert failed.json()["error"]["code"] == "fetch_failed"
         failed_state = client.get(
             f"/tools/approvals/{failed_request['id']}"
         ).json()["approval"]
         assert failed_state["status"] == "failed"
-        assert failed_state["error_code"] == "tool_execution_failed"
+        assert failed_state["error_code"] == "fetch_failed"
         retry = client.post(f"/tools/approvals/{failed_request['id']}/execute")
         assert retry.status_code == 409
         assert retry.json()["error"]["code"] == "tool_approval_already_used"
@@ -567,7 +596,7 @@ def test_approval_flow_for_reminders_web_and_files(tmp_path):
             {
                 "title": "Synthetic tool reminder",
                 "note": "Synthetic note",
-                "remind_at": "2026-08-01T09:00:00+05:30",
+                "remind_at": "2027-08-01T09:00:00+05:30",
                 "timezone": "Asia/Kolkata",
                 "recurrence": "daily",
             },
@@ -722,6 +751,14 @@ def test_tool_schema_validation_rejects_extra_and_invalid_values(tmp_path):
     with phase6_client(tmp_path) as client:
         registry = client.app.state.tool_registry
         spec = registry.get("create_task").spec
+        with pytest.raises(ToolValidationError):
+            registry.validate_arguments(
+                spec, {"title": "Synthetic past timestamp", "due_at": "2026-01-01T00:00:00+00:00"}
+            )
+        with pytest.raises(ToolValidationError):
+            registry.validate_arguments(
+                spec, {"title": "Synthetic naive timestamp", "due_at": "2027-07-01T09:00:00"}
+            )
         try:
             registry.validate_arguments(
                 spec, {"title": "x", "unexpected": "value"}

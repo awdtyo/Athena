@@ -1,8 +1,14 @@
 import type {
   ChatStreamEvent,
+  ChatToolCall,
+  ChatToolSource,
   Message,
   MessageRole,
   MessageStatus,
+  ToolApproval,
+  ToolApprovalActionResponse,
+  ToolApprovalListResponse,
+  ToolPolicy,
   VoiceStreamEvent,
   VoiceTimings,
 } from './types';
@@ -28,6 +34,65 @@ function isOptionalNullableString(value: unknown): value is string | null | unde
   return value === undefined || value === null || isString(value);
 }
 
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || isString(value);
+}
+
+function isOptionalNullableValue(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+export function isChatToolSource(value: unknown): value is ChatToolSource {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.title) &&
+    isString(value.url)
+  );
+}
+
+export function isToolApproval(value: unknown): value is ToolApproval {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.tool_name) &&
+    isString(value.tier) &&
+    isRecord(value.arguments) &&
+    isString(value.summary) &&
+    isString(value.status) &&
+    isString(value.created_at) &&
+    isOptionalNullableString(value.expires_at) &&
+    isOptionalNullableString(value.decided_at) &&
+    isOptionalNullableString(value.executed_at) &&
+    isOptionalNullableString(value.error_code)
+  );
+}
+
+export function isChatToolCall(value: unknown): value is ChatToolCall {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.conversation_id) &&
+    isString(value.user_message_id) &&
+    isString(value.assistant_message_id) &&
+    isString(value.tool_call_id) &&
+    isFiniteNumber(value.round_index) &&
+    isString(value.tool_name) &&
+    isString(value.tier) &&
+    isRecord(value.arguments) &&
+    isString(value.status) &&
+    isOptionalNullableString(value.summary) &&
+    isOptionalNullableString(value.error_code) &&
+    isOptionalNullableString(value.approval_id) &&
+    (isOptionalNullableValue(value.approval) || isToolApproval(value.approval)) &&
+    (value.sources === undefined ||
+      (Array.isArray(value.sources) &&
+        value.sources.every(isChatToolSource))) &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
 export function isMessage(value: unknown): value is Message {
   if (!isRecord(value)) {
     return false;
@@ -47,8 +112,60 @@ export function isMessage(value: unknown): value is Message {
     isOptionalNullableString(value.model_id) &&
     isOptionalNullableString(value.route_mode) &&
     isOptionalNullableString(value.task_category) &&
-    (value.fallback_used === undefined || typeof value.fallback_used === 'boolean')
+    (value.fallback_used === undefined || typeof value.fallback_used === 'boolean') &&
+    (value.tool_calls === undefined ||
+      (Array.isArray(value.tool_calls) &&
+        value.tool_calls.every(isChatToolCall))) &&
+    (value.sources === undefined ||
+      (Array.isArray(value.sources) &&
+        value.sources.every(isChatToolSource))) &&
+    isOptionalString(value.notice)
   );
+}
+
+function isToolPolicyLimits(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.max_tool_calls_per_turn) &&
+    isFiniteNumber(value.max_model_round_trips_per_turn) &&
+    isFiniteNumber(value.max_web_searches_per_turn) &&
+    isFiniteNumber(value.max_web_searches_per_day) &&
+    isFiniteNumber(value.per_tool_timeout_seconds) &&
+    isFiniteNumber(value.turn_timeout_seconds) &&
+    isFiniteNumber(value.max_tool_result_chars)
+  );
+}
+
+export function isToolPolicy(value: unknown): value is ToolPolicy {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.version) &&
+    typeof value.chat_tools_enabled === 'boolean' &&
+    typeof value.voice_chat_tools_enabled === 'boolean' &&
+    Array.isArray(value.auto_approve) &&
+    value.auto_approve.every(isString) &&
+    Array.isArray(value.read_webpage_auto_approve_scope) &&
+    value.read_webpage_auto_approve_scope.every(isString) &&
+    isToolPolicyLimits(value.limits) &&
+    isString(value.timezone)
+  );
+}
+
+export function isToolApprovalListResponse(
+  value: unknown,
+): value is ToolApprovalListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.approvals) &&
+    value.approvals.every(isToolApproval) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+export function isToolApprovalActionResponse(
+  value: unknown,
+): value is ToolApprovalActionResponse {
+  return isRecord(value) && isToolApproval(value.approval);
 }
 
 function invalidStream(message = 'The backend sent an unreadable stream event.'): ApiError {
@@ -126,6 +243,89 @@ export function parseChatStreamEvent(frame: SseMessage): ChatStreamEvent | null 
         conversation_id: payload.conversation_id,
         assistant_message_id: payload.assistant_message_id,
         assistant_message: payload.assistant_message,
+      };
+    case 'tool_started':
+    case 'tool_finished': {
+      if (
+        !isString(payload.conversation_id) ||
+        !isString(payload.assistant_message_id) ||
+        !isString(payload.tool_call_id) ||
+        !isString(payload.tool_name) ||
+        !isOptionalNullableString(payload.label) ||
+        !isOptionalNullableString(payload.status) ||
+        !isOptionalNullableString(payload.summary) ||
+        !isOptionalNullableString(payload.error_code)
+      ) {
+        throw invalidStream();
+      }
+      return {
+        type: frame.event,
+        conversation_id: payload.conversation_id,
+        assistant_message_id: payload.assistant_message_id,
+        tool_call_id: payload.tool_call_id,
+        tool_name: payload.tool_name,
+        label: isString(payload.label) ? payload.label : undefined,
+        status: isString(payload.status) ? payload.status : undefined,
+        summary: isString(payload.summary) ? payload.summary : undefined,
+        error_code: isString(payload.error_code) ? payload.error_code : undefined,
+      };
+    }
+    case 'approval_required':
+      if (
+        !isString(payload.conversation_id) ||
+        !isString(payload.assistant_message_id) ||
+        !isString(payload.tool_call_id) ||
+        !isString(payload.tool_name) ||
+        !isOptionalNullableString(payload.label) ||
+        !isOptionalNullableString(payload.status) ||
+        !isOptionalNullableString(payload.summary) ||
+        !isOptionalNullableString(payload.error_code) ||
+        !isToolApproval(payload.approval)
+      ) {
+        throw invalidStream();
+      }
+      return {
+        type: 'approval_required',
+        conversation_id: payload.conversation_id,
+        assistant_message_id: payload.assistant_message_id,
+        tool_call_id: payload.tool_call_id,
+        tool_name: payload.tool_name,
+        label: isString(payload.label) ? payload.label : undefined,
+        status: isString(payload.status) ? payload.status : undefined,
+        summary: isString(payload.summary) ? payload.summary : undefined,
+        error_code: isString(payload.error_code) ? payload.error_code : undefined,
+        approval: payload.approval,
+      };
+    case 'sources':
+      if (
+        !isString(payload.conversation_id) ||
+        !isString(payload.assistant_message_id) ||
+        !Array.isArray(payload.sources) ||
+        !payload.sources.every(isChatToolSource)
+      ) {
+        throw invalidStream();
+      }
+      return {
+        type: 'sources',
+        conversation_id: payload.conversation_id,
+        assistant_message_id: payload.assistant_message_id,
+        sources: payload.sources,
+      };
+    case 'notice':
+      if (
+        !isString(payload.conversation_id) ||
+        !isString(payload.assistant_message_id) ||
+        !isString(payload.code) ||
+        !isString(payload.message)
+      ) {
+        throw invalidStream();
+      }
+      return {
+        type: 'notice',
+        conversation_id: payload.conversation_id,
+        assistant_message_id: payload.assistant_message_id,
+        code: payload.code,
+        message: payload.message,
       };
     default:
       return null;

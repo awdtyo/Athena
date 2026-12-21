@@ -5,6 +5,10 @@ import type {
   BriefingOptions,
   ChatStreamEvent,
   Conversation,
+  CustomProviderFetchModelsInput,
+  CustomProviderFetchModelsResponse,
+  CustomProviderInfo,
+  CustomProviderInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
   DocumentColumnDescription,
@@ -89,6 +93,9 @@ import type {
   TaskListResponse,
   TaskRouteInfo,
   TaskUpdateInput,
+  ToolApprovalActionResponse,
+  ToolApprovalListResponse,
+  ToolPolicy,
   VoiceCancelResponse,
   VoiceReadinessCheck,
   VoiceStreamEvent,
@@ -96,6 +103,9 @@ import type {
 import { ApiError, createAbortError, isAbortError, toApiError } from './errors';
 import {
   isMessage,
+  isToolApprovalActionResponse,
+  isToolApprovalListResponse,
+  isToolPolicy,
   parseChatStreamEvent,
   parseVoiceStreamEvent,
 } from './streamEvents';
@@ -270,6 +280,34 @@ function isModelTestResult(value: unknown): value is ModelTestResult {
     isString(value.sample) &&
     isString(value.quota) &&
     isModelHealth(value.health)
+  );
+}
+
+function isCustomProviderInfo(value: unknown): value is CustomProviderInfo {
+  return (
+    isRecord(value) &&
+    typeof value.configured === 'boolean' &&
+    isString(value.provider_id) &&
+    isString(value.model_key) &&
+    isNullableString(value.label) &&
+    isNullableString(value.base_url) &&
+    isNullableString(value.model_id) &&
+    (value.timeout_seconds === null ||
+      (typeof value.timeout_seconds === 'number' &&
+        Number.isFinite(value.timeout_seconds))) &&
+    typeof value.supports_tool_calling === 'boolean' &&
+    typeof value.api_key_configured === 'boolean' &&
+    isNullableString(value.updated_at)
+  );
+}
+
+function isCustomProviderFetchModelsResponse(
+  value: unknown,
+): value is CustomProviderFetchModelsResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.models) &&
+    value.models.every(isString)
   );
 }
 
@@ -1647,6 +1685,96 @@ export class LiveAthenaApi implements AthenaApi {
     return payload;
   }
 
+  async getCustomProvider(
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const response = await this.fetchRaw('/intelligence/custom-provider', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isCustomProviderInfo(payload.custom_provider)) {
+      throw invalidResponse();
+    }
+    return payload.custom_provider;
+  }
+
+  async saveCustomProvider(
+    input: CustomProviderInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const body: Record<string, unknown> = {
+      base_url: input.base_url,
+      model_id: input.model_id,
+      timeout_seconds: input.timeout_seconds,
+      supports_tool_calling: input.supports_tool_calling,
+    };
+    if (input.label !== undefined) {
+      body.label = input.label;
+    }
+    if (input.api_key !== undefined && input.api_key.trim() !== '') {
+      body.api_key = input.api_key;
+    }
+    const response = await this.fetchRaw('/intelligence/custom-provider', {
+      method: 'PUT',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isCustomProviderInfo(payload.custom_provider)) {
+      throw invalidResponse();
+    }
+    return payload.custom_provider;
+  }
+
+  async removeCustomProvider(
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const response = await this.fetchRaw('/intelligence/custom-provider', {
+      method: 'DELETE',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isCustomProviderInfo(payload.custom_provider)) {
+      throw invalidResponse();
+    }
+    return payload.custom_provider;
+  }
+
+  async fetchCustomProviderModels(
+    input: CustomProviderFetchModelsInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderFetchModelsResponse> {
+    const body: Record<string, unknown> = { base_url: input.base_url };
+    if (input.api_key !== undefined && input.api_key.trim() !== '') {
+      body.api_key = input.api_key;
+    }
+    const response = await this.fetchRaw(
+      '/intelligence/custom-provider/fetch-models',
+      {
+        method: 'POST',
+        body,
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isCustomProviderFetchModelsResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
   async listMemories(
     options: MemoryListOptions = {},
   ): Promise<MemoryListResponse> {
@@ -1790,6 +1918,9 @@ export class LiveAthenaApi implements AthenaApi {
     }
     if (options.temporaryModelKey) {
       body.temporary_model_key = options.temporaryModelKey;
+    }
+    if (options.toolsEnabled !== undefined) {
+      body.tools_enabled = options.toolsEnabled;
     }
     const response = await this.fetchRaw(
       `/conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -2765,6 +2896,90 @@ export class LiveAthenaApi implements AthenaApi {
     }
     const payload = await this.readJson(response);
     if (!isSystemStatusResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getToolPolicy(options: RequestOptions = {}): Promise<ToolPolicy> {
+    const response = await this.fetchRaw('/tools/policy', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isToolPolicy(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async listToolApprovals(
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalListResponse> {
+    const response = await this.fetchRaw('/tools/approvals', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isToolApprovalListResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async approveToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalActionResponse> {
+    const response = await this.fetchRaw(
+      `/tools/approvals/${encodeURIComponent(approvalId)}/approve`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isToolApprovalActionResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async rejectToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalActionResponse> {
+    const response = await this.fetchRaw(
+      `/tools/approvals/${encodeURIComponent(approvalId)}/reject`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isToolApprovalActionResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async executeToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalActionResponse> {
+    const response = await this.fetchRaw(
+      `/tools/approvals/${encodeURIComponent(approvalId)}/execute`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isToolApprovalActionResponse(payload)) {
       throw invalidResponse();
     }
     return payload;

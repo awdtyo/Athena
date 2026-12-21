@@ -136,6 +136,23 @@ Configured models:
 | `groq-gpt-oss-20b` | Groq | `openai/gpt-oss-20b` | Enabled | All task categories; configurable output |
 | `gemini-3-5-flash-lite` | Gemini | `gemini-3.5-flash-lite` | Disabled by default | All task categories; requires `ATHENA_GEMINI_API_KEY` |
 
+## Custom OpenAI-compatible provider (dashboard)
+
+You can configure any OpenAI-compatible endpoint without editing `config/models.yaml`:
+
+1. Open **Intelligence → Custom OpenAI-compatible provider** in the dashboard.
+2. Enter the base URL, model ID and API key. Optionally click **Fetch models** to call the backend's `GET {base_url}/models` helper (using `GET /intelligence/custom-provider/fetch-models`) and pick a model ID from the response.
+3. Enable **Endpoint supports tool calling** only if the endpoint supports OpenAI-style function calling; otherwise tool planning cannot use the model.
+4. Save. The provider is applied immediately without a restart and appears as model key `custom-openai`.
+
+Security and routing behavior:
+
+- The API key is stored only in `ATHENA_CUSTOM_PROVIDER_FILE` (default `credentials/custom_provider.json`), which is gitignored and written atomically with owner-only permissions (`0600`, directory `0700`). The key is never stored in SQLite, localStorage/sessionStorage, returned by API responses, or logged. Log redaction is updated at runtime when a provider is saved or loaded.
+- The key is write-only in the dashboard. Leaving the key blank on update reuses the saved key only when the base URL is unchanged; changing the base URL requires entering the key again.
+- **Opt-in only:** custom models are excluded from automatic routing and default fallback order (`auto_eligible=false`). Select the model explicitly in manual routing, a task assignment, a conversation override or a temporary override to use it. Removing the provider cleans explicit routing references to it.
+- HTTP base URLs are allowed for local endpoints but flagged with an unencrypted-transport warning. Custom providers are always shown with an unknown data-handling policy; review the endpoint operator's terms before sending personal data.
+- Backend endpoints: `GET/PUT/DELETE /intelligence/custom-provider` and `POST /intelligence/custom-provider/fetch-models` (all session-authenticated). The custom adapter shares the same request/stream/error handling as other OpenAI-compatible providers and retries once with `max_tokens` when an endpoint rejects `max_completion_tokens`.
+
 ## Adding another provider or model
 
 Conversation handling does not depend on provider-specific code. To add a route:

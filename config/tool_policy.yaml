@@ -1,0 +1,12 @@
+version: 1
+auto_approve:
+  - web_search
+  - read_webpage
+limits:
+  max_tool_calls_per_turn: 6
+  max_model_round_trips_per_turn: 5
+  max_web_searches_per_turn: 3
+  max_web_searches_per_day: 20
+  per_tool_timeout_seconds: 30
+  turn_timeout_seconds: 90
+  max_tool_result_chars: 8000

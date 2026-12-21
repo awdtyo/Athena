@@ -28,6 +28,14 @@ def _parse_sse(text: str) -> list[tuple[str, dict]]:
     return events
 
 
+def _tool_payload(message: dict) -> dict:
+    content = message["content"]
+    opening = "<tool_result>"
+    closing = "</tool_result>"
+    assert content.startswith(opening) and content.endswith(closing)
+    return json.loads(content[len(opening) : -len(closing)])
+
+
 def _conversation(client: TestClient) -> str:
     response = client.post("/conversations", json={})
     assert response.status_code == 201
@@ -94,10 +102,11 @@ def test_chat_model_autonomously_searches_memory_non_streaming(tmp_path):
 
         assert len(provider.calls) == 2
         first = provider.calls[0]
-        assert [tool["function"]["name"] for tool in first["tools"]] == [
-            "save_memory",
-            "search_memories",
-        ]
+        tool_names = [tool["function"]["name"] for tool in first["tools"]]
+        assert "save_memory" in tool_names
+        assert "search_memories" in tool_names
+        assert "web_search" in tool_names
+        assert "shell_command" not in tool_names
         system_text = "\n".join(
             message["content"]
             for message in first["messages"]
@@ -113,7 +122,7 @@ def test_chat_model_autonomously_searches_memory_non_streaming(tmp_path):
             if message["role"] == "tool"
         ]
         assert len(tool_messages) == 1
-        tool_payload = json.loads(tool_messages[0]["content"])
+        tool_payload = _tool_payload(tool_messages[0])
         assert tool_payload["tool"] == "search_memories"
         memories = tool_payload["result"]["memories"]
         assert len(memories) == 1
@@ -162,7 +171,14 @@ def test_chat_model_autonomously_searches_memory_streaming(tmp_path):
         )
         assert response.status_code == 200
         events = _parse_sse(response.text)
-        assert [name for name, _ in events] == ["start", "delta", "delta", "done"]
+        assert [name for name, _ in events] == [
+            "start",
+            "tool_started",
+            "tool_finished",
+            "delta",
+            "delta",
+            "done",
+        ]
         assert "".join(
             data["text"]
             for name, data in events
@@ -177,7 +193,7 @@ def test_chat_model_autonomously_searches_memory_streaming(tmp_path):
             for message in provider.calls[1]["messages"]
             if message["role"] == "tool"
         ]
-        payload = json.loads(tool_messages[0]["content"])
+        payload = _tool_payload(tool_messages[0])
         assert payload["result"]["memories"][0]["subject"] == "short biodata"
 
 
@@ -205,19 +221,18 @@ def test_chat_refuses_disallowed_and_blocked_tool_calls(tmp_path):
                 ToolCallEvent(
                     ToolCall(
                         id="call_1",
-                        name="create_task",
-                        arguments='{"title": "Synthetic bypass"}',
+                        name="shell_command",
+                        arguments='{"command": "echo synthetic"}',
                     )
                 ),
                 ToolCallEvent(
                     ToolCall(
                         id="call_2",
-                        name="shell_command",
-                        arguments='{"command": "echo synthetic"}',
+                        name="create_task",
+                        arguments='{"title": "Synthetic approval task"}',
                     )
                 ),
             ],
-            [TextDelta("I could not run those tools.")],
         ]
     )
     app = create_app(settings=make_settings(tmp_path), provider=provider)
@@ -227,27 +242,26 @@ def test_chat_refuses_disallowed_and_blocked_tool_calls(tmp_path):
         response = _send(
             client,
             conversation_id,
-            "please use a disallowed tool",
+            "please use a disallowed tool and propose a task",
         )
         assert response.status_code == 200
-        assert response.json()["assistant_message"]["content"] == (
-            "I could not run those tools."
-        )
-        assert len(provider.calls) == 2
-        tool_messages = [
-            message
-            for message in provider.calls[1]["messages"]
-            if message["role"] == "tool"
-        ]
-        assert len(tool_messages) == 2
-        for message in tool_messages:
-            payload = json.loads(message["content"])
-            assert payload["error"]["code"] == "tool_not_allowed"
-
+        assistant = response.json()["assistant_message"]
+        assert "approval" in assistant["content"].lower()
+        assert len(provider.calls) == 1
+        assert provider.calls[0]["tools"]
         assert client.get("/tasks").json()["total"] == 0
         approvals = client.get("/tools/approvals").json()
-        assert approvals["total"] == 0
-        assert approvals["approvals"] == []
+        assert approvals["total"] == 1
+        pending = approvals["approvals"][0]
+        assert pending["status"] == "pending"
+        assert pending["tool_name"] == "create_task"
+        assert pending["arguments"] == {"title": "Synthetic approval task"}
+
+        calls = assistant["tool_calls"]
+        assert [call["tool_name"] for call in calls] == ["create_task"]
+        assert calls[0]["status"] == "pending_approval"
+        assert calls[0]["approval"]["id"] == pending["id"]
+        assert "shell_command" not in assistant["content"]
 
 
 def test_chat_tool_arguments_are_validated_and_loop_is_bounded(tmp_path):
@@ -302,13 +316,14 @@ def test_chat_tool_arguments_are_validated_and_loop_is_bounded(tmp_path):
             for message in provider.calls[1]["messages"]
             if message["role"] == "tool"
         ][-1]
-        assert json.loads(first_tool_message["content"])["error"]["code"] == (
-            "invalid_tool_arguments"
+        assert (
+            _tool_payload(first_tool_message)["error"]["code"]
+            == "invalid_tool_arguments"
         )
         assert provider.calls[0]["tools"]
         assert provider.calls[1]["tools"]
         assert provider.calls[2]["tools"]
-        assert provider.calls[3]["tools"] is None
+        assert provider.calls[3]["tools"]
 
 
 def test_non_tool_capable_model_falls_back_to_pre_retrieval(tmp_path):
@@ -421,7 +436,13 @@ def test_chat_model_autonomously_saves_memory_streaming(tmp_path):
         )
         assert response.status_code == 200
         events = _parse_sse(response.text)
-        assert [name for name, _ in events] == ["start", "delta", "done"]
+        assert [name for name, _ in events] == [
+            "start",
+            "tool_started",
+            "tool_finished",
+            "delta",
+            "done",
+        ]
         assert events[-1][1]["assistant_message"]["content"] == (
             "I'll remember that."
         )
@@ -432,7 +453,7 @@ def test_chat_model_autonomously_saves_memory_streaming(tmp_path):
             if message["role"] == "tool"
         ]
         assert len(tool_messages) == 1
-        payload = json.loads(tool_messages[0]["content"])
+        payload = _tool_payload(tool_messages[0])
         assert payload["tool"] == "save_memory"
         assert payload["result"]["stored"] is True
 
@@ -515,8 +536,8 @@ def test_chat_memory_writes_are_capped_per_turn(tmp_path):
             if message["role"] == "tool"
         ]
         assert len(tool_messages) == 2
-        first = json.loads(tool_messages[0]["content"])
-        second = json.loads(tool_messages[1]["content"])
+        first = _tool_payload(tool_messages[0])
+        second = _tool_payload(tool_messages[1])
         assert first["result"]["stored"] is True
         assert second["error"]["code"] == "memory_write_limit_reached"
         listed = client.get("/memories").json()
@@ -566,13 +587,15 @@ def test_chat_memory_write_can_be_disabled(tmp_path):
         tool_names = [
             tool["function"]["name"] for tool in provider.calls[0]["tools"]
         ]
-        assert tool_names == ["search_memories"]
+        assert "save_memory" not in tool_names
+        assert "search_memories" in tool_names
+        assert "shell_command" not in tool_names
         tool_message = next(
             message
             for message in provider.calls[1]["messages"]
             if message["role"] == "tool"
         )
-        payload = json.loads(tool_message["content"])
+        payload = _tool_payload(tool_message)
         assert payload["error"]["code"] == "tool_not_allowed"
         assert client.get("/memories").json()["total"] == 0
 
@@ -609,7 +632,7 @@ def test_chat_memory_write_rejects_secrets_without_echo(tmp_path):
             for message in provider.calls[1]["messages"]
             if message["role"] == "tool"
         )
-        payload = json.loads(tool_message["content"])
+        payload = _tool_payload(tool_message)
         assert payload["error"]["code"] == "memory_rejected"
         assert DEFAULT_API_KEY not in payload["error"]["message"]
         assert client.get("/memories").json()["total"] == 0

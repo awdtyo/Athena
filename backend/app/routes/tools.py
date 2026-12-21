@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 
 from backend.app.auth import get_current_session
 from backend.app.errors import APIError
@@ -12,14 +16,94 @@ from backend.app.schemas import ToolApprovalRequest, ToolExecuteRequest
 from backend.app.tools import ToolError
 
 router = APIRouter(prefix="/tools", tags=["tools"])
+logger = logging.getLogger("athena")
 
 
 def _service(request: Request) -> Any:
     return request.app.state.tools
 
 
+def _turns(request: Request) -> Any:
+    return request.app.state.conversation_turns
+
+
 def _translate(exc: ToolError) -> APIError:
     return APIError(exc.status_code, exc.code, exc.public_message)
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _sse_response(iterator: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        iterator,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _linked_call(request: Request, approval_id: str) -> dict[str, Any] | None:
+    repository = getattr(request.app.state, "chat_tool_calls", None)
+    if repository is None:
+        return None
+    try:
+        return repository.get_by_approval_id(approval_id)
+    except Exception:
+        return None
+
+
+async def _with_continuation(
+    turns: Any, ctx: Any, base: dict[str, Any]
+) -> dict[str, Any]:
+    result = dict(base)
+    try:
+        result["continuation"] = await turns.complete_turn(ctx)
+    except APIError as exc:
+        result["continuation_error"] = {
+            "code": exc.code,
+            "message": exc.message,
+        }
+    except Exception:
+        logger.error(
+            "approval_continuation_failed",
+            extra={"fields": {"error_code": "continuation_failed"}},
+        )
+        result["continuation_error"] = {
+            "code": "internal_error",
+            "message": "The follow-up reply could not be generated.",
+        }
+    return result
+
+
+def _approval_stream_events(
+    request: Request,
+    *,
+    ctx: Any,
+    linked: dict[str, Any] | None,
+    status: str,
+    summary: str,
+) -> AsyncIterator[str]:
+    turns = _turns(request)
+
+    async def event_stream() -> AsyncIterator[str]:
+        if linked is not None:
+            yield _sse(
+                "tool_finished",
+                {
+                    "conversation_id": linked["conversation_id"],
+                    "assistant_message_id": linked["assistant_message_id"],
+                    "tool_call_id": linked["id"],
+                    "tool_name": linked["tool_name"],
+                    "status": status,
+                    "summary": summary,
+                    "error_code": None,
+                },
+            )
+        async for event_name, data in turns.stream_turn(ctx):
+            yield _sse(event_name, data)
+
+    return event_stream()
 
 
 @router.get("")
@@ -28,6 +112,20 @@ def list_tools(
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
     return _service(request).catalog()
+
+
+@router.get("/policy")
+def get_tool_policy(
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    policy = request.app.state.tool_policy
+    return policy.public_dict(
+        chat_tools_enabled=settings.chat_tools_enabled,
+        voice_chat_tools_enabled=settings.voice_chat_tools_enabled,
+        timezone=settings.timezone,
+    )
 
 
 @router.post("/execute")
@@ -99,24 +197,60 @@ def approve_tool(
 
 
 @router.post("/approvals/{approval_id}/reject")
-def reject_tool(
+async def reject_tool(
     approval_id: str,
     request: Request,
+    stream: bool = Query(default=False),
     _session: dict[str, Any] = Depends(get_current_session),
-) -> dict[str, Any]:
+) -> Any:
+    turns = _turns(request)
     try:
-        return _service(request).reject(approval_id)
+        rejection, ctx = await turns.reject_approval_and_prepare_continuation(
+            approval_id
+        )
     except ToolError as exc:
         raise _translate(exc) from exc
+    if ctx is None:
+        return rejection
+    linked = _linked_call(request, approval_id)
+    if stream:
+        return _sse_response(
+            _approval_stream_events(
+                request,
+                ctx=ctx,
+                linked=linked,
+                status="rejected",
+                summary="Rejected by user.",
+            )
+        )
+    return await _with_continuation(turns, ctx, rejection)
 
 
 @router.post("/approvals/{approval_id}/execute")
 async def execute_approved_tool(
     approval_id: str,
     request: Request,
+    stream: bool = Query(default=False),
     _session: dict[str, Any] = Depends(get_current_session),
-) -> dict[str, Any]:
+) -> Any:
+    turns = _turns(request)
     try:
-        return await _service(request).execute_approved(approval_id)
+        execution, ctx = await turns.execute_approval_and_prepare_continuation(
+            approval_id
+        )
     except ToolError as exc:
         raise _translate(exc) from exc
+    if ctx is None:
+        return execution
+    linked = _linked_call(request, approval_id)
+    if stream:
+        return _sse_response(
+            _approval_stream_events(
+                request,
+                ctx=ctx,
+                linked=linked,
+                status="completed",
+                summary="Tool executed successfully.",
+            )
+        )
+    return await _with_continuation(turns, ctx, execution)

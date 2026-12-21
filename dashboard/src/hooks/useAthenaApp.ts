@@ -3,7 +3,13 @@ import type {
   AthenaApi,
   Briefing,
   ChatStreamEvent,
+  ChatToolCall,
+  ChatToolSource,
   Conversation,
+  CustomProviderFetchModelsInput,
+  CustomProviderFetchModelsResponse,
+  CustomProviderInfo,
+  CustomProviderInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
   DocumentSearchInput,
@@ -42,6 +48,8 @@ import type {
   RoutingMode,
   SystemStatusResponse,
   TaskCategory,
+  ToolApproval,
+  ToolPolicy,
   TaskCreateInput,
   TaskItem,
   TaskPriority,
@@ -129,6 +137,88 @@ function sortConversations(items: Conversation[]): Conversation[] {
   );
 }
 
+function mergeToolSources(
+  existing: ChatToolSource[] | undefined,
+  incoming: ChatToolSource[],
+): ChatToolSource[] {
+  const merged = new Map<string, ChatToolSource>();
+  for (const source of [...(existing ?? []), ...incoming]) {
+    merged.set(source.url || source.id, source);
+  }
+  return [...merged.values()];
+}
+
+function upsertStreamToolCall(
+  message: Message,
+  input: {
+    conversation_id: string;
+    assistant_message_id: string;
+    tool_call_id: string;
+    tool_name: string;
+    status: string;
+    summary?: string;
+    error_code?: string;
+    approval?: ToolApproval;
+  },
+): Message {
+  const timestamp = new Date().toISOString();
+  const calls = message.tool_calls ?? [];
+  const index = calls.findIndex(
+    (call) =>
+      call.tool_call_id === input.tool_call_id ||
+      call.id === `stream-${input.tool_call_id}`,
+  );
+  const existing = index >= 0 ? calls[index] : undefined;
+  const next: ChatToolCall = {
+    id: existing?.id ?? `stream-${input.tool_call_id}`,
+    conversation_id: existing?.conversation_id ?? input.conversation_id,
+    user_message_id: existing?.user_message_id ?? '',
+    assistant_message_id:
+      existing?.assistant_message_id ?? input.assistant_message_id,
+    tool_call_id: input.tool_call_id,
+    round_index: existing?.round_index ?? 0,
+    tool_name: input.tool_name,
+    tier: existing?.tier ?? '',
+    arguments: existing?.arguments ?? {},
+    status: input.status,
+    result: existing?.result,
+    summary: input.summary ?? existing?.summary ?? null,
+    error_code: input.error_code ?? existing?.error_code ?? null,
+    approval_id: input.approval?.id ?? existing?.approval_id ?? null,
+    approval: input.approval ?? existing?.approval ?? null,
+    sources: existing?.sources,
+    created_at: existing?.created_at ?? timestamp,
+    updated_at: timestamp,
+  };
+  const updatedCalls = [...calls];
+  if (index >= 0) {
+    updatedCalls[index] = next;
+  } else {
+    updatedCalls.push(next);
+  }
+  return { ...message, tool_calls: updatedCalls, updated_at: timestamp };
+}
+
+function applyApprovalToMessages(
+  messages: Message[],
+  approval: ToolApproval,
+): Message[] {
+  return messages.map((message) => {
+    if (!message.tool_calls?.length) {
+      return message;
+    }
+    let changed = false;
+    const toolCalls = message.tool_calls.map((call) => {
+      if (call.approval_id !== approval.id && call.approval?.id !== approval.id) {
+        return call;
+      }
+      changed = true;
+      return { ...call, approval_id: approval.id, approval };
+    });
+    return changed ? { ...message, tool_calls: toolCalls } : message;
+  });
+}
+
 export function useAthenaApp(api: AthenaApi) {
   const [authStatus, setAuthStatus] = useState<AuthStatus>(
     api.mode === 'demo' ? 'authenticated' : 'checking',
@@ -157,6 +247,17 @@ export function useAthenaApp(api: AthenaApi) {
   const [accessError, setAccessError] = useState<AccessErrorState | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
+  // Conversation tools toggle is component state only and is never persisted.
+  const [toolsEnabled, setToolsEnabled] = useState(true);
+  const [toolPolicy, setToolPolicy] = useState<ToolPolicy | null>(null);
+  const [toolPolicyStatus, setToolPolicyStatus] = useState<LoadStatus>('idle');
+  const [toolPolicyError, setToolPolicyError] = useState<string | null>(null);
+  const [toolApprovals, setToolApprovals] = useState<ToolApproval[]>([]);
+  const [toolApprovalsStatus, setToolApprovalsStatus] = useState<LoadStatus>('idle');
+  const [toolApprovalsError, setToolApprovalsError] = useState<string | null>(null);
+  const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [approvalActionError, setApprovalActionError] = useState<string | null>(null);
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [focusComposerNonce, setFocusComposerNonce] = useState(0);
   const [activeView, setActiveView] = useState<DashboardView>('chat');
@@ -167,6 +268,11 @@ export function useAthenaApp(api: AthenaApi) {
   const [intelligenceError, setIntelligenceError] = useState<string | null>(null);
   const [intelligenceErrorCode, setIntelligenceErrorCode] = useState<string | null>(null);
   const [intelligenceActionError, setIntelligenceActionError] = useState<string | null>(null);
+  const [customProvider, setCustomProvider] = useState<CustomProviderInfo | null>(null);
+  const [customProviderStatus, setCustomProviderStatus] = useState<LoadStatus>('idle');
+  const [customProviderError, setCustomProviderError] = useState<string | null>(null);
+  const [isSavingCustomProvider, setIsSavingCustomProvider] = useState(false);
+  const [isFetchingCustomModels, setIsFetchingCustomModels] = useState(false);
   const [selectedTaskCategory, setSelectedTaskCategory] =
     useState<TaskCategory>('everyday_conversation');
   const [temporaryModelKey, setTemporaryModelKey] = useState<string | null>(null);
@@ -317,6 +423,10 @@ export function useAthenaApp(api: AthenaApi) {
   const busyRef = useRef(false);
   const messagesRequestRef = useRef(0);
   const intelligenceRequestRef = useRef(0);
+  const customProviderRequestRef = useRef(0);
+  const toolPolicyRequestRef = useRef(0);
+  const toolApprovalsRequestRef = useRef(0);
+  const approvalBusyRef = useRef<string | null>(null);
   const memoryRequestRef = useRef(0);
   const memoryDetailRequestRef = useRef(0);
   const selectedMemoryIdRef = useRef<string | null>(null);
@@ -523,6 +633,10 @@ export function useAthenaApp(api: AthenaApi) {
     busyRef.current = false;
     messagesRequestRef.current += 1;
     intelligenceRequestRef.current += 1;
+    customProviderRequestRef.current += 1;
+    toolPolicyRequestRef.current += 1;
+    toolApprovalsRequestRef.current += 1;
+    approvalBusyRef.current = null;
     memoryRequestRef.current += 1;
     memoryDetailRequestRef.current += 1;
     selectedMemoryIdRef.current = null;
@@ -534,6 +648,15 @@ export function useAthenaApp(api: AthenaApi) {
     setIsStreaming(false);
     setIsStarting(false);
     setChatError(null);
+    setToolsEnabled(true);
+    setToolPolicy(null);
+    setToolPolicyStatus('idle');
+    setToolPolicyError(null);
+    setToolApprovals([]);
+    setToolApprovalsStatus('idle');
+    setToolApprovalsError(null);
+    setApprovalBusyId(null);
+    setApprovalActionError(null);
     setConversations([]);
     setConversationsStatus('idle');
     setConversationsError(null);
@@ -546,6 +669,11 @@ export function useAthenaApp(api: AthenaApi) {
     setIntelligenceError(null);
     setIntelligenceErrorCode(null);
     setIntelligenceActionError(null);
+    setCustomProvider(null);
+    setCustomProviderStatus('idle');
+    setCustomProviderError(null);
+    setIsSavingCustomProvider(false);
+    setIsFetchingCustomModels(false);
     setSelectedTaskCategory('everyday_conversation');
     setTemporaryModelKey(null);
     setIsUpdatingMode(false);
@@ -1219,14 +1347,121 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError],
   );
 
+  const loadCustomProvider = useCallback(
+    async (options: { silent?: boolean; signal?: AbortSignal } = {}): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++customProviderRequestRef.current;
+      if (!silent) {
+        setCustomProviderStatus('loading');
+        setCustomProviderError(null);
+      }
+      try {
+        const payload = await api.getCustomProvider({ signal });
+        if (requestId !== customProviderRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setCustomProvider(payload);
+        setCustomProviderStatus('ready');
+        setCustomProviderError(null);
+      } catch (error) {
+        if (
+          requestId !== customProviderRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setCustomProviderError(errorMessage(error));
+          setCustomProviderStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadToolPolicy = useCallback(
+    async (options: { silent?: boolean; signal?: AbortSignal } = {}): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++toolPolicyRequestRef.current;
+      if (!silent) {
+        setToolPolicyStatus('loading');
+        setToolPolicyError(null);
+      }
+      try {
+        const payload = await api.getToolPolicy({ signal });
+        if (requestId !== toolPolicyRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setToolPolicy(payload);
+        setToolPolicyStatus('ready');
+        setToolPolicyError(null);
+      } catch (error) {
+        if (requestId !== toolPolicyRequestRef.current || signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setToolPolicyError(errorMessage(error));
+          setToolPolicyStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const retryToolPolicy = useCallback(() => {
+    void loadToolPolicy();
+  }, [loadToolPolicy]);
+
+  const loadToolApprovals = useCallback(
+    async (options: { silent?: boolean; signal?: AbortSignal } = {}): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++toolApprovalsRequestRef.current;
+      if (!silent) {
+        setToolApprovalsStatus('loading');
+        setToolApprovalsError(null);
+      }
+      try {
+        const payload = await api.listToolApprovals({ signal });
+        if (requestId !== toolApprovalsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setToolApprovals(payload.approvals);
+        setToolApprovalsStatus('ready');
+        setToolApprovalsError(null);
+      } catch (error) {
+        if (requestId !== toolApprovalsRequestRef.current || signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setToolApprovalsError(errorMessage(error));
+          setToolApprovalsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
   useEffect(() => {
     if (authStatus !== 'authenticated') {
       return;
     }
     const controller = new AbortController();
     void loadIntelligence({ signal: controller.signal });
+    void loadCustomProvider({ signal: controller.signal });
+    void loadToolPolicy({ signal: controller.signal });
+    void loadToolApprovals({ signal: controller.signal });
     return () => controller.abort();
-  }, [api, authStatus, loadIntelligence]);
+  }, [api, authStatus, loadIntelligence, loadCustomProvider, loadToolApprovals, loadToolPolicy]);
 
   const retryIntelligence = useCallback(() => {
     setIntelligenceActionError(null);
@@ -1342,6 +1577,102 @@ export function useAthenaApp(api: AthenaApi) {
       }
     },
     [api, handleAccessError, loadIntelligence],
+  );
+
+  const retryCustomProvider = useCallback(() => {
+    setCustomProviderError(null);
+    void loadCustomProvider();
+  }, [loadCustomProvider]);
+
+  const saveCustomProvider = useCallback(
+    async (input: CustomProviderInput): Promise<boolean> => {
+      setIsSavingCustomProvider(true);
+      setCustomProviderError(null);
+      try {
+        const saved = await api.saveCustomProvider(input);
+        setCustomProvider(saved);
+        setCustomProviderStatus('ready');
+        setCustomProviderError(null);
+        setAnnouncement('Custom provider saved.');
+        await loadIntelligence({ silent: true });
+        await refreshStatus({ silent: true });
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setCustomProviderError(errorMessage(error));
+        return false;
+      } finally {
+        setIsSavingCustomProvider(false);
+      }
+    },
+    [api, handleAccessError, loadIntelligence, refreshStatus],
+  );
+
+  const removeCustomProvider = useCallback(async (): Promise<boolean> => {
+    setIsSavingCustomProvider(true);
+    setCustomProviderError(null);
+    try {
+      const removed = await api.removeCustomProvider();
+      setCustomProvider(removed);
+      setCustomProviderStatus('ready');
+      setCustomProviderError(null);
+      setModelTestStates((previous) => {
+        const next = { ...previous };
+        delete next['custom-openai'];
+        return next;
+      });
+      setTemporaryModelKey((current) => (current === 'custom-openai' ? null : current));
+      setAnnouncement('Custom provider removed.');
+      await loadIntelligence({ silent: true });
+      await refreshStatus({ silent: true });
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setCustomProviderError(errorMessage(error));
+      return false;
+    } finally {
+      setIsSavingCustomProvider(false);
+    }
+  }, [api, handleAccessError, loadIntelligence, refreshStatus]);
+
+  const fetchCustomProviderModels = useCallback(
+    async (
+      input: CustomProviderFetchModelsInput,
+    ): Promise<CustomProviderFetchModelsResponse | null> => {
+      setIsFetchingCustomModels(true);
+      setCustomProviderError(null);
+      try {
+        const result = await api.fetchCustomProviderModels(input);
+        return result;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setCustomProviderError(errorMessage(error));
+        return null;
+      } finally {
+        setIsFetchingCustomModels(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const clearCustomProviderError = useCallback(
+    () => setCustomProviderError(null),
+    [],
   );
 
   const updateConversationOverride = useCallback(
@@ -2748,6 +3079,68 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError],
   );
 
+  const resolveToolApproval = useCallback(
+    async (
+      approvalId: string,
+      action: 'approve' | 'reject' | 'execute',
+    ): Promise<void> => {
+      if (approvalBusyRef.current) {
+        return;
+      }
+      approvalBusyRef.current = approvalId;
+      setApprovalBusyId(approvalId);
+      setApprovalActionError(null);
+      try {
+        const response =
+          action === 'approve'
+            ? await api.approveToolApproval(approvalId)
+            : action === 'reject'
+              ? await api.rejectToolApproval(approvalId)
+              : await api.executeToolApproval(approvalId);
+        const approval = response.approval;
+        setToolApprovals((previous) => {
+          const exists = previous.some((item) => item.id === approval.id);
+          return exists
+            ? previous.map((item) => (item.id === approval.id ? approval : item))
+            : [approval, ...previous];
+        });
+        setMessages((previous) => applyApprovalToMessages(previous, approval));
+        setAnnouncement(
+          action === 'approve'
+            ? 'Tool action approved.'
+            : action === 'reject'
+              ? 'Tool action rejected.'
+              : 'Approved tool action executed.',
+        );
+        if (action !== 'approve') {
+          const conversationId = activeConversationRef.current;
+          if (conversationId) {
+            await loadMessages(conversationId, false);
+          }
+        }
+        await loadToolApprovals({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        const message = errorMessage(error);
+        setApprovalActionError(message);
+        setAnnouncement(`Tool approval action failed: ${message}`);
+      } finally {
+        approvalBusyRef.current = null;
+        setApprovalBusyId(null);
+      }
+    },
+    [api, handleAccessError, loadMessages, loadToolApprovals],
+  );
+
+  const toggleToolsEnabled = useCallback(() => {
+    setToolsEnabled((previous) => !previous);
+  }, []);
+
   const abortActiveStream = useCallback(() => {
     operationRef.current += 1;
     streamAbortRef.current?.abort();
@@ -3589,6 +3982,8 @@ export function useAthenaApp(api: AthenaApi) {
       let started = false;
       let terminal = false;
       let completed = false;
+      let toolNotice: string | null = null;
+      let sawToolActivity = false;
 
       const handleEvent = (event: ChatStreamEvent): void => {
         if (
@@ -3626,12 +4021,107 @@ export function useAthenaApp(api: AthenaApi) {
               ),
             );
             break;
+          case 'tool_started':
+            sawToolActivity = true;
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId
+                  ? upsertStreamToolCall(message, {
+                      conversation_id: event.conversation_id,
+                      assistant_message_id: event.assistant_message_id,
+                      tool_call_id: event.tool_call_id,
+                      tool_name: event.tool_name,
+                      status: event.status ?? 'running',
+                      summary: event.summary,
+                      error_code: event.error_code,
+                    })
+                  : message,
+              ),
+            );
+            break;
+          case 'tool_finished':
+            sawToolActivity = true;
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId
+                  ? upsertStreamToolCall(message, {
+                      conversation_id: event.conversation_id,
+                      assistant_message_id: event.assistant_message_id,
+                      tool_call_id: event.tool_call_id,
+                      tool_name: event.tool_name,
+                      status: event.status ?? 'completed',
+                      summary: event.summary,
+                      error_code: event.error_code,
+                    })
+                  : message,
+              ),
+            );
+            break;
+          case 'approval_required': {
+            sawToolActivity = true;
+            const approval = event.approval;
+            setToolApprovals((previous) => {
+              const exists = previous.some((item) => item.id === approval.id);
+              return exists
+                ? previous.map((item) =>
+                    item.id === approval.id ? approval : item,
+                  )
+                : [approval, ...previous];
+            });
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId
+                  ? upsertStreamToolCall(message, {
+                      conversation_id: event.conversation_id,
+                      assistant_message_id: event.assistant_message_id,
+                      tool_call_id: event.tool_call_id,
+                      tool_name: event.tool_name,
+                      status: event.status ?? 'pending_approval',
+                      summary: event.summary,
+                      error_code: event.error_code,
+                      approval,
+                    })
+                  : message,
+              ),
+            );
+            setAnnouncement('Tool approval is required before continuing.');
+            break;
+          }
+          case 'sources':
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId
+                  ? {
+                      ...message,
+                      sources: mergeToolSources(message.sources, event.sources),
+                    }
+                  : message,
+              ),
+            );
+            break;
+          case 'notice':
+            toolNotice = event.message;
+            setAnnouncement(event.message);
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId
+                  ? { ...message, notice: event.message }
+                  : message,
+              ),
+            );
+            break;
           case 'done':
             terminal = true;
             completed = true;
             setMessages((previous) =>
               previous.map((message) =>
-                message.id === assistantId ? event.assistant_message : message,
+                message.id === assistantId
+                  ? {
+                      ...event.assistant_message,
+                      notice:
+                        event.assistant_message.notice ?? toolNotice ?? undefined,
+                    }
+                  : message,
               ),
             );
             setIsStreaming(false);
@@ -3661,6 +4151,7 @@ export function useAthenaApp(api: AthenaApi) {
           onEvent: handleEvent,
           taskCategory,
           temporaryModelKey: temporaryOverride,
+          toolsEnabled,
         });
         if (operationRef.current !== operation) {
           return;
@@ -3755,6 +4246,9 @@ export function useAthenaApp(api: AthenaApi) {
             );
           }
           void loadIntelligence({ silent: true });
+          if (sawToolActivity) {
+            void loadToolApprovals({ silent: true });
+          }
         }
       }
     },
@@ -3763,8 +4257,10 @@ export function useAthenaApp(api: AthenaApi) {
       canChat,
       handleAccessError,
       loadIntelligence,
+      loadToolApprovals,
       selectedTaskCategory,
       temporaryModelKey,
+      toolsEnabled,
       updateConversationAfterSend,
     ],
   );
@@ -3792,8 +4288,17 @@ export function useAthenaApp(api: AthenaApi) {
     if (authStatus === 'authenticated') {
       void loadConversations();
       void loadIntelligence();
+      void loadToolPolicy({ silent: true });
+      void loadToolApprovals({ silent: true });
     }
-  }, [authStatus, loadConversations, loadIntelligence, refreshStatus]);
+  }, [
+    authStatus,
+    loadConversations,
+    loadIntelligence,
+    loadToolApprovals,
+    loadToolPolicy,
+    refreshStatus,
+  ]);
 
   const activeConversation =
     conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
@@ -3827,8 +4332,25 @@ export function useAthenaApp(api: AthenaApi) {
     intelligenceError,
     intelligenceErrorCode,
     intelligenceActionError,
+    customProvider,
+    customProviderStatus,
+    customProviderError,
+    isSavingCustomProvider,
+    isFetchingCustomModels,
     selectedTaskCategory,
     temporaryModelKey,
+    toolsEnabled,
+    toggleToolsEnabled,
+    toolPolicy,
+    toolPolicyStatus,
+    toolPolicyError,
+    retryToolPolicy,
+    toolApprovals,
+    toolApprovalsStatus,
+    toolApprovalsError,
+    approvalBusyId,
+    approvalActionError,
+    resolveToolApproval,
     isUpdatingMode,
     isUpdatingTaskRoute,
     isUpdatingConversationOverride,
@@ -3954,6 +4476,11 @@ export function useAthenaApp(api: AthenaApi) {
     retryStatus,
     retryConversations,
     retryIntelligence,
+    retryCustomProvider,
+    saveCustomProvider,
+    removeCustomProvider,
+    fetchCustomProviderModels,
+    clearCustomProviderError,
     reloadActiveConversation,
     selectConversation,
     startNewConversation,

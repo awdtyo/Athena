@@ -56,6 +56,7 @@ class ModelDefinition:
     capabilities: tuple[str, ...]
     tasks: tuple[str, ...]
     warnings: tuple[str, ...]
+    auto_eligible: bool = True
 
 
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -291,10 +292,42 @@ class ModelRegistry:
 
     def default_task_order(self, task_category: str) -> list[ModelDefinition]:
         matches = [
-            model for model in self.models if task_category in model.tasks
+            model
+            for model in self.models
+            if model.auto_eligible and task_category in model.tasks
         ]
         matches.sort(key=lambda model: (-model.priority, model.key))
         return matches
+
+    def replace_provider_model(
+        self, provider_def: ProviderDefinition, model_def: ModelDefinition
+    ) -> None:
+        """Replace (or append) an in-memory provider and its model."""
+        self.providers[provider_def.id] = provider_def
+        retained = [
+            model
+            for model in self.models
+            if model.key != model_def.key
+            and model.provider != provider_def.id
+        ]
+        self.models = tuple([*retained, model_def])
+
+    def remove_provider_model(
+        self, provider_id: str, model_key: str
+    ) -> list[str]:
+        """Remove an in-memory provider and its model; return removed keys."""
+        removed = [
+            model.key
+            for model in self.models
+            if model.key == model_key or model.provider == provider_id
+        ]
+        self.providers.pop(provider_id, None)
+        self.models = tuple(
+            model
+            for model in self.models
+            if model.key != model_key and model.provider != provider_id
+        )
+        return removed
 
     def build_providers(self, settings: Settings) -> dict[str, LLMProvider]:
         providers: dict[str, LLMProvider] = {}

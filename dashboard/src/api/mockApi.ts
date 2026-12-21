@@ -4,6 +4,10 @@ import type {
   Briefing,
   BriefingOptions,
   Conversation,
+  CustomProviderFetchModelsInput,
+  CustomProviderFetchModelsResponse,
+  CustomProviderInfo,
+  CustomProviderInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
   DocumentColumnDescription,
@@ -85,6 +89,10 @@ import type {
   TaskListResponse,
   TaskRouteInfo,
   TaskUpdateInput,
+  ToolApproval,
+  ToolApprovalActionResponse,
+  ToolApprovalListResponse,
+  ToolPolicy,
   VoiceCancelResponse,
   VoiceStreamEvent,
 } from './types';
@@ -985,6 +993,7 @@ export class MockAthenaApi implements AthenaApi {
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
   private routingUpdatedAt: string | null = null;
+  private customProvider: CustomProviderInfo | null = null;
   private sequence = 0;
   private memorySequence = 0;
   private historySequence = 0;
@@ -993,6 +1002,7 @@ export class MockAthenaApi implements AthenaApi {
   private reminderSequence = 0;
   private researchSequence = 0;
   private documentSequence = 0;
+  private readonly toolApprovals = new Map<string, ToolApproval>();
   private readonly cancelledVoiceSessions = new Set<string>();
   private googleConnected = true;
   private readonly googleConsent = new Map<GoogleServiceId, boolean>([
@@ -1018,7 +1028,7 @@ export class MockAthenaApi implements AthenaApi {
   }
 
   private demoProviders(): ProviderInfo[] {
-    return [
+    const providers: ProviderInfo[] = [
       {
         id: DEMO_PROVIDER_ID,
         label: 'Demo provider',
@@ -1040,6 +1050,22 @@ export class MockAthenaApi implements AthenaApi {
         warnings: ['Disabled in demo data to preview unavailable model handling.'],
       },
     ];
+    if (this.customProvider?.configured) {
+      providers.push({
+        id: this.customProvider.provider_id,
+        label: this.customProvider.label ?? 'Custom OpenAI-compatible provider',
+        adapter: 'openai_compatible',
+        base_url: this.customProvider.base_url ?? '',
+        enabled: true,
+        configured: true,
+        data_policy: 'Custom endpoint configured by the user (demo placeholder).',
+        warnings: [
+          'Custom provider is opt-in only and is never used for automatic routing until you explicitly select it.',
+          'Demo mode only — no network request is sent to this endpoint.',
+        ],
+      });
+    }
+    return providers;
   }
 
   private demoModels(): ModelInfo[] {
@@ -1052,7 +1078,7 @@ export class MockAthenaApi implements AthenaApi {
       tasks: [...DEMO_TASK_CATEGORIES],
       warnings: [],
     };
-    return [
+    const models: ModelInfo[] = [
       {
         ...base,
         key: 'demo-balanced',
@@ -1095,6 +1121,33 @@ export class MockAthenaApi implements AthenaApi {
         health: this.healthFor('demo-optional'),
       },
     ];
+    if (this.customProvider?.configured) {
+      const capabilities = ['text', 'streaming'];
+      if (this.customProvider.supports_tool_calling) {
+        capabilities.push('tool_calling');
+      }
+      models.push({
+        ...base,
+        key: this.customProvider.model_key,
+        provider: this.customProvider.provider_id,
+        model_id: this.customProvider.model_id ?? '',
+        label: this.customProvider.label ?? 'Custom model',
+        description: 'Custom OpenAI-compatible endpoint configured in demo mode.',
+        billing: 'custom',
+        priority: 0,
+        timeout_seconds: this.customProvider.timeout_seconds ?? 30,
+        capabilities,
+        warnings: [
+          'Custom provider is opt-in only and is never used for automatic routing until you explicitly select it.',
+          'Demo mode only — no network request is sent to this endpoint.',
+        ],
+        configured: true,
+        available: true,
+        availability_reason: null,
+        health: this.healthFor(this.customProvider.model_key),
+      });
+    }
+    return models;
   }
 
   private healthFor(modelKey: string): ModelHealth {
@@ -1108,7 +1161,11 @@ export class MockAthenaApi implements AthenaApi {
     const modelKeys =
       custom ??
       models
-        .filter((model) => model.tasks.includes(taskCategory))
+        .filter(
+          (model) =>
+            model.tasks.includes(taskCategory) &&
+            model.key !== 'custom-openai',
+        )
         .sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key))
         .map((model) => model.key);
     const byKey = new Map(models.map((model) => [model.key, model]));
@@ -2139,6 +2196,159 @@ export class MockAthenaApi implements AthenaApi {
       sample: 'OK',
       quota: 'unknown',
       health: { ...health },
+    };
+  }
+
+  private emptyCustomProviderInfo(): CustomProviderInfo {
+    return {
+      configured: false,
+      provider_id: 'custom-openai',
+      model_key: 'custom-openai',
+      label: null,
+      base_url: null,
+      model_id: null,
+      timeout_seconds: null,
+      supports_tool_calling: false,
+      api_key_configured: false,
+      updated_at: null,
+    };
+  }
+
+  private normalizeMockCustomBaseUrl(value: string): string {
+    const trimmed = value.trim().replace(/\/+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_custom_provider',
+        message: 'Base URL must be a valid http(s) URL.',
+      });
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_custom_provider',
+        message:
+          'Base URL must use http or https and cannot include credentials, a query or a fragment.',
+      });
+    }
+    return trimmed;
+  }
+
+  async getCustomProvider(
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return this.customProvider
+      ? { ...this.customProvider }
+      : this.emptyCustomProviderInfo();
+  }
+
+  async saveCustomProvider(
+    input: CustomProviderInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const baseUrl = this.normalizeMockCustomBaseUrl(input.base_url);
+    const modelId = input.model_id.trim();
+    if (!modelId || /\s/.test(modelId)) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_custom_provider',
+        message: 'Model ID must be a non-empty value without whitespace.',
+      });
+    }
+    const apiKey = input.api_key?.trim() ?? '';
+    const reusingSavedKey =
+      this.customProvider?.configured === true &&
+      this.customProvider.api_key_configured &&
+      this.customProvider.base_url === baseUrl;
+    if (!apiKey && !reusingSavedKey) {
+      throw new ApiError({
+        status: 422,
+        code: 'api_key_required',
+        message:
+          'Enter an API key. A saved key is reused only when the base URL is unchanged.',
+      });
+    }
+    const timeout = input.timeout_seconds ?? 30;
+    if (!Number.isFinite(timeout) || timeout < 1 || timeout > 600) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_custom_provider',
+        message: 'Timeout must be between 1 and 600 seconds.',
+      });
+    }
+    const label = input.label?.trim() || modelId;
+    this.customProvider = {
+      configured: true,
+      provider_id: 'custom-openai',
+      model_key: 'custom-openai',
+      label,
+      base_url: baseUrl,
+      model_id: modelId,
+      timeout_seconds: timeout,
+      supports_tool_calling: input.supports_tool_calling ?? false,
+      api_key_configured: true,
+      updated_at: this.now().toISOString(),
+    };
+    if (!this.modelHealth.has('custom-openai')) {
+      this.modelHealth.set('custom-openai', unknownHealth('custom-openai'));
+    }
+    return { ...this.customProvider };
+  }
+
+  async removeCustomProvider(
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.customProvider = null;
+    this.modelHealth.delete('custom-openai');
+    for (const [category, keys] of [...this.customTaskRoutes.entries()]) {
+      const filtered = keys.filter((key) => key !== 'custom-openai');
+      if (filtered.length === 0) {
+        this.customTaskRoutes.delete(category);
+      } else {
+        this.customTaskRoutes.set(category, filtered);
+      }
+    }
+    if (this.manualModelKey === 'custom-openai') {
+      this.manualModelKey = null;
+      this.routingMode = 'auto';
+      this.routingUpdatedAt = this.now().toISOString();
+    }
+    return this.emptyCustomProviderInfo();
+  }
+
+  async fetchCustomProviderModels(
+    input: CustomProviderFetchModelsInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderFetchModelsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const baseUrl = this.normalizeMockCustomBaseUrl(input.base_url);
+    const apiKey = input.api_key?.trim() ?? '';
+    const reusingSavedKey =
+      this.customProvider?.configured === true &&
+      this.customProvider.api_key_configured &&
+      this.customProvider.base_url === baseUrl;
+    if (!apiKey && !reusingSavedKey) {
+      throw new ApiError({
+        status: 422,
+        code: 'api_key_required',
+        message:
+          'Enter an API key. A saved key is reused only when the base URL is unchanged.',
+      });
+    }
+    return {
+      models: ['synthetic-custom-model', 'synthetic-custom-model-fast'],
     };
   }
 
@@ -4797,6 +5007,106 @@ export class MockAthenaApi implements AthenaApi {
         reason: 'restart_disabled',
         manual_command: 'sudo systemctl restart athena.service',
       },
+    };
+  }
+
+  async getToolPolicy(options: RequestOptions = {}): Promise<ToolPolicy> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      version: 1,
+      chat_tools_enabled: true,
+      voice_chat_tools_enabled: false,
+      auto_approve: ['read_webpage', 'web_search'],
+      read_webpage_auto_approve_scope: ['same_turn_web_search', 'user_message'],
+      limits: {
+        max_tool_calls_per_turn: 6,
+        max_model_round_trips_per_turn: 5,
+        max_web_searches_per_turn: 3,
+        max_web_searches_per_day: 20,
+        per_tool_timeout_seconds: 30,
+        turn_timeout_seconds: 90,
+        max_tool_result_chars: 8000,
+      },
+      timezone: 'Asia/Kolkata',
+    };
+  }
+
+  async listToolApprovals(
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const approvals = [...this.toolApprovals.values()].sort((a, b) =>
+      a.created_at.localeCompare(b.created_at),
+    );
+    return { approvals, total: approvals.length };
+  }
+
+  async approveToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalActionResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const approval = this.toolApprovals.get(approvalId);
+    if (!approval) {
+      throw mockError(404, 'tool_approval_not_found', 'Tool approval not found.');
+    }
+    if (approval.status !== 'pending') {
+      throw mockError(409, 'tool_approval_state', 'This approval cannot be decided.');
+    }
+    const decidedAt = this.now().toISOString();
+    const updated: ToolApproval = {
+      ...approval,
+      status: 'approved',
+      decided_at: decidedAt,
+    };
+    this.toolApprovals.set(approvalId, updated);
+    return { approval: updated };
+  }
+
+  async rejectToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalActionResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const approval = this.toolApprovals.get(approvalId);
+    if (!approval) {
+      throw mockError(404, 'tool_approval_not_found', 'Tool approval not found.');
+    }
+    if (approval.status !== 'pending') {
+      throw mockError(409, 'tool_approval_state', 'This approval cannot be rejected.');
+    }
+    const decidedAt = this.now().toISOString();
+    const updated: ToolApproval = {
+      ...approval,
+      status: 'rejected',
+      decided_at: decidedAt,
+    };
+    this.toolApprovals.set(approvalId, updated);
+    return { approval: updated };
+  }
+
+  async executeToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApprovalActionResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const approval = this.toolApprovals.get(approvalId);
+    if (!approval) {
+      throw mockError(404, 'tool_approval_not_found', 'Tool approval not found.');
+    }
+    if (approval.status !== 'approved') {
+      throw mockError(409, 'tool_approval_state', 'This approval is not ready to execute.');
+    }
+    const executedAt = this.now().toISOString();
+    const updated: ToolApproval = {
+      ...approval,
+      status: 'executed',
+      executed_at: executedAt,
+    };
+    this.toolApprovals.set(approvalId, updated);
+    return {
+      approval: updated,
+      result: { tool: approval.tool_name, status: 'completed', synthetic: true },
     };
   }
 }

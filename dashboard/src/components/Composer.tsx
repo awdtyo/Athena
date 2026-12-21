@@ -19,6 +19,10 @@ interface ComposerProps {
   voiceSlot?: ReactNode;
   /** Disable text entry while a voice turn is capturing or playing. */
   voiceActive?: boolean;
+  /** Whether model tool calling is enabled for the next message. */
+  toolsEnabled?: boolean;
+  /** Toggle tool calling for this session (component state, not persisted). */
+  onToggleTools?: () => void;
 }
 
 export function Composer({
@@ -36,10 +40,13 @@ export function Composer({
   maxLength = 8000,
   voiceSlot,
   voiceActive = false,
+  toolsEnabled = true,
+  onToggleTools,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputId = useId();
   const hintId = useId();
+  const toolsId = useId();
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -160,6 +167,18 @@ export function Composer({
           <span className="composer-count">
             {value.length} / {maxLength}
           </span>
+        )}
+        {onToggleTools && (
+          <label className="tools-toggle" htmlFor={toolsId}>
+            <input
+              id={toolsId}
+              type="checkbox"
+              checked={toolsEnabled}
+              onChange={onToggleTools}
+              disabled={inputDisabled || isStreaming}
+            />
+            <span>Tools</span>
+          </label>
         )}
       </div>
     </form>

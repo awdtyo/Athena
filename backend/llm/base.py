@@ -9,11 +9,12 @@ from typing import Any, Protocol, runtime_checkable
 
 @dataclass(frozen=True)
 class ToolCall:
-    """One complete tool call requested by a model."""
+    """One complete (or model-proposed) tool call requested by a model."""
 
     id: str
     name: str
     arguments: str
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)

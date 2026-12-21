@@ -17,6 +17,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend import __version__
 from backend.app.config import Settings
+from backend.app.custom_provider import CustomProviderStore
+from backend.app.chat_tools_repository import ChatToolCallsRepository
 from backend.app.conversation_turns import ConversationTurnService
 from backend.app.db import Database
 from backend.app.errors import APIError, error_payload, error_response
@@ -24,7 +26,11 @@ from backend.app.files import FileService
 from backend.app.files_repository import FilesRepository
 from backend.app.google.repository import GoogleRepository
 from backend.app.google.service import GoogleService
-from backend.app.logging_config import configure_logging, request_id_var
+from backend.app.logging_config import (
+    configure_logging,
+    register_secret,
+    request_id_var,
+)
 from backend.app.identity import (
     IdentityConfigError,
     load_identity_config,
@@ -61,6 +67,7 @@ from backend.app.routing_repository import RoutingRepository
 from backend.app.search import SearchProvider, build_search_provider
 from backend.app.storage_guard import StorageMountError, ensure_storage_ready
 from backend.app.system_monitor import SystemMonitor
+from backend.app.tool_policy import ToolPolicyError, load_tool_policy
 from backend.app.tools import ToolContext, ToolRegistry, ToolService
 from backend.app.tools_repository import ToolApprovalsRepository
 from backend.app.wake_word import build_wake_word_detector
@@ -84,6 +91,7 @@ def create_app(
     search_provider: SearchProvider | None = None,
     web_fetcher: WebFetcher | None = None,
     google_transport: httpx.BaseTransport | None = None,
+    custom_provider_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -112,6 +120,9 @@ def create_app(
         database.initialize()
         conversation_repository = ConversationRepository(database)
         conversation_repository.recover_interrupted_messages()
+        chat_tool_calls_repository = ChatToolCallsRepository(database)
+        chat_tool_calls_repository.recover_interrupted_calls()
+        app.state.chat_tool_calls = chat_tool_calls_repository
         session_repository = SessionRepository(database)
         session_repository.delete_expired_sessions()
         routing_repository = RoutingRepository(database)
@@ -157,12 +168,24 @@ def create_app(
 
         app.state.model_registry = registry
         app.state.providers = provider_map
-        app.state.model_router = ModelRouter(
+        custom_provider_store = CustomProviderStore(settings.custom_provider_file)
+        app.state.custom_provider_store = custom_provider_store
+        model_router = ModelRouter(
             settings,
             registry,
             provider_map,
             routing_repository,
         )
+        model_router.custom_provider_transport = custom_provider_transport
+        app.state.model_router = model_router
+        custom_record = custom_provider_store.load()
+        if custom_record is not None:
+            if registry is not None:
+                model_router.apply_custom_provider(custom_record)
+            else:
+                register_secret(custom_record.api_key)
+        app.state.model_registry = model_router.registry
+        app.state.providers = model_router.providers
         app.state.provider = (
             provider
             if provider is not None
@@ -265,15 +288,30 @@ def create_app(
             google=google_service,
         )
         tool_registry = ToolRegistry(tool_context)
+        try:
+            tool_policy = load_tool_policy(
+                settings.tool_policy_file, registry=tool_registry
+            )
+        except ToolPolicyError as exc:
+            logger.error(
+                "tool_policy_invalid",
+                extra={"fields": {"error_code": "tool_policy_invalid"}},
+            )
+            raise RuntimeError(str(exc)) from exc
         tool_service = ToolService(
             registry=tool_registry,
             repository=approvals_repository,
             ttl_seconds=settings.tool_approval_ttl_seconds,
+            policy=tool_policy,
         )
         app.state.tool_approvals_repo = approvals_repository
+        app.state.tool_policy = tool_policy
         app.state.tool_registry = tool_registry
         app.state.tools = tool_service
         app.state.conversation_turns.tool_service = tool_service
+        app.state.conversation_turns.tool_policy = tool_policy
+        app.state.conversation_turns.chat_tool_calls = chat_tool_calls_repository
+        tool_service.chat_tool_calls = chat_tool_calls_repository
 
         wake_word = build_wake_word_detector(settings)
         system_monitor = SystemMonitor(
@@ -319,6 +357,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.custom_provider_transport = custom_provider_transport
 
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=settings.allowed_host_list

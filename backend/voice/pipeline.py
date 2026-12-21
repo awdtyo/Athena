@@ -436,6 +436,7 @@ class VoicePipeline:
                         transcript,
                         task_category=task_category,
                         temporary_model_key=temporary_model_key,
+                        mode="voice",
                     ),
                     session.cancel_event,
                 )
