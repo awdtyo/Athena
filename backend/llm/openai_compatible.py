@@ -73,11 +73,19 @@ def _collect_tool_call_deltas(
         raw_index = item.get("index")
         index = raw_index if isinstance(raw_index, int) and raw_index >= 0 else 0
         entry = accumulated.setdefault(
-            index, {"id": "", "name": "", "arguments": ""}
+            index,
+            {"id": "", "name": "", "arguments": "", "thought_signature": ""},
         )
         call_id = item.get("id")
         if isinstance(call_id, str) and call_id:
             entry["id"] = call_id
+        extra = item.get("extra_content")
+        if isinstance(extra, dict):
+            google = extra.get("google")
+            if isinstance(google, dict):
+                signature = google.get("thought_signature")
+                if isinstance(signature, str) and signature:
+                    entry["thought_signature"] = signature
         function = item.get("function")
         if not isinstance(function, dict):
             continue
@@ -87,6 +95,21 @@ def _collect_tool_call_deltas(
         arguments = function.get("arguments")
         if isinstance(arguments, str):
             entry["arguments"] += arguments
+
+
+def is_gemini_openai_compat(base_url: str) -> bool:
+    normalized_base = base_url.rstrip("/").lower()
+    return (
+        "generativelanguage.googleapis.com" in normalized_base
+        and "/openai" in normalized_base
+    )
+
+
+def _gemini_openai_compat_model(model_id: str, base_url: str) -> str:
+    """Google's OpenAI-compatible endpoint rejects model ids with a models/ prefix."""
+    if is_gemini_openai_compat(base_url) and model_id.startswith("models/"):
+        return model_id[len("models/") :]
+    return model_id
 
 
 class OpenAICompatibleProvider:
@@ -121,6 +144,10 @@ class OpenAICompatibleProvider:
     def is_configured(self) -> bool:
         return bool(self._api_key)
 
+    @property
+    def supports_thought_signatures(self) -> bool:
+        return is_gemini_openai_compat(self.base_url)
+
     async def stream_chat(
         self,
         messages: list[dict[str, str]],
@@ -149,7 +176,7 @@ class OpenAICompatibleProvider:
             raise ProviderNotConfiguredError()
 
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": _gemini_openai_compat_model(self.model, self.base_url),
             "messages": messages,
             "stream": True,
             "max_completion_tokens": max_output_tokens,
@@ -244,6 +271,10 @@ class OpenAICompatibleProvider:
                                             name=name,
                                             arguments=entry["arguments"] or "{}",
                                             finish_reason=finish_reason,
+                                            thought_signature=entry.get(
+                                                "thought_signature"
+                                            )
+                                            or None,
                                         )
                                     )
                     if not retry_with_legacy_tokens:

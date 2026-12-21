@@ -15,6 +15,7 @@ class ToolCall:
     name: str
     arguments: str
     finish_reason: str | None = None
+    thought_signature: str | None = None
 
 
 @dataclass(frozen=True)

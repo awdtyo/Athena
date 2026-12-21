@@ -2287,6 +2287,11 @@ code {
   line-height: 1.5;
 }
 
+.chat-error-hint {
+  margin-top: 4px;
+  color: var(--color-text-subtle);
+}
+
 .chat-error-actions {
   display: flex;
   align-items: center;

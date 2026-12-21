@@ -446,6 +446,27 @@ class ConversationTurnService:
             )
         return messages
 
+    @staticmethod
+    def _assistant_tool_call_payload(
+        calls: list[ToolCall], *, include_thought_signatures: bool
+    ) -> list[dict[str, Any]]:
+        payload: list[dict[str, Any]] = []
+        for call in calls:
+            item: dict[str, Any] = {
+                "id": call.id,
+                "type": "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": call.arguments,
+                },
+            }
+            if include_thought_signatures and call.thought_signature:
+                item["extra_content"] = {
+                    "google": {"thought_signature": call.thought_signature}
+                }
+            payload.append(item)
+        return payload
+
     def _notice(
         self, ctx: TurnContext, code: str, message: str
     ) -> tuple[str, dict[str, Any]]:
@@ -1224,6 +1245,9 @@ class ConversationTurnService:
             )
             tiers = frozenset()
         messages = self._messages_for_target(ctx, tools)
+        include_thought_signatures = bool(
+            getattr(target.provider, "supports_thought_signatures", False)
+        )
         state: dict[str, Any] = {
             "tool_calls_used": 0,
             "web_searches_turn": 0,
@@ -1336,6 +1360,7 @@ class ConversationTurnService:
                         name=raw_call.name,
                         arguments=raw_call.arguments,
                         finish_reason=raw_call.finish_reason,
+                        thought_signature=raw_call.thought_signature,
                     )
                 )
             round_calls = normalized_calls
@@ -1343,17 +1368,10 @@ class ConversationTurnService:
                 {
                     "role": "assistant",
                     "content": "".join(round_text),
-                    "tool_calls": [
-                        {
-                            "id": call.id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": call.arguments,
-                            },
-                        }
-                        for call in round_calls
-                    ],
+                    "tool_calls": self._assistant_tool_call_payload(
+                        round_calls,
+                        include_thought_signatures=include_thought_signatures,
+                    ),
                 }
             )
             for call in round_calls:

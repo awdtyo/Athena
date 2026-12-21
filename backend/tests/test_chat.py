@@ -223,3 +223,37 @@ def test_message_validation_and_not_found(authed_client):
     )
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "conversation_not_found"
+
+
+def test_manual_model_cooldown_returns_409_without_partial_messages(tmp_path):
+    provider = MockProvider(chunks=["ok"])
+    app = create_app(
+        settings=make_settings(tmp_path, llm_api_key="x"), provider=provider
+    )
+    with TestClient(app) as client:
+        assert login(client).status_code == 200
+        model_key = app.state.model_router.registry.models[0].key
+        assert (
+            client.put(
+                "/intelligence/mode",
+                json={"mode": "manual", "manual_model_key": model_key},
+            ).status_code
+            == 200
+        )
+        conversation_id = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        app.state.routing_repo.record_failure(
+            model_key, "provider_rate_limited", 600
+        )
+        response = client.post(
+            f"/conversations/{conversation_id}/messages",
+            json={"content": "search the web", "stream": True},
+        )
+        assert response.status_code == 409
+        error = response.json()["error"]
+        assert error["code"] == "model_unavailable"
+        assert "cooling down" in error["message"]
+        assert client.get(f"/conversations/{conversation_id}/messages").json()[
+            "messages"
+        ] == []

@@ -133,6 +133,14 @@ export function ChatErrorBanner({
       <div className="chat-error-copy">
         <strong>{title}</strong>
         <p>{error.message}</p>
+        {error.code === 'model_unavailable' && (
+          <p className="chat-error-hint">
+            The selected model can't serve this request right now (it may be cooling
+            down after a rate limit, lack credentials, or not support this task).
+            Choose another model under “This conversation” in the composer, switch
+            routing to auto, or wait a moment and retry.
+          </p>
+        )}
       </div>
       <div className="chat-error-actions">
         {error.retryContent && (
