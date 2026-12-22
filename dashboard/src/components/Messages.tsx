@@ -15,6 +15,21 @@ function safeSourceUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
+function googleActivityLabel(toolName: string): string {
+  if (toolName.startsWith("google_gmail_search")) return "Searching Gmail";
+  if (toolName.startsWith("google_gmail_read")) return "Reading Gmail";
+  if (toolName.startsWith("google_calendar_find_conflicts")) {
+    return "Checking Calendar conflicts";
+  }
+  if (toolName.startsWith("google_calendar_")) return "Checking Calendar";
+  if (toolName.startsWith("google_classroom_")) return "Checking Classroom";
+  if (toolName.startsWith("google_drive_search")) return "Searching Drive";
+  if (toolName.startsWith("google_drive_read")) return "Reading Drive files";
+  if (toolName.startsWith("google_drive_")) return "Checking Drive";
+  if (toolName.startsWith("google_tasks_")) return "Checking Google Tasks";
+  return "Using Google";
+}
+
 function toolStatusLabel(status: string): string {
   switch (status) {
     case 'pending_approval':
@@ -130,8 +145,13 @@ function MessageItem({ message }: { message: Message }) {
               <li
                 key={call.id}
                 className={`tool-activity-chip tool-activity-chip--${call.status}`}
+                title={call.tool_name}
               >
-                <span className="tool-activity-name">{call.tool_name}</span>
+                <span className="tool-activity-name">
+                  {call.tool_name.startsWith("google_")
+                    ? call.label ?? googleActivityLabel(call.tool_name)
+                    : call.tool_name}
+                </span>
                 <span className="tool-activity-status">{toolStatusLabel(call.status)}</span>
                 {call.summary && (
                   <span className="tool-activity-summary">{call.summary}</span>

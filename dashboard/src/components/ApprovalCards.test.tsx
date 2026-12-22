@@ -1,0 +1,99 @@
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { ApprovalCards } from './ApprovalCards';
+import type { ToolApproval } from '../api/types';
+import { NOW_ISO } from '../test/fakes';
+
+const gmailSend: ToolApproval = {
+  id: 'approval-gmail-1',
+  tool_name: 'google_gmail_send_message',
+  tier: 'approval',
+  arguments: {
+    to: 'friend@example.test',
+    cc: ['cc@example.test'],
+    subject: 'Synthetic report',
+    body: 'Full body text with a secret marker.',
+  },
+  summary: 'Email to friend@example.test with subject Synthetic report.',
+  status: 'pending',
+  created_at: NOW_ISO,
+  tainted: true,
+};
+
+const calendarCreate: ToolApproval = {
+  id: 'approval-calendar-1',
+  tool_name: 'google_calendar_create_event',
+  tier: 'approval',
+  arguments: {
+    summary: 'Synthetic exam',
+    start: '2026-12-23T09:00:00+05:30',
+    end: '2026-12-23T10:00:00+05:30',
+    attendees: ['student@example.test'],
+    location: 'Room 12',
+  },
+  summary: 'Calendar event Synthetic exam.',
+  status: 'pending',
+  created_at: NOW_ISO,
+  timezone: 'Asia/Karachi',
+};
+
+const redactedDraft: ToolApproval = {
+  ...gmailSend,
+  id: 'approval-gmail-2',
+  tool_name: 'google_gmail_create_draft',
+  details_redacted: true,
+  arguments: {
+    to: 'friend@example.test',
+    subject: 'Synthetic draft',
+  },
+};
+
+describe('ApprovalCards Google previews', () => {
+  it('renders a readable Gmail send preview with the taint warning', () => {
+    render(<ApprovalCards approvals={[gmailSend]} />);
+
+    expect(
+      screen.getByText(
+        /Proposed after reading external content\. Check the details carefully\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('To')).toBeInTheDocument();
+    expect(screen.getByText('friend@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Cc')).toBeInTheDocument();
+    expect(screen.getByText('cc@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Subject')).toBeInTheDocument();
+    expect(screen.getByText('Synthetic report')).toBeInTheDocument();
+    expect(
+      screen.getByText('Full body text with a secret marker.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Exact arguments')).not.toBeInTheDocument();
+  });
+
+  it('renders calendar fields with the configured timezone and no taint warning', () => {
+    render(<ApprovalCards approvals={[calendarCreate]} />);
+
+    expect(
+      screen.queryByText(/Proposed after reading external content/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Title')).toBeInTheDocument();
+    expect(screen.getByText('Synthetic exam')).toBeInTheDocument();
+    expect(screen.getByText('Start')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-23T09:00:00+05:30')).toBeInTheDocument();
+    expect(screen.getByText('End')).toBeInTheDocument();
+    expect(screen.getByText('Timezone')).toBeInTheDocument();
+    expect(screen.getByText('Asia/Karachi')).toBeInTheDocument();
+    expect(screen.getByText('Attendees')).toBeInTheDocument();
+    expect(screen.getByText('student@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Location')).toBeInTheDocument();
+    expect(screen.getByText('Room 12')).toBeInTheDocument();
+  });
+
+  it('shows a loading note for a redacted approval detail event', () => {
+    render(<ApprovalCards approvals={[redactedDraft]} />);
+
+    expect(screen.getByText('Loading full details…')).toBeInTheDocument();
+    expect(screen.getByText('friend@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Synthetic draft')).toBeInTheDocument();
+    expect(screen.getAllByText('(none)').length).toBeGreaterThan(0);
+  });
+});

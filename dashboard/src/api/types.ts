@@ -41,6 +41,9 @@ export interface ToolApproval {
   decided_at?: string | null;
   executed_at?: string | null;
   error_code?: string | null;
+  tainted?: boolean;
+  timezone?: string | null;
+  details_redacted?: boolean;
 }
 
 export interface ChatToolCall {
@@ -52,6 +55,7 @@ export interface ChatToolCall {
   round_index: number;
   tool_name: string;
   tier: string;
+  label?: string | null;
   arguments: Record<string, unknown>;
   status: string;
   result?: unknown;
@@ -362,6 +366,7 @@ export interface MessageStreamNoticeEvent {
   assistant_message_id: string;
   code: string;
   message: string;
+  reconnect_google?: boolean;
 }
 
 export type ChatStreamEvent =
@@ -1541,6 +1546,10 @@ export interface AthenaApi {
   getSystemStatus(options?: RequestOptions): Promise<SystemStatusResponse>;
   getToolPolicy(options?: RequestOptions): Promise<ToolPolicy>;
   listToolApprovals(options?: RequestOptions): Promise<ToolApprovalListResponse>;
+  getToolApproval(
+    approvalId: string,
+    options?: RequestOptions,
+  ): Promise<ToolApproval>;
   approveToolApproval(
     approvalId: string,
     options?: RequestOptions,

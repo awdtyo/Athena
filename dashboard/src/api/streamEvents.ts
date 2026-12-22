@@ -326,6 +326,7 @@ export function parseChatStreamEvent(frame: SseMessage): ChatStreamEvent | null 
         assistant_message_id: payload.assistant_message_id,
         code: payload.code,
         message: payload.message,
+        reconnect_google: payload.reconnect_google === true,
       };
     default:
       return null;

@@ -271,9 +271,18 @@ export function App({ api }: AppProps) {
                 icon={<SparkIcon size={18} />}
               />
             )}
-        </div>
+          {app.reconnectNotice && (
+            <NoticeBanner
+              tone="warning"
+              title="Reconnect Google"
+              message={app.reconnectNotice.message}
+              actionLabel="Open Google"
+              onAction={app.showGoogle}
+            />
+          )}
+          </div>
 
-        <main id="main-content" className="main-content" tabIndex={-1}>
+          <main id="main-content" className="main-content" tabIndex={-1}>
           {app.accessError ? (
             <AccessDeniedView
               code={app.accessError.code}

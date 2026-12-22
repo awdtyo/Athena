@@ -159,6 +159,7 @@ function upsertStreamToolCall(
     summary?: string;
     error_code?: string;
     approval?: ToolApproval;
+    label?: string;
   },
 ): Message {
   const timestamp = new Date().toISOString();
@@ -179,6 +180,7 @@ function upsertStreamToolCall(
     round_index: existing?.round_index ?? 0,
     tool_name: input.tool_name,
     tier: existing?.tier ?? '',
+    label: input.label ?? existing?.label ?? null,
     arguments: existing?.arguments ?? {},
     status: input.status,
     result: existing?.result,
@@ -253,6 +255,14 @@ export function useAthenaApp(api: AthenaApi) {
   const [toolPolicyStatus, setToolPolicyStatus] = useState<LoadStatus>('idle');
   const [toolPolicyError, setToolPolicyError] = useState<string | null>(null);
   const [toolApprovals, setToolApprovals] = useState<ToolApproval[]>([]);
+  const [reconnectNotice, setReconnectNotice] = useState<{
+    code: string;
+    message: string;
+  } | null>(null);
+  const dismissReconnectNotice = useCallback(
+    () => setReconnectNotice(null),
+    [],
+  );
   const [toolApprovalsStatus, setToolApprovalsStatus] = useState<LoadStatus>('idle');
   const [toolApprovalsError, setToolApprovalsError] = useState<string | null>(null);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
@@ -4031,6 +4041,7 @@ export function useAthenaApp(api: AthenaApi) {
                       assistant_message_id: event.assistant_message_id,
                       tool_call_id: event.tool_call_id,
                       tool_name: event.tool_name,
+                      label: event.label,
                       status: event.status ?? 'running',
                       summary: event.summary,
                       error_code: event.error_code,
@@ -4049,6 +4060,7 @@ export function useAthenaApp(api: AthenaApi) {
                       assistant_message_id: event.assistant_message_id,
                       tool_call_id: event.tool_call_id,
                       tool_name: event.tool_name,
+                      label: event.label,
                       status: event.status ?? 'completed',
                       summary: event.summary,
                       error_code: event.error_code,
@@ -4076,6 +4088,7 @@ export function useAthenaApp(api: AthenaApi) {
                       assistant_message_id: event.assistant_message_id,
                       tool_call_id: event.tool_call_id,
                       tool_name: event.tool_name,
+                      label: event.label,
                       status: event.status ?? 'pending_approval',
                       summary: event.summary,
                       error_code: event.error_code,
@@ -4084,6 +4097,23 @@ export function useAthenaApp(api: AthenaApi) {
                   : message,
               ),
             );
+            if (approval.details_redacted) {
+              void api
+                .getToolApproval(approval.id)
+                .then((fullApproval) => {
+                  setToolApprovals((previous) =>
+                    previous.map((item) =>
+                      item.id === fullApproval.id ? fullApproval : item,
+                    ),
+                  );
+                  setMessages((previous) =>
+                    applyApprovalToMessages(previous, fullApproval),
+                  );
+                })
+                .catch(() => {
+                  // Keep the redacted preview if the detail fetch fails.
+                });
+            }
             setAnnouncement('Tool approval is required before continuing.');
             break;
           }
@@ -4101,6 +4131,9 @@ export function useAthenaApp(api: AthenaApi) {
             break;
           case 'notice':
             toolNotice = event.message;
+            if (event.reconnect_google) {
+              setReconnectNotice({ code: event.code, message: event.message });
+            }
             setAnnouncement(event.message);
             setMessages((previous) =>
               previous.map((message) =>
@@ -4307,6 +4340,8 @@ export function useAthenaApp(api: AthenaApi) {
     mode: api.mode,
     authStatus,
     sessionNotice,
+    reconnectNotice,
+    dismissReconnectNotice,
     bootError,
     connectionStatus,
     readiness,

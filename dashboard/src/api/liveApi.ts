@@ -93,6 +93,7 @@ import type {
   TaskListResponse,
   TaskRouteInfo,
   TaskUpdateInput,
+  ToolApproval,
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
   ToolPolicy,
@@ -2929,6 +2930,24 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload;
+  }
+
+  async getToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApproval> {
+    const response = await this.fetchRaw(
+      `/tools/approvals/${encodeURIComponent(approvalId)}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isToolApprovalActionResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload.approval;
   }
 
   async approveToolApproval(

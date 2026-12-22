@@ -5041,6 +5041,18 @@ export class MockAthenaApi implements AthenaApi {
     return { approvals, total: approvals.length };
   }
 
+  async getToolApproval(
+    approvalId: string,
+    options: RequestOptions = {},
+  ): Promise<ToolApproval> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const approval = this.toolApprovals.get(approvalId);
+    if (!approval) {
+      throw mockError(404, 'tool_approval_not_found', 'Tool approval not found.');
+    }
+    return approval;
+  }
+
   async approveToolApproval(
     approvalId: string,
     options: RequestOptions = {},

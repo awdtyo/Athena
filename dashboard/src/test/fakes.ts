@@ -1758,6 +1758,16 @@ export class FakeAthenaApi implements AthenaApi {
     }),
   );
 
+  getToolApproval = vi.fn(
+    async (
+      approvalId: string,
+      _options?: RequestOptions,
+    ): Promise<ToolApproval> => ({
+      ...fakeToolApproval,
+      id: approvalId,
+    }),
+  );
+
   approveToolApproval = vi.fn(
     async (
       approvalId: string,
