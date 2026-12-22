@@ -47,6 +47,8 @@ class ToolApprovalsRepository:
         arguments: dict[str, Any],
         summary: str,
         expires_at: str,
+        tainted: bool = False,
+        timezone: str | None = None,
     ) -> dict[str, Any]:
         approval_id = str(uuid4())
         now = utc_now_iso()
@@ -57,8 +59,9 @@ class ToolApprovalsRepository:
                     INSERT INTO tool_approvals
                         (id, tool_name, tier, arguments_json, summary, status,
                          created_at, expires_at, decided_at, executed_at,
-                         error_code)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, NULL)
+                         error_code, tainted, timezone)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, NULL,
+                            ?, ?)
                     """,
                     (
                         approval_id,
@@ -68,6 +71,8 @@ class ToolApprovalsRepository:
                         summary,
                         now,
                         expires_at,
+                        1 if tainted else 0,
+                        timezone,
                     ),
                 )
         record = self.get_approval(approval_id)

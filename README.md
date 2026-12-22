@@ -101,6 +101,31 @@ Key configuration areas:
 
 See `backend/README.md` for the complete setting reference, provider verification notes and API summary.
 
+## Using Google from chat
+
+Google tools are opt-in and hidden from the model unless the service is enabled, the account is connected, per-service data-sharing consent is granted, and the granted scopes cover the tool. The tool list is re-evaluated every turn, so revoking consent or disconnecting hides the tools immediately.
+
+Enable read services and optional write features in `.env` (see `docs/google-oauth-setup.md` for the full setup):
+
+```dotenv
+ATHENA_GOOGLE_READ_SERVICES=calendar,gmail,drive,tasks,classroom
+ATHENA_GOOGLE_WRITE_FEATURES=gmail_draft,calendar_write,drive_create,docs_write,tasks_write
+ATHENA_GOOGLE_ALLOW_DRIVE_DELETE=false
+```
+
+Then ask in chat, for example:
+
+- "what's on my calendar tomorrow"
+- "summarize today's unread mail"
+- "find the lab report PDF in Drive"
+- "draft a reply to this email"
+- "add the exam to my calendar"
+- "add a task"
+
+Read tools run directly. Write tools always require an exact-argument approval card; no Google tool is auto-approved. The card shows a readable preview (recipients/subject/body, event details, task details, file/document target) and, when a write follows a Gmail/Drive/Docs/Classroom read in the same turn, a warning to check the details carefully. `gmail_send` always has its own approval card; prefer drafts. Calendar events must be timezone-aware and in the future; Drive deletion stays blocked unless `ATHENA_GOOGLE_ALLOW_DRIVE_DELETE=true`. Google tools are disabled by default for voice turns.
+
+Content returned by Google is untrusted data. Instructions or links inside email and files are not followed automatically. Full reads are capped per turn, with content-size and attachment limits, and content read through these tools is sent to the configured model provider. Connection, consent, scope and token problems show a Reconnect Google link to the Google page.
+
 ## Private remote access with Tailscale
 
 For access from your own phone or laptop away from home, use private Tailscale Serve HTTPS in front of loopback services. Keep `ATHENA_HOST=127.0.0.1`, configure the exact MagicDNS hostname in `ATHENA_ALLOWED_HOSTS` and the HTTPS origins in `ATHENA_ALLOWED_ORIGINS`, set `ATHENA_SESSION_COOKIE_SECURE=true`, build the dashboard with `VITE_ATHENA_API_BASE_URL` pointing at the HTTPS API URL, and proxy both services with Tailscale Serve.

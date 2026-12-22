@@ -72,6 +72,9 @@ CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "unrestricted_browser": "Blocked browser automation placeholder.",
 }
 _APPROVAL_STATUS_SET = set(APPROVAL_STATUSES)
+_GOOGLE_SERVICES = frozenset(
+    {"gmail", "calendar", "drive", "classroom", "tasks"}
+)
 
 
 def _model_description(spec: ToolSpec) -> str:
@@ -2563,6 +2566,8 @@ class ToolService:
             "decided_at": record.get("decided_at"),
             "executed_at": record.get("executed_at"),
             "error_code": record.get("error_code"),
+            "tainted": bool(record.get("tainted")),
+            "timezone": record.get("timezone"),
         }
 
     def catalog(self) -> dict[str, Any]:
@@ -2703,6 +2708,8 @@ class ToolService:
             raise ToolValidationError(
                 "This tool does not use approval-tier policy execution."
             )
+        if getattr(spec, "service", None) in _GOOGLE_SERVICES:
+            raise ToolApprovalRequiredError()
         if self.policy is None or not self.policy.auto_approves(spec.name):
             raise ToolApprovalRequiredError()
         validated = self.registry.validate_arguments(spec, arguments)
@@ -2737,7 +2744,12 @@ class ToolService:
         return {"tool": spec.name, "tier": spec.tier, "result": result}
 
     def request_approval(
-        self, tool_name: Any, arguments: Any
+        self,
+        tool_name: Any,
+        arguments: Any,
+        *,
+        tainted: bool = False,
+        timezone: str | None = None,
     ) -> dict[str, Any]:
         definition = self.registry.get(tool_name)
         spec = definition.spec
@@ -2772,6 +2784,8 @@ class ToolService:
             arguments=validated,
             summary=summary,
             expires_at=expires_at,
+            tainted=tainted,
+            timezone=timezone,
         )
         logger.info(
             "tool_approval_requested",
@@ -2780,6 +2794,7 @@ class ToolService:
                     "tool_name": spec.name,
                     "approval_id": record["id"],
                     "tier": spec.tier,
+                    "tainted": bool(tainted),
                 }
             },
         )

@@ -483,6 +483,14 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=8,
+        name="google_approval_provenance",
+        statements=(
+            "ALTER TABLE tool_approvals ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tool_approvals ADD COLUMN timezone TEXT",
+        ),
+    ),
 )
 
 

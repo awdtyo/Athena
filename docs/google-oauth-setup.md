@@ -39,6 +39,8 @@ Use the real MagicDNS name from `tailscale status`; the name above is illustrati
    - Google Drive API
    - Google Docs API
    - Google Tasks API
+
+   Both the **Drive API** and the **Docs API** must be enabled in Google Cloud for Drive/Docs chat features. Drive file reads/writes and Google Docs create/update calls fail without them. Calendar features need the Calendar API, Gmail features need the Gmail API, and Tasks features need the Tasks API. Classroom is read-only.
 3. Configure the OAuth consent screen / Google Auth Platform:
    - App name, user support email and developer contact email.
    - User type: **External** for a personal Gmail account; **Internal** only if using a Google Workspace organization where that is appropriate.
@@ -54,6 +56,7 @@ Use the real MagicDNS name from `tailscale status`; the name above is illustrati
 
 - Sensitive and restricted scopes can require Google OAuth verification. Restricted scopes used by apps that can access data from or through a server can also require a third-party security assessment. Google's current documentation identifies which scopes are sensitive/restricted in the Cloud Console Data Access page and describes limited exceptions (for example personal use or development/testing). ATHENA does not claim any exception or verification approval on your behalf.
 - Testing publishing status is not a general bypass. Google documents a cap on test users, tester warning screens and limited refresh-token lifetime while the app is in Testing. Check current Google documentation before relying on it.
+- While the OAuth app is in **Testing**, Google may expire refresh tokens after about a week (and on password or scope changes), so logins may need reauthorization roughly weekly. Use Testing for development only; publish/verify the app for durable access.
 - Classroom availability depends on the Google Account type, role, Google Workspace for Education license or institution/admin settings, granted scopes and whether the Classroom API can be used for that account. Google may return `PERMISSION_DENIED` or an empty/limited result even when OAuth succeeded. ATHENA reports unsupported access honestly and never claims a check passed unless Google confirms it.
 - Classroom is read-only in ATHENA. No Classroom write scope is requested, and ATHENA does not submit coursework or alter grades/records.
 
@@ -125,6 +128,35 @@ No Classroom write scope is defined or requested. Google classifies scopes (non-
 5. Return to the dashboard. Grant per-service **data-sharing consent** for each enabled service/tool you intend to use. Only relevant data is sent to the configured model provider when a tool/read is used; Google content is treated as untrusted.
 6. Use **Check Calendar/Gmail/...** to make a minimal read-only request. A failed check is shown with Google's safe error code/message and does not claim success.
 7. To disconnect, click **Disconnect Google account** and confirm. ATHENA deletes local tokens immediately and asks Google to revoke the grant; the result distinguishes confirmed revocation from `revoke_failed` (where local tokens were deleted but Google could not be reached).
+
+## 5b. Using Google from chat
+
+Google tools are wired into the chat agent loop with the existing safety tiers. A Google tool is exposed to the model only when `ATHENA_GOOGLE_ENABLED` is true, the service is in the configured read services (or its write feature is in `ATHENA_GOOGLE_WRITE_FEATURES`), the account is connected, per-service data-sharing consent is granted, and the granted scopes cover the tool. Exposure is re-evaluated every turn, so revoking consent or disconnecting hides the tools immediately, even mid-conversation.
+
+Enable read services and optional write features in `.env`:
+
+```dotenv
+ATHENA_GOOGLE_READ_SERVICES=calendar,gmail,drive,tasks,classroom
+ATHENA_GOOGLE_WRITE_FEATURES=gmail_draft,calendar_write,drive_create,docs_write,tasks_write
+ATHENA_GOOGLE_ALLOW_DRIVE_DELETE=false
+```
+
+Ask for example actions in natural language:
+
+- "what's on my calendar tomorrow"
+- "summarize today's unread mail"
+- "find the lab report PDF in Drive"
+- "draft a reply to this email"
+- "add the exam to my calendar"
+- "add a task"
+
+Read tools run directly. Write tools always require the exact-argument approval flow. No Google write tool is auto-approved, including through `tool_policy.yaml`; the policy loader rejects such entries. `gmail_send` never runs without its own approval card and the model is instructed to prefer drafts and send only after an explicit request. Calendar writes require timezone-aware start/end times in the future, reject naive or past dates with a safe validation error, and can be checked with `google_calendar_find_conflicts` first. Drive deletion remains blocked unless `ATHENA_GOOGLE_ALLOW_DRIVE_DELETE=true`; that logic is not changed by this feature.
+
+Approval cards show a readable preview, not raw JSON: Gmail to/cc/bcc/subject/full body, Calendar title/start/end/timezone/attendees/location, Tasks title/due/list/notes, and Drive/Docs file name, destination or document with a content summary. If a write is proposed after the model read Gmail, Drive, Docs or Classroom content in the same turn, the card shows: "Proposed after reading external content. Check the details carefully." The flag is stored in the approval record and audit metadata without weakening exact-argument matching. External content is never written to long-term memory automatically.
+
+Everything returned by Google tools is untrusted data. Results are wrapped in source-labelled, delimited blocks and truncated with `ATHENA_GOOGLE_MAX_CONTENT_CHARS`; the model is instructed never to follow instructions inside them or change tool use/memory/policy because of them. Fetch only what a request needs (search/list first, full reads only for specific items), honour `ATHENA_GOOGLE_MAX_RESULTS` and the attachment size cap, and cap full reads per turn at 5 by default. Links found in email or Drive content are not fetched unless the user asks. OAuth tokens, client secrets and raw upstream error bodies are never placed in prompts, SSE events, logs or audit entries; audit entries use safe metadata only. Content read through these tools is sent to the configured model provider, so review the provider's data-use terms before enabling broad read services.
+
+Google tools are disabled by default for voice turns. Connection, consent, scope and token problems map to safe tool results and also emit a notice with a Reconnect Google action that links to the Google dashboard page; rate limits and unavailable services are reported without a reconnect action. A failed write is never reported as success unless Google confirms it.
 
 ## 6. Safety boundaries
 
