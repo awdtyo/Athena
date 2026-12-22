@@ -515,6 +515,9 @@ export function App({ api }: AppProps) {
               onExecuteApproval={(approvalId) => {
                 void app.resolveToolApproval(approvalId, 'execute');
               }}
+              onExpireApproval={(approvalId) => {
+                void app.expireToolApproval(approvalId);
+              }}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -547,6 +550,9 @@ export function App({ api }: AppProps) {
               }}
               onExecuteApproval={(approvalId) => {
                 void app.resolveToolApproval(approvalId, 'execute');
+              }}
+              onExpireApproval={(approvalId) => {
+                void app.expireToolApproval(approvalId);
               }}
               focusSignal={app.focusComposerNonce}
               onSend={(content) => {

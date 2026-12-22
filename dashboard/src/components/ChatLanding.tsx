@@ -50,6 +50,7 @@ interface ChatLandingProps {
   onApproveApproval: (approvalId: string) => void;
   onRejectApproval: (approvalId: string) => void;
   onExecuteApproval: (approvalId: string) => void;
+  onExpireApproval: (approvalId: string) => void;
   focusSignal: number;
   onSend: (content: string) => void;
   onStop: () => void;
@@ -75,6 +76,7 @@ export function ChatLanding({
   onApproveApproval,
   onRejectApproval,
   onExecuteApproval,
+  onExpireApproval,
   focusSignal,
   onSend,
   onStop,
@@ -126,6 +128,7 @@ export function ChatLanding({
             onApprove={onApproveApproval}
             onReject={onRejectApproval}
             onExecute={onExecuteApproval}
+            onExpire={onExpireApproval}
           />
           <Composer
             variant="hero"

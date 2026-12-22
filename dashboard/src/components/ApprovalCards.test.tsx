@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalCards } from './ApprovalCards';
 import type { ToolApproval } from '../api/types';
 import { NOW_ISO } from '../test/fakes';
@@ -47,6 +47,47 @@ const redactedDraft: ToolApproval = {
     subject: 'Synthetic draft',
   },
 };
+
+const approvedGmail: ToolApproval = {
+  ...gmailSend,
+  id: 'approval-gmail-approved',
+  status: 'approved',
+  decided_at: NOW_ISO,
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('ApprovalCards auto expiry', () => {
+  it('requests expiry for a pending approval after 30 seconds', () => {
+    vi.useFakeTimers();
+    const onExpire = vi.fn();
+
+    render(<ApprovalCards approvals={[gmailSend]} onExpire={onExpire} />);
+    expect(screen.getByText('Pending approval')).toBeInTheDocument();
+
+    vi.advanceTimersByTime(29_999);
+    expect(onExpire).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onExpire).toHaveBeenCalledWith('approval-gmail-1');
+  });
+
+  it('does not expire an approved approval waiting for execution', () => {
+    vi.useFakeTimers();
+    const onExpire = vi.fn();
+
+    render(
+      <ApprovalCards approvals={[approvedGmail]} onExpire={onExpire} />,
+    );
+    expect(screen.getByText('Approved')).toBeInTheDocument();
+
+    vi.advanceTimersByTime(120_000);
+    expect(onExpire).not.toHaveBeenCalled();
+    expect(screen.getByText('Approved')).toBeInTheDocument();
+  });
+});
 
 describe('ApprovalCards Google previews', () => {
   it('renders a readable Gmail send preview with the taint warning', () => {

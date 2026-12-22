@@ -437,6 +437,7 @@ export function useAthenaApp(api: AthenaApi) {
   const toolPolicyRequestRef = useRef(0);
   const toolApprovalsRequestRef = useRef(0);
   const approvalBusyRef = useRef<string | null>(null);
+  const dismissedApprovalsRef = useRef<Set<string>>(new Set());
   const memoryRequestRef = useRef(0);
   const memoryDetailRequestRef = useRef(0);
   const selectedMemoryIdRef = useRef<string | null>(null);
@@ -1442,7 +1443,11 @@ export function useAthenaApp(api: AthenaApi) {
         if (requestId !== toolApprovalsRequestRef.current || signal?.aborted) {
           return;
         }
-        setToolApprovals(payload.approvals);
+        setToolApprovals(
+          payload.approvals.filter(
+            (approval) => !dismissedApprovalsRef.current.has(approval.id),
+          ),
+        );
         setToolApprovalsStatus('ready');
         setToolApprovalsError(null);
       } catch (error) {
@@ -3147,6 +3152,44 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError, loadMessages, loadToolApprovals],
   );
 
+  const expireToolApproval = useCallback(
+    async (approvalId: string): Promise<void> => {
+      dismissedApprovalsRef.current.add(approvalId);
+      setToolApprovals((previous) =>
+        previous.filter((item) => item.id !== approvalId),
+      );
+
+      const approval = toolApprovals.find((item) => item.id === approvalId);
+      if (
+        !approval ||
+        (approval.status !== 'pending' && approval.status !== 'failed')
+      ) {
+        return;
+      }
+
+      try {
+        await api.rejectToolApproval(approvalId);
+        const conversationId = activeConversationRef.current;
+        if (conversationId) {
+          await loadMessages(conversationId, false);
+        }
+        await loadToolApprovals({ silent: true });
+      } catch (error) {
+        if (isAbortError(error) || handleAccessError(error)) {
+          return;
+        }
+      }
+    },
+    [
+      api,
+      activeConversationRef,
+      loadMessages,
+      loadToolApprovals,
+      handleAccessError,
+      toolApprovals,
+    ],
+  );
+
   const toggleToolsEnabled = useCallback(() => {
     setToolsEnabled((previous) => !previous);
   }, []);
@@ -4070,8 +4113,11 @@ export function useAthenaApp(api: AthenaApi) {
             );
             break;
           case 'approval_required': {
-            sawToolActivity = true;
             const approval = event.approval;
+            if (dismissedApprovalsRef.current.has(approval.id)) {
+              break;
+            }
+            sawToolActivity = true;
             setToolApprovals((previous) => {
               const exists = previous.some((item) => item.id === approval.id);
               return exists
@@ -4101,6 +4147,9 @@ export function useAthenaApp(api: AthenaApi) {
               void api
                 .getToolApproval(approval.id)
                 .then((fullApproval) => {
+                  if (dismissedApprovalsRef.current.has(fullApproval.id)) {
+                    return;
+                  }
                   setToolApprovals((previous) =>
                     previous.map((item) =>
                       item.id === fullApproval.id ? fullApproval : item,
@@ -4386,6 +4435,7 @@ export function useAthenaApp(api: AthenaApi) {
     approvalBusyId,
     approvalActionError,
     resolveToolApproval,
+    expireToolApproval,
     isUpdatingMode,
     isUpdatingTaskRoute,
     isUpdatingConversationOverride,

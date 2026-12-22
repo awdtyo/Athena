@@ -1,4 +1,13 @@
+import { useEffect, useRef } from 'react';
 import type { ToolApproval } from '../api/types';
+
+const APPROVAL_AUTO_EXPIRE_MS = 30_000;
+
+const AUTO_EXPIRE_STATUSES = new Set(['pending', 'failed', 'expired']);
+
+function shouldAutoExpire(approval: ToolApproval): boolean {
+  return AUTO_EXPIRE_STATUSES.has(approval.status);
+}
 
 interface ApprovalCardsProps {
   approvals: ToolApproval[];
@@ -7,6 +16,7 @@ interface ApprovalCardsProps {
   onApprove?: (approvalId: string) => void;
   onReject?: (approvalId: string) => void;
   onExecute?: (approvalId: string) => void;
+  onExpire?: (approvalId: string) => void;
 }
 
 function statusLabel(status: string): string {
@@ -269,7 +279,59 @@ export function ApprovalCards({
   onApprove,
   onReject,
   onExecute,
+  onExpire,
 }: ApprovalCardsProps) {
+  const expireTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const onExpireRef = useRef(onExpire);
+
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
+  useEffect(() => {
+    const timers = expireTimersRef.current;
+    const autoExpireIds = new Set(
+      approvals
+        .filter(
+          (approval) =>
+            shouldAutoExpire(approval) && approval.id !== busyId,
+        )
+        .map((approval) => approval.id),
+    );
+
+    for (const approval of approvals) {
+      if (
+        !shouldAutoExpire(approval) ||
+        approval.id === busyId ||
+        timers.has(approval.id)
+      ) {
+        continue;
+      }
+      const timer = setTimeout(() => {
+        timers.delete(approval.id);
+        onExpireRef.current?.(approval.id);
+      }, APPROVAL_AUTO_EXPIRE_MS);
+      timers.set(approval.id, timer);
+    }
+
+    for (const [id, timer] of timers) {
+      if (!autoExpireIds.has(id)) {
+        clearTimeout(timer);
+        timers.delete(id);
+      }
+    }
+  }, [approvals, busyId]);
+
+  useEffect(
+    () => () => {
+      expireTimersRef.current.forEach((timer) => clearTimeout(timer));
+      expireTimersRef.current.clear();
+    },
+    [],
+  );
+
   if (approvals.length === 0 && !actionError) {
     return null;
   }

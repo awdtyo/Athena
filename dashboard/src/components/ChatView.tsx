@@ -42,6 +42,7 @@ interface ChatViewProps {
   onApproveApproval: (approvalId: string) => void;
   onRejectApproval: (approvalId: string) => void;
   onExecuteApproval: (approvalId: string) => void;
+  onExpireApproval: (approvalId: string) => void;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryMessages: () => void;
@@ -69,6 +70,7 @@ export function ChatView({
   onApproveApproval,
   onRejectApproval,
   onExecuteApproval,
+  onExpireApproval,
   onSend,
   onStop,
   onRetryMessages,
@@ -152,6 +154,7 @@ export function ChatView({
             onApprove={onApproveApproval}
             onReject={onRejectApproval}
             onExecute={onExecuteApproval}
+            onExpire={onExpireApproval}
           />
           <Composer
             variant="thread"
