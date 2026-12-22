@@ -1,17 +1,22 @@
 import { useState } from 'react';
-import type { DashboardMode, ToolApproval } from '../api/types';
+import type { DashboardMode, IntelligenceResponse, ToolApproval } from '../api/types';
 import type { ChatErrorState } from '../hooks/useAthenaApp';
 import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
-import { RoutingControls } from './RoutingControls';
 import {
   VoiceMicButton,
   VoiceStatus,
   type VoiceControlsProps,
 } from './VoiceControls';
-import type { RoutingControlsProps } from './RoutingControls';
+
+interface ChatRouting {
+  intelligence: IntelligenceResponse | null;
+  temporaryModelKey: string | null;
+  onSelectTemporaryModel: (modelKey: string | null) => void;
+  isBusy: boolean;
+}
 
 const STARTERS = [
   {
@@ -35,7 +40,7 @@ interface ChatLandingProps {
   isStreaming: boolean;
   isStarting: boolean;
   chatError: ChatErrorState | null;
-  routing: RoutingControlsProps;
+  routing: ChatRouting;
   voice: VoiceControlsProps;
   toolsEnabled: boolean;
   onToggleTools: () => void;
@@ -138,8 +143,11 @@ export function ChatLanding({
             voiceActive={voiceActive}
             toolsEnabled={toolsEnabled}
             onToggleTools={onToggleTools}
+            models={routing.intelligence?.registry.models ?? []}
+            selectedModelKey={routing.temporaryModelKey}
+            onSelectModel={routing.onSelectTemporaryModel}
+            modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
           />
-          <RoutingControls variant="landing" {...routing} />
         </div>
 
         <div className="starter-section">

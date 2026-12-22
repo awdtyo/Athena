@@ -1,18 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Message, ToolApproval } from '../api/types';
+import type {
+  IntelligenceResponse,
+  Message,
+  ToolApproval,
+} from '../api/types';
 import type { ChatErrorState, LoadStatus } from '../hooks/useAthenaApp';
 import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner, InlineError } from './Feedback';
 import { BrandMark } from './Icons';
 import { Composer } from './Composer';
 import { MessageList, MessageSkeleton } from './Messages';
-import { RoutingControls } from './RoutingControls';
 import {
   VoiceMicButton,
   VoiceStatus,
   type VoiceControlsProps,
 } from './VoiceControls';
-import type { RoutingControlsProps } from './RoutingControls';
+
+interface ChatRouting {
+  intelligence: IntelligenceResponse | null;
+  temporaryModelKey: string | null;
+  onSelectTemporaryModel: (modelKey: string | null) => void;
+  isBusy: boolean;
+}
 
 interface ChatViewProps {
   messages: Message[];
@@ -23,7 +32,7 @@ interface ChatViewProps {
   canChat: boolean;
   unavailableReason: string | null;
   chatError: ChatErrorState | null;
-  routing: RoutingControlsProps;
+  routing: ChatRouting;
   voice: VoiceControlsProps;
   toolsEnabled: boolean;
   onToggleTools: () => void;
@@ -144,7 +153,6 @@ export function ChatView({
             onReject={onRejectApproval}
             onExecute={onExecuteApproval}
           />
-          <RoutingControls variant="thread" {...routing} />
           <Composer
             variant="thread"
             value={draft}
@@ -159,6 +167,10 @@ export function ChatView({
             voiceActive={voiceActive}
             toolsEnabled={toolsEnabled}
             onToggleTools={onToggleTools}
+            models={routing.intelligence?.registry.models ?? []}
+            selectedModelKey={routing.temporaryModelKey}
+            onSelectModel={routing.onSelectTemporaryModel}
+            modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
           />
         </div>
       </div>

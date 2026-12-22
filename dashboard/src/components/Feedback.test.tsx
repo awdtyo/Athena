@@ -22,7 +22,7 @@ describe('ChatErrorBanner', () => {
       retryContent: 'search the web',
     });
     expect(
-      screen.getByText(/Choose another model under “This conversation”/),
+      screen.getByText(/Choose another model beside the send button/),
     ).toBeInTheDocument();
   });
 

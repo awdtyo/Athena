@@ -745,7 +745,7 @@ describe('App model routing and Intelligence page', () => {
           provider_id: 'test-provider',
           model_id: 'synthetic/lite',
           route_mode: 'temporary_override',
-          task_category: 'coding',
+          task_category: 'everyday_conversation',
           fallback_used: false,
         },
       });
@@ -754,15 +754,11 @@ describe('App model routing and Intelligence page', () => {
     render(<App api={api} />);
 
     await screen.findByRole('heading', { name: 'A quiet space to think.' });
-    await screen.findByRole('option', { name: 'Coding' });
-    await user.selectOptions(screen.getByLabelText('Task type'), 'coding');
+    await screen.findByRole('option', { name: /Test Smart/ });
     await user.selectOptions(
-      screen.getByLabelText('This message only'),
+      screen.getByLabelText('Model for this message'),
       'test-lite',
     );
-    expect(
-      await screen.findByText(/This message only: Test Lite/),
-    ).toBeInTheDocument();
     expect(await screen.findByText('This message: Test Lite')).toBeInTheDocument();
 
     await user.type(
@@ -776,7 +772,7 @@ describe('App model routing and Intelligence page', () => {
         'conv-1',
         'Route this request',
         expect.objectContaining({
-          taskCategory: 'coding',
+          taskCategory: 'everyday_conversation',
           temporaryModelKey: 'test-lite',
         }),
       ),
@@ -792,19 +788,17 @@ describe('App model routing and Intelligence page', () => {
     expect(
       within(assistant).getByText('One-message override'),
     ).toBeInTheDocument();
-    expect(within(assistant).getByText('Coding')).toBeInTheDocument();
+    expect(within(assistant).getByText('Everyday conversation')).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByLabelText('This message only')).toHaveValue('');
+      expect(screen.getByLabelText('Model for this message')).toHaveValue('');
     });
     expect(
-      screen.queryByText(/This message only: Test Lite/),
+      screen.queryByText('This message: Test Lite'),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText('This message: Test Lite')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Task type')).toHaveValue('coding');
   });
 
-  it('sets a conversation override and displays message attribution and fallback details', async () => {
+  it('shows a temporary model override beside the composer and clears it after sending', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
     const saved = { ...fakeConversation, title: 'Saved thread' };
@@ -833,12 +827,6 @@ describe('App model routing and Intelligence page', () => {
         },
       ],
     });
-    api.setConversationOverride.mockImplementation(
-      async (_conversationId, modelKey) => ({
-        ...saved,
-        override_model_key: modelKey,
-      }),
-    );
 
     render(<App api={api} />);
 
@@ -856,35 +844,20 @@ describe('App model routing and Intelligence page', () => {
     expect(within(assistant).getByText('Coding')).toBeInTheDocument();
     expect(within(assistant).getByText('Fallback used')).toBeInTheDocument();
 
-    await screen.findByRole('option', { name: 'Coding' });
+    await screen.findByRole('option', { name: /Test Smart/ });
     await user.selectOptions(
-      screen.getByLabelText('This conversation'),
+      screen.getByLabelText('Model for this message'),
       'test-lite',
     );
-    await waitFor(() =>
-      expect(api.setConversationOverride).toHaveBeenCalledWith(
-        'conv-1',
-        'test-lite',
-      ),
-    );
-    expect(
-      await screen.findByText('Conversation: Test Lite'),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText('This conversation')).toHaveValue('test-lite');
-    expect(
-      screen.getByText(/This conversation: Test Lite/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('This message: Test Lite')).toBeInTheDocument();
 
-    await user.selectOptions(screen.getByLabelText('This conversation'), '');
-    await waitFor(() =>
-      expect(api.setConversationOverride).toHaveBeenLastCalledWith(
-        'conv-1',
-        null,
-      ),
+    await user.selectOptions(
+      screen.getByLabelText('Model for this message'),
+      '',
     );
     await waitFor(() =>
       expect(
-        screen.queryByText('Conversation: Test Lite'),
+        screen.queryByText('This message: Test Lite'),
       ).not.toBeInTheDocument(),
     );
   });

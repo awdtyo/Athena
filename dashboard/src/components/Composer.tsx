@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
+import type { ModelInfo } from '../api/types';
 import { SendIcon, StopIcon } from './Icons';
 
 interface ComposerProps {
@@ -23,6 +24,11 @@ interface ComposerProps {
   toolsEnabled?: boolean;
   /** Toggle tool calling for this session (component state, not persisted). */
   onToggleTools?: () => void;
+  /** Models available for the next message. */
+  models: ModelInfo[];
+  selectedModelKey: string | null;
+  onSelectModel: (modelKey: string | null) => void;
+  modelDisabled?: boolean;
 }
 
 export function Composer({
@@ -42,11 +48,16 @@ export function Composer({
   voiceActive = false,
   toolsEnabled = true,
   onToggleTools,
+  models,
+  selectedModelKey,
+  onSelectModel,
+  modelDisabled = false,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputId = useId();
   const hintId = useId();
   const toolsId = useId();
+  const modelId = useId();
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -133,6 +144,30 @@ export function Composer({
         />
         <div className="composer-controls">
           {voiceSlot}
+          <div className="model-select">
+            <label className="model-select-label" htmlFor={modelId}>
+              Model
+            </label>
+            <select
+              id={modelId}
+              value={selectedModelKey ?? ''}
+              onChange={(event) => onSelectModel(event.target.value || null)}
+              disabled={modelDisabled}
+              aria-label="Model for this message"
+              title="Model for this message"
+            >
+              <option value="">Active route</option>
+              {models.map((model) => (
+                <option
+                  key={model.key}
+                  value={model.key}
+                  disabled={!model.available && model.key !== selectedModelKey}
+                >
+                  {model.label} — {model.provider} / {model.model_id}
+                </option>
+              ))}
+            </select>
+          </div>
           {isStreaming ? (
             <button type="button" className="stop-button" onClick={onStop}>
               <StopIcon size={13} />

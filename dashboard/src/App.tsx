@@ -148,21 +148,10 @@ export function App({ api }: AppProps) {
     onCancel: app.cancelVoiceInput,
     onDismissError: app.dismissVoiceError,
   };
-  const routingProps = {
+  const chatRouting = {
     intelligence: app.intelligence,
-    intelligenceStatus: app.intelligenceStatus,
-    intelligenceError: app.intelligenceError,
-    selectedTaskCategory: app.selectedTaskCategory,
-    onSelectTaskCategory: app.setSelectedTaskCategory,
     temporaryModelKey: app.temporaryModelKey,
     onSelectTemporaryModel: app.selectTemporaryModel,
-    activeConversation: app.activeConversation,
-    isUpdatingConversationOverride: app.isUpdatingConversationOverride,
-    overrideError: app.overrideError,
-    onSetConversationOverride: (modelKey: string | null) => {
-      void app.updateConversationOverride(modelKey);
-    },
-    onOpenIntelligence: app.showIntelligence,
     isBusy: app.isStreaming || app.isStarting,
   };
 
@@ -510,7 +499,7 @@ export function App({ api }: AppProps) {
               canChat={app.canChat}
               unavailableReason={app.chatUnavailableReason}
               chatError={app.chatError}
-              routing={routingProps}
+              routing={chatRouting}
               voice={voiceProps}
               toolsEnabled={app.toolsEnabled}
               onToggleTools={app.toggleToolsEnabled}
@@ -543,7 +532,7 @@ export function App({ api }: AppProps) {
               isStreaming={app.isStreaming}
               isStarting={app.isStarting}
               chatError={app.chatError}
-              routing={routingProps}
+              routing={chatRouting}
               voice={voiceProps}
               toolsEnabled={app.toolsEnabled}
               onToggleTools={app.toggleToolsEnabled}
