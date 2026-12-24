@@ -40,6 +40,11 @@ _MODEL_UNAVAILABLE_RE = re.compile(
     r"unknown model|unsupported model|model has been (?:retired|removed)",
     re.IGNORECASE,
 )
+_MODEL_TIER_RE = re.compile(
+    r"tier[_ ]not[_ ]allowed|not available in your (?:subscription|plan|tier)|"
+    r"model[_ ]not[_ ]allowed|upgrade your (?:plan|subscription)",
+    re.IGNORECASE,
+)
 
 
 async def _read_error_body(response: httpx.Response) -> bytes:
@@ -118,6 +123,12 @@ def _classify_http_error(
     retry_after_header: str | None,
 ) -> Exception:
     terms = _safe_error_terms(body)
+    if status_code == 403 and (
+        _MODEL_TIER_RE.search(terms) or _MODEL_UNAVAILABLE_RE.search(terms)
+    ):
+        # Some providers (for example Mistral) return 403 when the key is
+        # valid but the chosen model is not included in the account's plan.
+        return ProviderModelUnavailableError()
     if status_code in {401, 403}:
         return ProviderAuthenticationError()
     if status_code == 429:

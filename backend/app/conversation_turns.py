@@ -1051,6 +1051,22 @@ class ConversationTurnService:
     ) -> Any:
         return await asyncio.wait_for(coroutine, timeout=timeout_seconds)
 
+    def _tool_timeout_seconds(self, tool_name: str, limits: Any) -> float:
+        """Per-tool timeout, extended for multi-step research.
+
+        The research pipeline enforces its own time budget and returns a
+        graceful error or partial result. Wrap it with a slightly larger
+        guard so the generic chat tool timeout does not kill it mid-flight.
+        """
+        base = float(limits.per_tool_timeout_seconds)
+        if tool_name != "web_research":
+            return base
+        budget = float(
+            getattr(self.settings, "research_time_budget_seconds", 60.0)
+        )
+        turn_cap = max(base, float(limits.turn_timeout_seconds))
+        return min(max(base, budget + 5.0), turn_cap)
+
     async def _handle_chat_tool_call(
         self,
         call: ToolCall,
@@ -1515,7 +1531,7 @@ class ConversationTurnService:
                         conversation_id=ctx.conversation_id,
                         message_id=ctx.user_message["id"],
                     ),
-                    float(limits.per_tool_timeout_seconds),
+                    self._tool_timeout_seconds(spec.name, limits),
                 )
             except asyncio.TimeoutError:
                 return (
@@ -1611,7 +1627,7 @@ class ConversationTurnService:
                     tool_service.execute_chat_auto_approved(
                         spec.name, validated
                     ),
-                    float(limits.per_tool_timeout_seconds),
+                    self._tool_timeout_seconds(spec.name, limits),
                 )
             except asyncio.TimeoutError:
                 return (

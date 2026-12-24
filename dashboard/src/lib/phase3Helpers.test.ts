@@ -70,6 +70,11 @@ describe('smart input triggers', () => {
     expect(templated.caret).toBe('Add a task:'.length);
   });
 
+  it('does not treat a slash command appended to a sentence as a command', () => {
+    const value = 'idk brainstorm more /res';
+    expect(findSmartInputTrigger(value, value.length)).toBeNull();
+  });
+
   it('offers @mentions and ignores tokens inside words', () => {
     const mention = findSmartInputTrigger('check @gm', 9);
     expect(mention?.mode).toBe('mention');

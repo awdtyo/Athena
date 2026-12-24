@@ -71,7 +71,7 @@ def default_identity_config() -> IdentityConfig:
         ],
         style=IdentityStyle(
             tone="natural and conversational",
-            default_length="concise by default; expand only when the task needs detail",
+            default_length="match depth to the request; be brief for simple questions and detailed when the task needs it, without padding",
             wit="subtle and occasional, never distracting",
             directness=(
                 "honest and non-sycophantic; do not flatter or agree merely to please"

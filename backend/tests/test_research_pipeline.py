@@ -542,3 +542,84 @@ def test_chat_web_research_is_auto_approved_and_persists_sources(tmp_path):
         assert direct["tool"] == "web_research"
         assert direct["result"]["answer"] == "Grounded answer [S1]."
         assert direct["result"]["sources"][0]["provider"] == "fake-search"
+
+
+def test_chat_web_research_timeout_respects_research_budget(tmp_path):
+    class SlowSearchProvider(FakeSearchProvider):
+        async def search(self, query: str, *, max_results: int = 5):
+            await asyncio.sleep(0.2)
+            return await super().search(query, max_results=max_results)
+
+    policy_path = tmp_path / "tool_policy.yaml"
+    policy_path.write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "auto_approve:",
+                "  - web_search",
+                "  - read_webpage",
+                "  - web_research",
+                "limits:",
+                "  max_tool_calls_per_turn: 6",
+                "  max_model_round_trips_per_turn: 5",
+                "  max_web_searches_per_turn: 3",
+                "  max_web_searches_per_day: 20",
+                "  per_tool_timeout_seconds: 0.05",
+                "  turn_timeout_seconds: 10",
+                "  max_tool_result_chars: 8000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    provider = MockProvider(
+        chunks=["Grounded answer [S1]."],
+        responses=[
+            [
+                ToolCallEvent(
+                    ToolCall(
+                        id="call_research",
+                        name="web_research",
+                        arguments=json.dumps(
+                            {"question": "What is synthetic beta?", "mode": "quick"}
+                        ),
+                    )
+                )
+            ],
+            [TextDelta("Research complete.")],
+        ],
+    )
+    searcher = SlowSearchProvider(
+        results=[_result("https://example.org/slow", "Slow")]
+    )
+    with phase6_client(
+        tmp_path,
+        settings_overrides={
+            "tool_policy_file": policy_path,
+            "research_time_budget_seconds": 1.0,
+        },
+        provider=provider,
+        search_provider=searcher,
+        web_fetcher=_pages("https://example.org/slow"),
+    ) as client:
+        conversation = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        response = client.post(
+            f"/conversations/{conversation}/messages",
+            json={"content": "research synthetic beta", "stream": False},
+        )
+        assert response.status_code == 200
+        assistant = response.json()["assistant_message"]
+        assert assistant["content"] == "Research complete."
+        assert assistant["status"] == "complete"
+        tool_messages = [
+            message
+            for message in provider.calls[-1]["messages"]
+            if message["role"] == "tool"
+        ]
+        assert len(tool_messages) == 1
+        payload = json.loads(
+            tool_messages[0]["content"][len("<tool_result>") : -len("</tool_result>")]
+        )
+        assert payload["tool"] == "web_research"
+        assert payload["result"]["answer"] == "Grounded answer [S1]."

@@ -125,6 +125,9 @@ export function findSmartInputTrigger(value: string, caret: number): SmartInputT
   if (start > 0 && !isWhitespace(value[start - 1])) {
     return null;
   }
+  if (marker === '/' && value.slice(0, start).trim().length > 0) {
+    return null;
+  }
   let end = caret;
   while (end < value.length && !isWhitespace(value[end])) {
     end += 1;

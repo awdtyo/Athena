@@ -31,6 +31,11 @@ _SUMMARY_RE = re.compile(
     r"\b(summarize|summarise|tl;?dr|key points|shorten|condense|brief me)\b",
     re.IGNORECASE,
 )
+# A bare trailing "Research:" (for example from an accidentally appended slash
+# template) is a placeholder, not a research request.
+_TRAILING_RESEARCH_MARKER_RE = re.compile(
+    r"(?:^|\s)research:\s*$", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -49,18 +54,19 @@ class RouteHint:
 def analyze_message(content: str, *, attachments: int = 0) -> RouteHint:
     """Classify a message into an existing task category and size hint."""
     text = (content or "").strip()
+    routing_text = _TRAILING_RESEARCH_MARKER_RE.sub("", text).strip()
     signals: list[str] = []
     if attachments > 0:
         signals.append("attachments")
-    if _CODE_RE.search(text):
+    if _CODE_RE.search(routing_text):
         signals.append("code")
-    if _MATH_RE.search(text):
+    if _MATH_RE.search(routing_text):
         signals.append("math_or_reasoning")
-    if _RESEARCH_RE.search(text):
+    if _RESEARCH_RE.search(routing_text):
         signals.append("research")
-    if _TOOL_RE.search(text):
+    if _TOOL_RE.search(routing_text):
         signals.append("tool_intent")
-    if _SUMMARY_RE.search(text):
+    if _SUMMARY_RE.search(routing_text):
         signals.append("summarization")
     if len(text) > 700:
         signals.append("long_message")

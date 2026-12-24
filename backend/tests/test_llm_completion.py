@@ -102,6 +102,18 @@ def _consume_error(provider: OpenAICompatibleProvider) -> Exception:
         (401, {"error": {"message": "bad key"}}, {}, ProviderAuthenticationError, 502),
         (403, {"error": {"message": "forbidden"}}, {}, ProviderAuthenticationError, 502),
         (
+            403,
+            {
+                "error": {
+                    "message": "This model is not available in your subscription tier",
+                    "type": "tier_not_allowed",
+                }
+            },
+            {},
+            ProviderModelUnavailableError,
+            503,
+        ),
+        (
             429,
             {"error": {"message": "slow down"}},
             {"Retry-After": "7"},

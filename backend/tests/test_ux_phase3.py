@@ -100,6 +100,14 @@ def test_routing_heuristics_map_signals_to_existing_categories() -> None:
     research = analyze_message("Research the latest studies on sleep")
     assert research.task_category == "research_analysis"
 
+    bare_marker = analyze_message("idk brainstorm more Research:")
+    assert bare_marker.task_category == "everyday_conversation"
+    assert "research" not in bare_marker.signals
+    assert (
+        analyze_message("Research: avengers criticism").task_category
+        == "research_analysis"
+    )
+
     tool = analyze_message("Remind me to call the dentist tomorrow")
     assert tool.task_category == "tool_action_planning"
     assert tool.route_size == "small"
@@ -260,6 +268,8 @@ def test_style_notes_are_bounded_and_delimited_in_prompt() -> None:
         raise AssertionError("suppression note should be rejected")
 
     assert "athena-questions" in DEFAULT_STYLE_INSTRUCTIONS
+    assert "match depth to the request" in DEFAULT_STYLE_INSTRUCTIONS
+    assert "be concise and direct by default" not in DEFAULT_STYLE_INSTRUCTIONS
 
     messages = build_llm_messages(
         identity_prompt="Identity prompt.",
