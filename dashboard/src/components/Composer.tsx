@@ -34,8 +34,10 @@ interface ComposerProps {
   toolsEnabled?: boolean;
   /** Toggle tool calling for this session (component state, not persisted). */
   onToggleTools?: () => void;
-  /** Models available for the next message. */
+  /** Models available for the conversation. */
   models: ModelInfo[];
+  /** Display names for connections/providers referenced by models. */
+  providerLabels?: Record<string, string>;
   selectedModelKey: string | null;
   onSelectModel: (modelKey: string | null) => void;
   modelDisabled?: boolean;
@@ -68,6 +70,7 @@ export function Composer({
   toolsEnabled = true,
   onToggleTools,
   models,
+  providerLabels,
   selectedModelKey,
   onSelectModel,
   modelDisabled = false,
@@ -400,8 +403,8 @@ export function Composer({
               value={selectedModelKey ?? ''}
               onChange={(event) => onSelectModel(event.target.value || null)}
               disabled={modelDisabled}
-              aria-label="Model for this message"
-              title="Model for this message"
+              aria-label="Model for this conversation"
+              title="Model for this conversation"
             >
               <option value="">Active route</option>
               {models.map((model) => (
@@ -410,7 +413,8 @@ export function Composer({
                   value={model.key}
                   disabled={!model.available && model.key !== selectedModelKey}
                 >
-                  {model.label} — {model.provider} / {model.model_id}
+                  {model.label} — {providerLabels?.[model.provider] ?? model.provider} /{' '}
+                  {model.model_id}
                 </option>
               ))}
             </select>

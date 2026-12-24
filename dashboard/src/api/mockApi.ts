@@ -17,10 +17,16 @@ import type {
   Conversation,
   DevicesResponse,
   CreateConversationOptions,
+  CustomProviderConnectionCreateInput,
+  CustomProviderConnectionInfo,
+  CustomProviderConnectionUpdateInput,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
   CustomProviderInput,
+  CustomProviderModelInfo,
+  CustomProviderModelUpdateInput,
+  CustomProviderModelsAddInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
   DocumentColumnDescription,
@@ -1075,7 +1081,11 @@ export class MockAthenaApi implements AthenaApi {
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
   private routingUpdatedAt: string | null = null;
-  private customProvider: CustomProviderInfo | null = null;
+  private customConnections: CustomProviderConnectionInfo[] = [];
+  private customModels: CustomProviderModelInfo[] = [];
+  private customConnectionKeys = new Map<string, string>();
+  private customConnectionSequence = 0;
+  private customModelSequence = 0;
   private sequence = 0;
   private memorySequence = 0;
   private historySequence = 0;
@@ -1211,12 +1221,12 @@ export class MockAthenaApi implements AthenaApi {
         warnings: ['Disabled in demo data to preview unavailable model handling.'],
       },
     ];
-    if (this.customProvider?.configured) {
+    for (const connection of this.customConnections) {
       providers.push({
-        id: this.customProvider.provider_id,
-        label: this.customProvider.label ?? 'Custom OpenAI-compatible provider',
+        id: connection.id,
+        label: connection.name,
         adapter: 'openai_compatible',
-        base_url: this.customProvider.base_url ?? '',
+        base_url: connection.base_url,
         enabled: true,
         configured: true,
         data_policy: 'Custom endpoint configured by the user (demo placeholder).',
@@ -1282,21 +1292,21 @@ export class MockAthenaApi implements AthenaApi {
         health: this.healthFor('demo-optional'),
       },
     ];
-    if (this.customProvider?.configured) {
+    for (const customModel of this.customModels) {
       const capabilities = ['text', 'streaming'];
-      if (this.customProvider.supports_tool_calling) {
+      if (customModel.supports_tool_calling) {
         capabilities.push('tool_calling');
       }
       models.push({
         ...base,
-        key: this.customProvider.model_key,
-        provider: this.customProvider.provider_id,
-        model_id: this.customProvider.model_id ?? '',
-        label: this.customProvider.label ?? 'Custom model',
+        key: customModel.key,
+        provider: customModel.connection_id,
+        model_id: customModel.model_id,
+        label: customModel.label,
         description: 'Custom OpenAI-compatible endpoint configured in demo mode.',
         billing: 'custom',
         priority: 0,
-        timeout_seconds: this.customProvider.timeout_seconds ?? 30,
+        timeout_seconds: customModel.timeout_seconds,
         capabilities,
         warnings: [
           'Custom provider is opt-in only and is never used for automatic routing until you explicitly select it.',
@@ -1305,7 +1315,7 @@ export class MockAthenaApi implements AthenaApi {
         configured: true,
         available: true,
         availability_reason: null,
-        health: this.healthFor(this.customProvider.model_key),
+        health: this.healthFor(customModel.key),
       });
     }
     return models;
@@ -1325,7 +1335,7 @@ export class MockAthenaApi implements AthenaApi {
         .filter(
           (model) =>
             model.tasks.includes(taskCategory) &&
-            model.key !== 'custom-openai',
+            model.billing !== 'custom',
         )
         .sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key))
         .map((model) => model.key);
@@ -2972,6 +2982,8 @@ export class MockAthenaApi implements AthenaApi {
     return {
       configured: false,
       provider_id: 'custom-openai',
+      connections: [],
+      models: [],
       model_key: 'custom-openai',
       label: null,
       base_url: null,
@@ -2980,6 +2992,39 @@ export class MockAthenaApi implements AthenaApi {
       supports_tool_calling: false,
       api_key_configured: false,
       updated_at: null,
+    };
+  }
+
+  private customProviderSnapshot(): CustomProviderInfo {
+    if (this.customConnections.length === 0 && this.customModels.length === 0) {
+      return this.emptyCustomProviderInfo();
+    }
+    const connections = this.customConnections.map((connection) => ({
+      ...connection,
+      model_count: this.customModels.filter(
+        (model) => model.connection_id === connection.id,
+      ).length,
+    }));
+    const models = this.customModels.map((model) => ({ ...model }));
+    const primaryModel = models[0] ?? null;
+    const primaryConnection =
+      connections.find(
+        (connection) => connection.id === primaryModel?.connection_id,
+      ) ?? connections[0] ?? null;
+    const timestamps = [...connections, ...models].map((item) => item.updated_at);
+    return {
+      configured: connections.length > 0 || models.length > 0,
+      provider_id: 'custom-openai',
+      connections,
+      models,
+      model_key: primaryModel?.key ?? 'custom-openai',
+      label: primaryModel?.label ?? null,
+      base_url: primaryConnection?.base_url ?? null,
+      model_id: primaryModel?.model_id ?? null,
+      timeout_seconds: primaryModel?.timeout_seconds ?? null,
+      supports_tool_calling: primaryModel?.supports_tool_calling ?? false,
+      api_key_configured: connections.length > 0,
+      updated_at: timestamps.length > 0 ? timestamps.sort().at(-1) ?? null : null,
     };
   }
 
@@ -3012,13 +3057,247 @@ export class MockAthenaApi implements AthenaApi {
     return trimmed;
   }
 
+  private normalizeMockModelId(value: string): string {
+    const modelId = value.trim();
+    if (!modelId || /\s/.test(modelId)) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_custom_provider',
+        message: 'Model ID must be a non-empty value without whitespace.',
+      });
+    }
+    return modelId;
+  }
+
+  private normalizeMockTimeout(value: number | undefined): number {
+    const timeout = value ?? 30;
+    if (!Number.isFinite(timeout) || timeout < 1 || timeout > 600) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_custom_provider',
+        message: 'Timeout must be between 1 and 600 seconds.',
+      });
+    }
+    return timeout;
+  }
+
+  private cleanupCustomRemovedKeys(keys: string[]): void {
+    if (keys.length === 0) {
+      return;
+    }
+    const removed = new Set(keys);
+    for (const key of keys) {
+      this.modelHealth.delete(key);
+    }
+    for (const [category, routeKeys] of [...this.customTaskRoutes.entries()]) {
+      const filtered = routeKeys.filter((key) => !removed.has(key));
+      if (filtered.length === 0) {
+        this.customTaskRoutes.delete(category);
+      } else {
+        this.customTaskRoutes.set(category, filtered);
+      }
+    }
+    if (this.manualModelKey && removed.has(this.manualModelKey)) {
+      this.manualModelKey = null;
+      this.routingMode = 'auto';
+      this.routingUpdatedAt = this.now().toISOString();
+    }
+    for (const conversation of this.conversations.values()) {
+      if (
+        conversation.override_model_key &&
+        removed.has(conversation.override_model_key)
+      ) {
+        conversation.override_model_key = null;
+        conversation.updated_at = this.now().toISOString();
+      }
+    }
+  }
+
+  private requireMockConnection(
+    connectionId: string,
+  ): CustomProviderConnectionInfo {
+    const connection = this.customConnections.find(
+      (item) => item.id === connectionId,
+    );
+    if (!connection) {
+      throw new ApiError({
+        status: 404,
+        code: 'custom_connection_not_found',
+        message: 'Custom connection not found.',
+      });
+    }
+    return connection;
+  }
+
   async getCustomProvider(
     options: RequestOptions = {},
   ): Promise<CustomProviderInfo> {
     await abortableDelay(this.latencyMs, options.signal);
-    return this.customProvider
-      ? { ...this.customProvider }
-      : this.emptyCustomProviderInfo();
+    return this.customProviderSnapshot();
+  }
+
+  async createCustomProviderConnection(
+    input: CustomProviderConnectionCreateInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const baseUrl = this.normalizeMockCustomBaseUrl(input.base_url);
+    const apiKey = input.api_key.trim();
+    if (!apiKey) {
+      throw new ApiError({
+        status: 422,
+        code: 'api_key_required',
+        message: 'Enter an API key for this connection.',
+      });
+    }
+    const nowIso = this.now().toISOString();
+    const id = `custom-openai-mock-${++this.customConnectionSequence}`;
+    const name =
+      input.name?.trim() || new URL(baseUrl).hostname || 'Custom connection';
+    this.customConnections.push({
+      id,
+      name,
+      base_url: baseUrl,
+      api_key_configured: true,
+      model_count: 0,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    this.customConnectionKeys.set(id, apiKey);
+    return this.customProviderSnapshot();
+  }
+
+  async updateCustomProviderConnection(
+    connectionId: string,
+    input: CustomProviderConnectionUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const connection = this.requireMockConnection(connectionId);
+    const baseUrl =
+      input.base_url !== undefined
+        ? this.normalizeMockCustomBaseUrl(input.base_url)
+        : connection.base_url;
+    const name =
+      input.name !== undefined
+        ? input.name.trim() || new URL(baseUrl).hostname || connection.name
+        : connection.name;
+    connection.base_url = baseUrl;
+    connection.name = name;
+    connection.updated_at = this.now().toISOString();
+    if (input.api_key !== undefined && input.api_key.trim() !== '') {
+      this.customConnectionKeys.set(connectionId, input.api_key.trim());
+    }
+    return this.customProviderSnapshot();
+  }
+
+  async removeCustomProviderConnection(
+    connectionId: string,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.requireMockConnection(connectionId);
+    const removedKeys = this.customModels
+      .filter((model) => model.connection_id === connectionId)
+      .map((model) => model.key);
+    this.customConnections = this.customConnections.filter(
+      (item) => item.id !== connectionId,
+    );
+    this.customModels = this.customModels.filter(
+      (model) => model.connection_id !== connectionId,
+    );
+    this.customConnectionKeys.delete(connectionId);
+    this.cleanupCustomRemovedKeys(removedKeys);
+    return this.customProviderSnapshot();
+  }
+
+  async addCustomProviderModels(
+    connectionId: string,
+    input: CustomProviderModelsAddInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.requireMockConnection(connectionId);
+    const timeout = this.normalizeMockTimeout(input.timeout_seconds);
+    const nowIso = this.now().toISOString();
+    const existing = new Set(
+      this.customModels
+        .filter((model) => model.connection_id === connectionId)
+        .map((model) => model.model_id),
+    );
+    const added: CustomProviderModelInfo[] = [];
+    for (const rawModelId of input.model_ids) {
+      const modelId = this.normalizeMockModelId(rawModelId);
+      if (existing.has(modelId)) {
+        throw new ApiError({
+          status: 422,
+          code: 'model_already_configured',
+          message: `Model ${modelId} is already configured on this connection.`,
+        });
+      }
+      existing.add(modelId);
+      const key = `custom-mock-${++this.customModelSequence}`;
+      const record: CustomProviderModelInfo = {
+        key,
+        connection_id: connectionId,
+        model_id: modelId,
+        label: modelId,
+        timeout_seconds: timeout,
+        supports_tool_calling: input.supports_tool_calling ?? false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      added.push(record);
+      this.modelHealth.set(key, unknownHealth(key));
+    }
+    this.customModels.push(...added);
+    return this.customProviderSnapshot();
+  }
+
+  async updateCustomProviderModel(
+    modelKey: string,
+    input: CustomProviderModelUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const model = this.customModels.find((item) => item.key === modelKey);
+    if (!model) {
+      throw new ApiError({
+        status: 404,
+        code: 'custom_model_not_found',
+        message: 'Custom model not found.',
+      });
+    }
+    if (input.label !== undefined) {
+      model.label = input.label.trim() || model.model_id;
+    }
+    if (input.timeout_seconds !== undefined) {
+      model.timeout_seconds = this.normalizeMockTimeout(input.timeout_seconds);
+    }
+    if (input.supports_tool_calling !== undefined) {
+      model.supports_tool_calling = input.supports_tool_calling;
+    }
+    model.updated_at = this.now().toISOString();
+    return this.customProviderSnapshot();
+  }
+
+  async removeCustomProviderModel(
+    modelKey: string,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.customModels.some((item) => item.key === modelKey)) {
+      throw new ApiError({
+        status: 404,
+        code: 'custom_model_not_found',
+        message: 'Custom model not found.',
+      });
+    }
+    this.customModels = this.customModels.filter(
+      (item) => item.key !== modelKey,
+    );
+    this.cleanupCustomRemovedKeys([modelKey]);
+    return this.customProviderSnapshot();
   }
 
   async saveCustomProvider(
@@ -3027,20 +3306,17 @@ export class MockAthenaApi implements AthenaApi {
   ): Promise<CustomProviderInfo> {
     await abortableDelay(this.latencyMs, options.signal);
     const baseUrl = this.normalizeMockCustomBaseUrl(input.base_url);
-    const modelId = input.model_id.trim();
-    if (!modelId || /\s/.test(modelId)) {
-      throw new ApiError({
-        status: 422,
-        code: 'invalid_custom_provider',
-        message: 'Model ID must be a non-empty value without whitespace.',
-      });
-    }
-    const apiKey = input.api_key?.trim() ?? '';
+    const modelId = this.normalizeMockModelId(input.model_id);
+    const timeout = this.normalizeMockTimeout(input.timeout_seconds);
+    const explicitKey = input.api_key?.trim() ?? '';
+    let connection = this.customConnections.find(
+      (item) => item.id === 'custom-openai',
+    );
     const reusingSavedKey =
-      this.customProvider?.configured === true &&
-      this.customProvider.api_key_configured &&
-      this.customProvider.base_url === baseUrl;
-    if (!apiKey && !reusingSavedKey) {
+      connection !== undefined &&
+      this.customConnectionKeys.get(connection.id) !== undefined &&
+      connection.base_url === baseUrl;
+    if (!explicitKey && !reusingSavedKey) {
       throw new ApiError({
         status: 422,
         code: 'api_key_required',
@@ -3048,52 +3324,62 @@ export class MockAthenaApi implements AthenaApi {
           'Enter an API key. A saved key is reused only when the base URL is unchanged.',
       });
     }
-    const timeout = input.timeout_seconds ?? 30;
-    if (!Number.isFinite(timeout) || timeout < 1 || timeout > 600) {
-      throw new ApiError({
-        status: 422,
-        code: 'invalid_custom_provider',
-        message: 'Timeout must be between 1 and 600 seconds.',
-      });
+    const nowIso = this.now().toISOString();
+    if (!connection) {
+      connection = {
+        id: 'custom-openai',
+        name: new URL(baseUrl).hostname || 'Custom connection',
+        base_url: baseUrl,
+        api_key_configured: true,
+        model_count: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      this.customConnections.push(connection);
+    } else {
+      connection.base_url = baseUrl;
+      connection.updated_at = nowIso;
     }
+    this.customConnectionKeys.set(
+      connection.id,
+      explicitKey || this.customConnectionKeys.get(connection.id) || '',
+    );
     const label = input.label?.trim() || modelId;
-    this.customProvider = {
-      configured: true,
-      provider_id: 'custom-openai',
-      model_key: 'custom-openai',
-      label,
-      base_url: baseUrl,
-      model_id: modelId,
-      timeout_seconds: timeout,
-      supports_tool_calling: input.supports_tool_calling ?? false,
-      api_key_configured: true,
-      updated_at: this.now().toISOString(),
-    };
-    if (!this.modelHealth.has('custom-openai')) {
+    const existingModel = this.customModels.find(
+      (item) => item.key === 'custom-openai',
+    );
+    if (existingModel) {
+      existingModel.connection_id = connection.id;
+      existingModel.model_id = modelId;
+      existingModel.label = label;
+      existingModel.timeout_seconds = timeout;
+      existingModel.supports_tool_calling = input.supports_tool_calling ?? false;
+      existingModel.updated_at = nowIso;
+    } else {
+      this.customModels.push({
+        key: 'custom-openai',
+        connection_id: connection.id,
+        model_id: modelId,
+        label,
+        timeout_seconds: timeout,
+        supports_tool_calling: input.supports_tool_calling ?? false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
       this.modelHealth.set('custom-openai', unknownHealth('custom-openai'));
     }
-    return { ...this.customProvider };
+    return this.customProviderSnapshot();
   }
 
   async removeCustomProvider(
     options: RequestOptions = {},
   ): Promise<CustomProviderInfo> {
     await abortableDelay(this.latencyMs, options.signal);
-    this.customProvider = null;
-    this.modelHealth.delete('custom-openai');
-    for (const [category, keys] of [...this.customTaskRoutes.entries()]) {
-      const filtered = keys.filter((key) => key !== 'custom-openai');
-      if (filtered.length === 0) {
-        this.customTaskRoutes.delete(category);
-      } else {
-        this.customTaskRoutes.set(category, filtered);
-      }
-    }
-    if (this.manualModelKey === 'custom-openai') {
-      this.manualModelKey = null;
-      this.routingMode = 'auto';
-      this.routingUpdatedAt = this.now().toISOString();
-    }
+    const removedKeys = this.customModels.map((model) => model.key);
+    this.customConnections = [];
+    this.customModels = [];
+    this.customConnectionKeys.clear();
+    this.cleanupCustomRemovedKeys(removedKeys);
     return this.emptyCustomProviderInfo();
   }
 
@@ -3103,12 +3389,25 @@ export class MockAthenaApi implements AthenaApi {
   ): Promise<CustomProviderFetchModelsResponse> {
     await abortableDelay(this.latencyMs, options.signal);
     const baseUrl = this.normalizeMockCustomBaseUrl(input.base_url);
-    const apiKey = input.api_key?.trim() ?? '';
-    const reusingSavedKey =
-      this.customProvider?.configured === true &&
-      this.customProvider.api_key_configured &&
-      this.customProvider.base_url === baseUrl;
-    if (!apiKey && !reusingSavedKey) {
+    const explicitKey = input.api_key?.trim() ?? '';
+    let savedKey: string | undefined;
+    if (input.connection_id) {
+      const connection = this.customConnections.find(
+        (item) =>
+          item.id === input.connection_id && item.base_url === baseUrl,
+      );
+      if (connection) {
+        savedKey = this.customConnectionKeys.get(connection.id);
+      }
+    } else {
+      const connection = this.customConnections.find(
+        (item) => item.base_url === baseUrl,
+      );
+      if (connection) {
+        savedKey = this.customConnectionKeys.get(connection.id);
+      }
+    }
+    if (!explicitKey && !savedKey) {
       throw new ApiError({
         status: 422,
         code: 'api_key_required',

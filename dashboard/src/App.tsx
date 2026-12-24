@@ -358,9 +358,13 @@ export function App({ api, apiBaseUrl }: AppProps) {
   };
   const chatRouting = {
     intelligence: app.intelligence,
-    temporaryModelKey: app.temporaryModelKey,
-    onSelectTemporaryModel: app.selectTemporaryModel,
+    selectedModelKey: app.selectedModelKey,
+    onSelectModel: (modelKey: string | null) => {
+      void app.selectConversationModel(modelKey);
+    },
     isBusy: app.isStreaming || app.isStarting,
+    isUpdatingModel: app.isUpdatingConversationOverride,
+    overrideError: app.overrideError,
   };
 
   return (
@@ -430,7 +434,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
           readiness={app.readiness}
           intelligence={app.intelligence}
           activeConversation={app.activeConversation}
-          temporaryModelKey={app.temporaryModelKey}
+          pendingModelKey={
+            app.activeConversationId ? null : app.pendingModelKey
+          }
           sidebarOpen={app.sidebarOpen}
           theme={resolvedTheme}
           onOpenSidebar={app.openSidebar}
@@ -912,8 +918,12 @@ export function App({ api, apiBaseUrl }: AppProps) {
               customProviderError={app.customProviderError}
               isSavingCustomProvider={app.isSavingCustomProvider}
               isFetchingCustomModels={app.isFetchingCustomModels}
-              onSaveCustomProvider={app.saveCustomProvider}
-              onRemoveCustomProvider={app.removeCustomProvider}
+              onCreateCustomProviderConnection={app.createCustomProviderConnection}
+              onUpdateCustomProviderConnection={app.updateCustomProviderConnection}
+              onRemoveCustomProviderConnection={app.removeCustomProviderConnection}
+              onAddCustomProviderModels={app.addCustomProviderModels}
+              onUpdateCustomProviderModel={app.updateCustomProviderModel}
+              onRemoveCustomProviderModel={app.removeCustomProviderModel}
               onFetchCustomProviderModels={app.fetchCustomProviderModels}
               onRefreshCustomProvider={app.retryCustomProvider}
               onClearCustomProviderError={app.clearCustomProviderError}

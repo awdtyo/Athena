@@ -219,12 +219,13 @@ def create_app(
         )
         model_router.custom_provider_transport = custom_provider_transport
         app.state.model_router = model_router
-        custom_record = custom_provider_store.load()
-        if custom_record is not None:
+        custom_config = custom_provider_store.load()
+        if custom_config is not None:
             if registry is not None:
-                model_router.apply_custom_provider(custom_record)
+                model_router.apply_custom_provider_config(custom_config)
             else:
-                register_secret(custom_record.api_key)
+                for connection in custom_config.connections:
+                    register_secret(connection.api_key)
         app.state.model_registry = model_router.registry
         app.state.providers = model_router.providers
         app.state.provider = (

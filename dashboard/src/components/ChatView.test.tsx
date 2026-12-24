@@ -29,8 +29,8 @@ const baseProps = {
   chatError: null,
   routing: {
     intelligence: null,
-    temporaryModelKey: null,
-    onSelectTemporaryModel: () => {},
+    selectedModelKey: null,
+    onSelectModel: () => {},
     isBusy: false,
   },
   voice,

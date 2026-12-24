@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { DashboardMode, IntelligenceResponse, ToolApproval } from '../api/types';
 import type { ChatErrorState } from '../hooks/useAthenaApp';
 import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
-import { ShieldIcon, SparkIcon } from './Icons';
+import { AlertIcon, ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
 import type { PendingImageAttachment } from '../lib/imageAttach';
 import { LANDING_COPY } from '../lib/copy';
@@ -16,9 +16,11 @@ import {
 
 interface ChatRouting {
   intelligence: IntelligenceResponse | null;
-  temporaryModelKey: string | null;
-  onSelectTemporaryModel: (modelKey: string | null) => void;
+  selectedModelKey: string | null;
+  onSelectModel: (modelKey: string | null) => void;
   isBusy: boolean;
+  isUpdatingModel?: boolean;
+  overrideError?: string | null;
 }
 
 const STARTERS = [
@@ -107,6 +109,16 @@ export function ChatLanding({
 }: ChatLandingProps) {
   const [starterFocus, setStarterFocus] = useState(0);
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
+  const providerLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        (routing.intelligence?.registry.providers ?? []).map((provider) => [
+          provider.id,
+          provider.label,
+        ]),
+      ),
+    [routing.intelligence],
+  );
 
   const handleSend = (content: string) => {
     onDraftChange('');
@@ -132,6 +144,15 @@ export function ChatLanding({
         </div>
 
         <div className="landing-composer">
+          {routing.overrideError && (
+            <div className="chat-error" role="alert">
+              <AlertIcon size={18} />
+              <div className="chat-error-copy">
+                <strong>Could not update conversation model</strong>
+                <p>{routing.overrideError}</p>
+              </div>
+            </div>
+          )}
           {chatError && (
             <ChatErrorBanner
               error={chatError}
@@ -167,9 +188,15 @@ export function ChatLanding({
             toolsEnabled={toolsEnabled}
             onToggleTools={onToggleTools}
             models={routing.intelligence?.registry.models ?? []}
-            selectedModelKey={routing.temporaryModelKey}
-            onSelectModel={routing.onSelectTemporaryModel}
-            modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
+            providerLabels={providerLabels}
+            selectedModelKey={routing.selectedModelKey}
+            onSelectModel={routing.onSelectModel}
+            modelDisabled={
+              !canChat ||
+              !routing.intelligence ||
+              routing.isBusy ||
+              routing.isUpdatingModel === true
+            }
             onNavigate={onNavigate}
             pendingImages={pendingImages}
             onAddImages={onAddImages}

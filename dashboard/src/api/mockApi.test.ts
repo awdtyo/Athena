@@ -604,4 +604,249 @@ describe('MockAthenaApi', () => {
     ).rejects.toMatchObject({ status: 422, code: 'invalid_task_category' });
   });
 
+  it('manages multiple custom connections and models and cleans removed model references', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+    const conversation = await api.createConversation();
+
+    const first = await api.createCustomProviderConnection({
+      name: 'Synthetic One',
+      base_url: 'https://one.example.invalid/v1',
+      api_key: 'synthetic-one-key',
+    });
+    const connectionA = first.connections?.[0];
+    expect(connectionA).toBeDefined();
+    if (!connectionA) return;
+    expect(JSON.stringify(first)).not.toContain('synthetic-one-key');
+    expect(first.connections).toHaveLength(1);
+    expect(first.connections?.[0]).toMatchObject({
+      name: 'Synthetic One',
+      base_url: 'https://one.example.invalid/v1',
+      api_key_configured: true,
+      model_count: 0,
+    });
+
+    await expect(
+      api.createCustomProviderConnection({
+        base_url: 'https://two.example.invalid/v1',
+        api_key: '   ',
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'api_key_required' });
+    const second = await api.createCustomProviderConnection({
+      name: 'Synthetic Two',
+      base_url: 'https://two.example.invalid/v1',
+      api_key: 'synthetic-two-key',
+    });
+    const connectionB = second.connections?.find(
+      (connection) => connection.id !== connectionA.id,
+    );
+    expect(connectionB).toBeDefined();
+
+    const afterAdd = await api.addCustomProviderModels(connectionA.id, {
+      model_ids: ['model-a', 'model-b'],
+      timeout_seconds: 45,
+      supports_tool_calling: true,
+    });
+    expect(afterAdd.connections?.find((c) => c.id === connectionA.id)).toMatchObject({
+      model_count: 2,
+    });
+    const modelsA = (afterAdd.models ?? []).filter(
+      (model) => model.connection_id === connectionA.id,
+    );
+    expect(modelsA).toHaveLength(2);
+    expect(modelsA.every((model) => model.timeout_seconds === 45)).toBe(true);
+    expect(modelsA.every((model) => model.supports_tool_calling)).toBe(true);
+    expect(JSON.stringify(afterAdd)).not.toContain('synthetic-two-key');
+    const modelA = modelsA.find((model) => model.model_id === 'model-a');
+    expect(modelA).toBeDefined();
+    if (!modelA) return;
+
+    await expect(
+      api.addCustomProviderModels(connectionA.id, {
+        model_ids: ['model-a'],
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'model_already_configured',
+    });
+    await expect(
+      api.fetchCustomProviderModels({
+        base_url: 'https://one.example.invalid/v1',
+        connection_id: connectionA.id,
+      }),
+    ).resolves.toEqual({
+      models: ['synthetic-custom-model', 'synthetic-custom-model-fast'],
+    });
+    await expect(
+      api.fetchCustomProviderModels({
+        base_url: 'https://changed.example.invalid/v1',
+        connection_id: connectionA.id,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'api_key_required' });
+    await expect(
+      api.fetchCustomProviderModels({
+        base_url: 'https://changed.example.invalid/v1',
+        connection_id: connectionA.id,
+        api_key: 'synthetic-new-key',
+      }),
+    ).resolves.toEqual({
+      models: ['synthetic-custom-model', 'synthetic-custom-model-fast'],
+    });
+
+    const renamed = await api.updateCustomProviderConnection(connectionA.id, {
+      name: 'Renamed One',
+    });
+    expect(renamed.connections?.find((c) => c.id === connectionA.id)).toMatchObject({
+      name: 'Renamed One',
+      base_url: 'https://one.example.invalid/v1',
+    });
+    await expect(
+      api.fetchCustomProviderModels({
+        base_url: 'https://one.example.invalid/v1',
+        connection_id: connectionA.id,
+      }),
+    ).resolves.toBeDefined();
+
+    const updatedModel = await api.updateCustomProviderModel(modelA.key, {
+      label: 'Model A Label',
+      timeout_seconds: 60,
+      supports_tool_calling: false,
+    });
+    expect(
+      updatedModel.models?.find((model) => model.key === modelA.key),
+    ).toMatchObject({
+      label: 'Model A Label',
+      timeout_seconds: 60,
+      supports_tool_calling: false,
+    });
+
+    await api.setRoutingMode('manual', modelA.key);
+    await api.setTaskRoute('coding', [modelA.key]);
+    await api.setConversationOverride(conversation.id, modelA.key);
+
+    const afterRemoveModel = await api.removeCustomProviderModel(modelA.key);
+    expect(
+      afterRemoveModel.models?.some((model) => model.key === modelA.key),
+    ).toBe(false);
+    expect(afterRemoveModel.connections?.[0]).toBeDefined();
+    const intelligenceAfterRemoveModel = await api.getIntelligence();
+    expect(intelligenceAfterRemoveModel.mode).toMatchObject({
+      mode: 'auto',
+      manual_model_key: null,
+    });
+    expect(
+      intelligenceAfterRemoveModel.task_routes.coding.model_keys,
+    ).not.toContain(modelA.key);
+    expect(
+      (await api.getMessages(conversation.id)).conversation.override_model_key,
+    ).toBeNull();
+
+    const withExtraModel = await api.addCustomProviderModels(connectionA.id, {
+      model_ids: ['model-c'],
+    });
+    const modelC = (withExtraModel.models ?? []).find(
+      (model) => model.model_id === 'model-c',
+    );
+    expect(modelC).toBeDefined();
+    if (!modelC) return;
+    await api.setConversationOverride(conversation.id, modelC.key);
+
+    const afterRemoveConnection = await api.removeCustomProviderConnection(
+      connectionA.id,
+    );
+    expect(
+      afterRemoveConnection.connections?.some((c) => c.id === connectionA.id),
+    ).toBe(false);
+    expect(
+      afterRemoveConnection.models?.some(
+        (model) => model.connection_id === connectionA.id,
+      ),
+    ).toBe(false);
+    expect(
+      (await api.getMessages(conversation.id)).conversation.override_model_key,
+    ).toBeNull();
+    expect(
+      (await api.getIntelligence()).registry.models.some(
+        (model) => model.key === modelC.key,
+      ),
+    ).toBe(false);
+    expect(afterRemoveConnection.connections).toHaveLength(1);
+    expect(afterRemoveConnection.connections?.[0]).toMatchObject({
+      name: 'Synthetic Two',
+      api_key_configured: true,
+    });
+
+    if (connectionB) {
+      const afterRemoveLast = await api.removeCustomProviderConnection(
+        connectionB.id,
+      );
+      expect(afterRemoveLast).toMatchObject({
+        configured: false,
+        connections: [],
+        models: [],
+        api_key_configured: false,
+      });
+    }
+  });
+
+  it('keeps the legacy single custom provider methods working with saved-key reuse', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+
+    const saved = await api.saveCustomProvider({
+      base_url: 'https://legacy.example.invalid/v1',
+      model_id: 'legacy-model',
+      api_key: 'synthetic-legacy-key',
+      label: 'Legacy Model',
+      timeout_seconds: 30,
+    });
+    expect(saved).toMatchObject({
+      configured: true,
+      model_key: 'custom-openai',
+      label: 'Legacy Model',
+      base_url: 'https://legacy.example.invalid/v1',
+      model_id: 'legacy-model',
+      api_key_configured: true,
+    });
+    expect(JSON.stringify(saved)).not.toContain('synthetic-legacy-key');
+    expect(saved.connections?.[0]).toMatchObject({
+      id: 'custom-openai',
+      model_count: 1,
+    });
+    expect(saved.models?.[0]).toMatchObject({
+      key: 'custom-openai',
+      connection_id: 'custom-openai',
+      model_id: 'legacy-model',
+    });
+
+    await expect(
+      api.saveCustomProvider({
+        base_url: 'https://changed.example.invalid/v1',
+        model_id: 'legacy-model',
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'api_key_required' });
+    const reused = await api.saveCustomProvider({
+      base_url: 'https://legacy.example.invalid/v1',
+      model_id: 'legacy-model-2',
+      label: 'Legacy Model Two',
+    });
+    expect(reused.models).toHaveLength(1);
+    expect(reused).toMatchObject({
+      model_key: 'custom-openai',
+      label: 'Legacy Model Two',
+      model_id: 'legacy-model-2',
+    });
+    await expect(
+      api.fetchCustomProviderModels({
+        base_url: 'https://legacy.example.invalid/v1',
+      }),
+    ).resolves.toBeDefined();
+
+    const removed = await api.removeCustomProvider();
+    expect(removed).toMatchObject({
+      configured: false,
+      connections: [],
+      models: [],
+      api_key_configured: false,
+    });
+  });
+
 });

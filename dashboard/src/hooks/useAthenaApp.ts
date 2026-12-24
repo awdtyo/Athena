@@ -13,10 +13,14 @@ import type {
   ChatToolCall,
   ChatToolSource,
   Conversation,
+  CustomProviderConnectionCreateInput,
+  CustomProviderConnectionUpdateInput,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
   CustomProviderInput,
+  CustomProviderModelUpdateInput,
+  CustomProviderModelsAddInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
   DocumentSearchInput,
@@ -392,7 +396,7 @@ export function useAthenaApp(api: AthenaApi) {
   const [isFetchingCustomModels, setIsFetchingCustomModels] = useState(false);
   const [selectedTaskCategory, setSelectedTaskCategory] =
     useState<TaskCategory>('everyday_conversation');
-  const [temporaryModelKey, setTemporaryModelKey] = useState<string | null>(null);
+  const [pendingModelKey, setPendingModelKey] = useState<string | null>(null);
   const [isUpdatingMode, setIsUpdatingMode] = useState(false);
   const [isUpdatingTaskRoute, setIsUpdatingTaskRoute] = useState(false);
   const [isUpdatingConversationOverride, setIsUpdatingConversationOverride] =
@@ -923,7 +927,7 @@ export function useAthenaApp(api: AthenaApi) {
     setIsSavingCustomProvider(false);
     setIsFetchingCustomModels(false);
     setSelectedTaskCategory('everyday_conversation');
-    setTemporaryModelKey(null);
+    setPendingModelKey(null);
     setIsUpdatingMode(false);
     setIsUpdatingTaskRoute(false);
     setIsUpdatingConversationOverride(false);
@@ -3229,7 +3233,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIntelligenceStatus('ready');
         setIntelligenceError(null);
         setIntelligenceErrorCode(null);
-        setTemporaryModelKey((current) => {
+        setPendingModelKey((current) => {
           if (!current) {
             return null;
           }
@@ -3495,17 +3499,43 @@ export function useAthenaApp(api: AthenaApi) {
     void loadCustomProvider();
   }, [loadCustomProvider]);
 
-  const saveCustomProvider = useCallback(
-    async (input: CustomProviderInput): Promise<boolean> => {
+  const applyCustomProviderMutation = useCallback(
+    async (
+      operation: () => Promise<CustomProviderInfo>,
+      successMessage: string,
+      options: { removedKeys?: string[]; refreshConversations?: boolean } = {},
+    ): Promise<boolean> => {
+      const { removedKeys = [], refreshConversations = false } = options;
       setIsSavingCustomProvider(true);
       setCustomProviderError(null);
       try {
-        const saved = await api.saveCustomProvider(input);
+        const saved = await operation();
         setCustomProvider(saved);
         setCustomProviderStatus('ready');
         setCustomProviderError(null);
-        setAnnouncement('Custom provider saved.');
+        if (removedKeys.length > 0) {
+          setModelTestStates((previous) => {
+            if (removedKeys.every((key) => !(key in previous))) {
+              return previous;
+            }
+            const next = { ...previous };
+            for (const key of removedKeys) {
+              delete next[key];
+            }
+            return next;
+          });
+        }
+        if (saved.models) {
+          const remainingKeys = new Set(saved.models.map((model) => model.key));
+          setPendingModelKey((current) =>
+            current && !remainingKeys.has(current) ? null : current,
+          );
+        }
+        setAnnouncement(successMessage);
         await loadIntelligence({ silent: true });
+        if (refreshConversations) {
+          await loadConversations();
+        }
         await refreshStatus({ silent: true });
         return true;
       } catch (error) {
@@ -3521,40 +3551,92 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingCustomProvider(false);
       }
     },
-    [api, handleAccessError, loadIntelligence, refreshStatus],
+    [handleAccessError, loadConversations, loadIntelligence, refreshStatus],
   );
 
-  const removeCustomProvider = useCallback(async (): Promise<boolean> => {
-    setIsSavingCustomProvider(true);
-    setCustomProviderError(null);
-    try {
-      const removed = await api.removeCustomProvider();
-      setCustomProvider(removed);
-      setCustomProviderStatus('ready');
-      setCustomProviderError(null);
-      setModelTestStates((previous) => {
-        const next = { ...previous };
-        delete next['custom-openai'];
-        return next;
-      });
-      setTemporaryModelKey((current) => (current === 'custom-openai' ? null : current));
-      setAnnouncement('Custom provider removed.');
-      await loadIntelligence({ silent: true });
-      await refreshStatus({ silent: true });
-      return true;
-    } catch (error) {
-      if (isAbortError(error)) {
-        return false;
-      }
-      if (handleAccessError(error)) {
-        return false;
-      }
-      setCustomProviderError(errorMessage(error));
-      return false;
-    } finally {
-      setIsSavingCustomProvider(false);
-    }
-  }, [api, handleAccessError, loadIntelligence, refreshStatus]);
+  const saveCustomProvider = useCallback(
+    async (input: CustomProviderInput): Promise<boolean> =>
+      applyCustomProviderMutation(() => api.saveCustomProvider(input), 'Custom provider saved.'),
+    [api, applyCustomProviderMutation],
+  );
+
+  const removeCustomProvider = useCallback(
+    async (): Promise<boolean> =>
+      applyCustomProviderMutation(() => api.removeCustomProvider(), 'Custom provider removed.', {
+        removedKeys: (customProvider?.models ?? []).map((model) => model.key),
+        refreshConversations: true,
+      }),
+    [api, applyCustomProviderMutation, customProvider],
+  );
+
+  const createCustomProviderConnection = useCallback(
+    async (input: CustomProviderConnectionCreateInput): Promise<boolean> =>
+      applyCustomProviderMutation(
+        () => api.createCustomProviderConnection(input),
+        'Custom connection added.',
+      ),
+    [api, applyCustomProviderMutation],
+  );
+
+  const updateCustomProviderConnection = useCallback(
+    async (
+      connectionId: string,
+      input: CustomProviderConnectionUpdateInput,
+    ): Promise<boolean> =>
+      applyCustomProviderMutation(
+        () => api.updateCustomProviderConnection(connectionId, input),
+        'Custom connection updated.',
+      ),
+    [api, applyCustomProviderMutation],
+  );
+
+  const removeCustomProviderConnection = useCallback(
+    async (connectionId: string): Promise<boolean> => {
+      const removedKeys = (customProvider?.models ?? [])
+        .filter((model) => model.connection_id === connectionId)
+        .map((model) => model.key);
+      return applyCustomProviderMutation(
+        () => api.removeCustomProviderConnection(connectionId),
+        'Custom connection removed.',
+        { removedKeys, refreshConversations: true },
+      );
+    },
+    [api, applyCustomProviderMutation, customProvider],
+  );
+
+  const addCustomProviderModels = useCallback(
+    async (
+      connectionId: string,
+      input: CustomProviderModelsAddInput,
+    ): Promise<boolean> =>
+      applyCustomProviderMutation(
+        () => api.addCustomProviderModels(connectionId, input),
+        'Custom models added.',
+      ),
+    [api, applyCustomProviderMutation],
+  );
+
+  const updateCustomProviderModel = useCallback(
+    async (
+      modelKey: string,
+      input: CustomProviderModelUpdateInput,
+    ): Promise<boolean> =>
+      applyCustomProviderMutation(
+        () => api.updateCustomProviderModel(modelKey, input),
+        'Custom model updated.',
+      ),
+    [api, applyCustomProviderMutation],
+  );
+
+  const removeCustomProviderModel = useCallback(
+    async (modelKey: string): Promise<boolean> =>
+      applyCustomProviderMutation(
+        () => api.removeCustomProviderModel(modelKey),
+        'Custom model removed.',
+        { removedKeys: [modelKey], refreshConversations: true },
+      ),
+    [api, applyCustomProviderMutation],
+  );
 
   const fetchCustomProviderModels = useCallback(
     async (
@@ -3586,10 +3668,15 @@ export function useAthenaApp(api: AthenaApi) {
     [],
   );
 
-  const updateConversationOverride = useCallback(
+  const selectConversationModel = useCallback(
     async (modelKey: string | null): Promise<void> => {
+      if (busyRef.current) {
+        return;
+      }
       const conversationId = activeConversationRef.current;
       if (!conversationId) {
+        setPendingModelKey(modelKey);
+        setOverrideError(null);
         return;
       }
       setIsUpdatingConversationOverride(true);
@@ -3599,6 +3686,7 @@ export function useAthenaApp(api: AthenaApi) {
         if (activeConversationRef.current !== conversationId) {
           return;
         }
+        setPendingModelKey(null);
         setConversations((previous) =>
           sortConversations(
             previous.map((conversation) =>
@@ -3608,8 +3696,8 @@ export function useAthenaApp(api: AthenaApi) {
         );
         setAnnouncement(
           modelKey
-            ? 'Conversation model override updated.'
-            : 'Conversation model override cleared.',
+            ? 'Conversation model updated.'
+            : 'Conversation model reset to the active route.',
         );
       } catch (error) {
         if (isAbortError(error)) {
@@ -3625,10 +3713,6 @@ export function useAthenaApp(api: AthenaApi) {
     },
     [api, handleAccessError],
   );
-
-  const selectTemporaryModel = useCallback((modelKey: string | null) => {
-    setTemporaryModelKey(modelKey);
-  }, []);
 
   const navigateTo = useCallback((view: DashboardView) => {
     navigatedRef.current = true;
@@ -5808,7 +5892,6 @@ export function useAthenaApp(api: AthenaApi) {
     busyRef.current = false;
     setIsStreaming(false);
     setIsStarting(false);
-    setTemporaryModelKey(null);
     stopVoiceResources(true);
     resetVoiceUi();
   }, [resetVoiceUi, stopVoiceResources]);
@@ -5871,7 +5954,6 @@ export function useAthenaApp(api: AthenaApi) {
       let assistantId: string | null = null;
       const targetConversation = activeConversationRef.current;
       const taskCategory = selectedTaskCategory;
-      const temporaryOverride = temporaryModelKey;
       voiceAwaitingPlaybackRef.current = false;
       voiceAssistantMessageRef.current = null;
 
@@ -5888,6 +5970,7 @@ export function useAthenaApp(api: AthenaApi) {
         if (activeConversationRef.current !== conversationId) {
           activeConversationRef.current = conversationId;
           setActiveConversationId(conversationId);
+          setPendingModelKey(null);
           setMessages([]);
           setMessagesStatus('ready');
           setMessagesError(null);
@@ -6126,7 +6209,6 @@ export function useAthenaApp(api: AthenaApi) {
           audio,
           conversationId: targetConversation,
           taskCategory,
-          temporaryModelKey: temporaryOverride,
           signal: controller.signal,
           onEvent: handleEvent,
         });
@@ -6211,7 +6293,6 @@ export function useAthenaApp(api: AthenaApi) {
       handleAccessError,
       loadIntelligence,
       selectedTaskCategory,
-      temporaryModelKey,
       updateConversationAfterSend,
       updateVoiceState,
     ],
@@ -6451,6 +6532,8 @@ export function useAthenaApp(api: AthenaApi) {
       setMessagesStatus('loading');
       setMessagesError(null);
       setChatError(null);
+      setPendingModelKey(null);
+      setOverrideError(null);
       uiStateRef.current = {
         ...uiStateRef.current,
         last_conversation_id: conversationId,
@@ -6489,6 +6572,7 @@ export function useAthenaApp(api: AthenaApi) {
     }
     setMessagesError(null);
     setChatError(null);
+    setPendingModelKey(null);
     setOverrideError(null);
     setSidebarOpen(false);
     setActiveView('chat');
@@ -6655,7 +6739,7 @@ export function useAthenaApp(api: AthenaApi) {
       busyRef.current = true;
       const operation = ++operationRef.current;
       const taskCategory = selectedTaskCategory;
-      const temporaryOverride = temporaryModelKey;
+      const pendingOverride = pendingModelKey;
       const requestKey = createIdempotencyKey();
       const pendingImageIds = pendingImages
         .filter((item) => item.status === 'ready' && item.imageId)
@@ -6719,6 +6803,48 @@ export function useAthenaApp(api: AthenaApi) {
         });
         setAnnouncement('Message was not sent.');
         return;
+      }
+
+      if (operationRef.current !== operation) {
+        return;
+      }
+
+      if (pendingOverride) {
+        try {
+          const updated = await api.setConversationOverride(
+            conversationId,
+            pendingOverride,
+          );
+          if (operationRef.current !== operation) {
+            return;
+          }
+          setConversations((previous) =>
+            sortConversations(
+              previous.map((conversation) =>
+                conversation.id === conversationId ? updated : conversation,
+              ),
+            ),
+          );
+          setPendingModelKey((current) =>
+            current === pendingOverride ? null : current,
+          );
+          setOverrideError(null);
+        } catch (error) {
+          if (operationRef.current === operation) {
+            setIsStarting(false);
+            busyRef.current = false;
+          }
+          if (isAbortError(error)) {
+            return;
+          }
+          if (handleAccessError(error)) {
+            return;
+          }
+          const message = errorMessage(error);
+          setOverrideError(message);
+          setAnnouncement('Message was not sent.');
+          return;
+        }
       }
 
       if (operationRef.current !== operation) {
@@ -6996,7 +7122,6 @@ export function useAthenaApp(api: AthenaApi) {
           signal: controller.signal,
           onEvent: handleEvent,
           taskCategory,
-          temporaryModelKey: temporaryOverride,
           toolsEnabled,
           idempotencyKey: requestKey,
           ...(pendingImageIds.length > 0 ? { imageIds: pendingImageIds } : {}),
@@ -7057,7 +7182,6 @@ export function useAthenaApp(api: AthenaApi) {
                 conversationId: targetConversationId,
                 content,
                 taskCategory,
-                temporaryModelKey: temporaryOverride,
                 toolsEnabled,
                 idempotencyKey: requestKey,
               },
@@ -7100,7 +7224,6 @@ export function useAthenaApp(api: AthenaApi) {
           busyRef.current = false;
           setIsStreaming(false);
           setIsStarting(false);
-          setTemporaryModelKey(null);
           if (completed) {
             const doneAt = new Date().toISOString();
             setConversations((previous) =>
@@ -7127,7 +7250,7 @@ export function useAthenaApp(api: AthenaApi) {
       loadIntelligence,
       loadToolApprovals,
       selectedTaskCategory,
-      temporaryModelKey,
+      pendingModelKey,
       toolsEnabled,
       pendingImages,
       updateConversationAfterSend,
@@ -7380,6 +7503,9 @@ export function useAthenaApp(api: AthenaApi) {
 
   const activeConversation =
     conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
+  const selectedModelKey = activeConversation
+    ? (activeConversation.override_model_key ?? pendingModelKey)
+    : pendingModelKey;
 
   const reachabilityMessage = formatReachability(
     connectionStatus === 'online',
@@ -7574,7 +7700,8 @@ export function useAthenaApp(api: AthenaApi) {
     isSavingCustomProvider,
     isFetchingCustomModels,
     selectedTaskCategory,
-    temporaryModelKey,
+    pendingModelKey,
+    selectedModelKey,
     toolsEnabled,
     toggleToolsEnabled,
     toolPolicy,
@@ -7730,6 +7857,12 @@ export function useAthenaApp(api: AthenaApi) {
     retryCustomProvider,
     saveCustomProvider,
     removeCustomProvider,
+    createCustomProviderConnection,
+    updateCustomProviderConnection,
+    removeCustomProviderConnection,
+    addCustomProviderModels,
+    updateCustomProviderModel,
+    removeCustomProviderModel,
     fetchCustomProviderModels,
     clearCustomProviderError,
     reloadActiveConversation,
@@ -7750,11 +7883,10 @@ export function useAthenaApp(api: AthenaApi) {
     showPermissions,
     showSettings,
     setSelectedTaskCategory,
-    selectTemporaryModel,
+    selectConversationModel,
     updateRoutingMode,
     updateTaskRoute,
     runModelTest,
-    updateConversationOverride,
     clearIntelligenceActionError,
     updateMemoryFilters,
     refreshMemories,

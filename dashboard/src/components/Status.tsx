@@ -94,25 +94,25 @@ export function ProviderBadge({
 export function RoutingBadge({
   intelligence,
   activeConversation,
-  temporaryModelKey,
+  pendingModelKey,
 }: {
   intelligence: IntelligenceResponse | null;
   activeConversation: Conversation | null;
-  temporaryModelKey: string | null;
+  pendingModelKey: string | null;
 }) {
   if (!intelligence) {
     return null;
   }
   const models = intelligence.registry.models;
-  const temporaryLabel = modelShortLabel(models, temporaryModelKey);
-  if (temporaryLabel) {
+  const pendingLabel = modelShortLabel(models, pendingModelKey);
+  if (pendingLabel) {
     return (
       <span
         className="routing-badge routing-badge--override"
-        title="Temporary override for the next message only; it reverts after sending"
+        title="Model selected for the next new conversation"
       >
         <span className="routing-badge-caption">Routing</span>
-        <span className="routing-badge-value">This message: {temporaryLabel}</span>
+        <span className="routing-badge-value">New conversation: {pendingLabel}</span>
       </span>
     );
   }

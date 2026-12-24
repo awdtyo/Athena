@@ -13,9 +13,14 @@ import httpx
 
 from backend.app.config import Settings
 from backend.app.custom_provider import (
+    CUSTOM_CREDENTIAL,
     CUSTOM_MODEL_KEY,
     CUSTOM_PROVIDER_ID,
+    CustomConnection,
+    CustomModel,
+    CustomProviderConfig,
     CustomProviderRecord,
+    config_from_record,
 )
 from backend.app.errors import APIError
 from backend.app.logging_config import register_secret
@@ -137,99 +142,173 @@ class ModelRouter:
         self.routing_repo = routing_repo
         self.custom_provider_transport: httpx.AsyncBaseTransport | None = None
 
-    def apply_custom_provider(
-        self, record: CustomProviderRecord
-    ) -> ModelDefinition:
-        """Add or replace the in-memory custom OpenAI-compatible provider."""
-        registry = self._require_registry()
-        register_secret(record.api_key)
+    @staticmethod
+    def _custom_warnings(base_url: str) -> list[str]:
         warnings = [
             "Custom provider models are opt-in only and are never used by automatic fallback unless you select them or add them to a task route.",
             "The custom endpoint's data handling and retention policy are unknown. Send personal data only if you trust this provider.",
         ]
-        if record.base_url.lower().startswith("http://"):
+        if base_url.lower().startswith("http://"):
             warnings.insert(
                 0,
                 "This custom endpoint uses unencrypted HTTP. Use HTTPS unless it is a trusted local endpoint.",
             )
-        provider_def = ProviderDefinition(
-            id=CUSTOM_PROVIDER_ID,
-            label="Custom OpenAI-compatible",
-            adapter="openai_compatible",
-            base_url=record.base_url,
-            credential="custom_provider_api_key",
-            enabled=True,
-            data_policy="Unknown; review the custom provider's own data policy.",
-            warnings=tuple(warnings),
-        )
-        capabilities = ["text", "streaming"]
-        if record.supports_tool_calling:
-            capabilities.append("tool_calling")
-        model_def = ModelDefinition(
-            key=CUSTOM_MODEL_KEY,
-            provider=CUSTOM_PROVIDER_ID,
-            model_id=record.model_id,
-            label=record.label,
-            description="User-configured OpenAI-compatible model.",
-            enabled=True,
-            billing="custom",
-            priority=0,
-            timeout_seconds=record.timeout_seconds,
-            capabilities=tuple(capabilities),
-            tasks=TASK_CATEGORIES,
-            warnings=tuple(warnings),
-            auto_eligible=False,
-        )
-        provider = OpenAICompatibleProvider(
-            name=CUSTOM_PROVIDER_ID,
-            api_key=record.api_key,
-            model=record.model_id,
-            base_url=record.base_url,
-            timeout_seconds=record.timeout_seconds,
-            connect_timeout_seconds=self.settings.llm_connect_timeout_seconds,
-            max_output_tokens=self.settings.llm_max_output_tokens,
-            temperature=self.settings.llm_temperature,
-            transport=self.custom_provider_transport,
-        )
-        registry.replace_provider_model(provider_def, model_def)
-        self.providers[CUSTOM_MODEL_KEY] = provider
-        logger.info(
-            "custom_provider_applied",
-            extra={
-                "fields": {
-                    "provider": CUSTOM_PROVIDER_ID,
-                    "model_key": CUSTOM_MODEL_KEY,
-                    "base_url": record.base_url,
-                    "tool_calling": record.supports_tool_calling,
-                }
-            },
-        )
-        return model_def
+        return warnings
 
-    def remove_custom_provider(self) -> list[str]:
-        """Remove the in-memory custom provider and clean explicit references."""
+    def _clear_existing_custom_definitions(self) -> list[str]:
         registry = self.registry
-        removed_keys: list[str] = []
-        if registry is not None:
-            removed_keys = registry.remove_provider_model(
-                CUSTOM_PROVIDER_ID, CUSTOM_MODEL_KEY
-            )
-        self.providers.pop(CUSTOM_MODEL_KEY, None)
+        if registry is None:
+            return []
+        provider_ids = {
+            provider_def.id
+            for provider_def in registry.providers.values()
+            if provider_def.credential == CUSTOM_CREDENTIAL
+            or provider_def.id == CUSTOM_PROVIDER_ID
+            or provider_def.id.startswith(f"{CUSTOM_PROVIDER_ID}-")
+        }
+        old_keys = [
+            model.key
+            for model in registry.models
+            if model.provider in provider_ids
+        ]
+        for provider_id in provider_ids:
+            registry.remove_provider(provider_id)
+        for key in old_keys:
+            self.providers.pop(key, None)
+        return old_keys
+
+    def _cleanup_removed_model_references(
+        self, removed_keys: list[str]
+    ) -> None:
         if not removed_keys:
-            removed_keys = [CUSTOM_MODEL_KEY]
+            return
+        removed_set = set(removed_keys)
         mode_record = self.routing_repo.get_mode()
         if (
             mode_record.get("mode") == "manual"
-            and mode_record.get("manual_model_key") in removed_keys
+            and mode_record.get("manual_model_key") in removed_set
         ):
             self.routing_repo.set_mode("auto", None)
         for category in TASK_CATEGORIES:
             custom = self.routing_repo.get_task_route(category)
             if custom is None:
                 continue
-            retained = [key for key in custom if key not in removed_keys]
+            retained = [
+                key for key in custom if key not in removed_set
+            ]
             if retained != list(custom):
                 self.routing_repo.set_task_route(category, retained)
+        self.routing_repo.clear_conversation_overrides(removed_keys)
+
+    def _apply_custom_model(
+        self,
+        registry: Any,
+        connection: CustomConnection,
+        model: CustomModel,
+    ) -> ModelDefinition:
+        warnings = self._custom_warnings(connection.base_url)
+        provider_def = ProviderDefinition(
+            id=connection.id,
+            label=connection.name,
+            adapter="openai_compatible",
+            base_url=connection.base_url,
+            credential=CUSTOM_CREDENTIAL,
+            enabled=True,
+            data_policy="Unknown; review the custom provider's own data policy.",
+            warnings=tuple(warnings),
+        )
+        capabilities = ["text", "streaming"]
+        if model.supports_tool_calling:
+            capabilities.append("tool_calling")
+        model_def = ModelDefinition(
+            key=model.key,
+            provider=connection.id,
+            model_id=model.model_id,
+            label=model.label,
+            description="User-configured OpenAI-compatible model.",
+            enabled=True,
+            billing="custom",
+            priority=0,
+            timeout_seconds=model.timeout_seconds,
+            capabilities=tuple(capabilities),
+            tasks=TASK_CATEGORIES,
+            warnings=tuple(warnings),
+            auto_eligible=False,
+        )
+        provider = OpenAICompatibleProvider(
+            name=connection.id,
+            api_key=connection.api_key,
+            model=model.model_id,
+            base_url=connection.base_url,
+            timeout_seconds=model.timeout_seconds,
+            connect_timeout_seconds=self.settings.llm_connect_timeout_seconds,
+            max_output_tokens=self.settings.llm_max_output_tokens,
+            temperature=self.settings.llm_temperature,
+            transport=self.custom_provider_transport,
+        )
+        registry.replace_provider_model(provider_def, model_def)
+        self.providers[model.key] = provider
+        return model_def
+
+    def apply_custom_provider_config(
+        self, config: CustomProviderConfig
+    ) -> list[ModelDefinition]:
+        """Synchronize all configured custom endpoints with the registry."""
+        registry = self._require_registry()
+        old_keys = self._clear_existing_custom_definitions()
+        new_keys: set[str] = set()
+        applied: list[ModelDefinition] = []
+        connections_by_id = {
+            connection.id: connection for connection in config.connections
+        }
+        for connection in config.connections:
+            register_secret(connection.api_key)
+        for model in config.models:
+            connection = connections_by_id.get(model.connection_id)
+            if connection is None:
+                continue
+            applied.append(
+                self._apply_custom_model(registry, connection, model)
+            )
+            new_keys.add(model.key)
+        removed_keys = [key for key in old_keys if key not in new_keys]
+        self._cleanup_removed_model_references(removed_keys)
+        logger.info(
+            "custom_provider_applied",
+            extra={
+                "fields": {
+                    "provider": CUSTOM_PROVIDER_ID,
+                    "connection_count": len(config.connections),
+                    "model_count": len(applied),
+                }
+            },
+        )
+        return applied
+
+    def apply_custom_provider(
+        self, record: CustomProviderRecord
+    ) -> ModelDefinition:
+        """Add or replace a single legacy custom provider record."""
+        config = config_from_record(record)
+        applied = self.apply_custom_provider_config(config)
+        model_key = record.key or CUSTOM_MODEL_KEY
+        model = self.registry.get_model(model_key) if self.registry else None
+        if model is not None:
+            return model
+        if applied:
+            return applied[0]
+        raise APIError(
+            503,
+            "model_registry_invalid",
+            "The model registry is unavailable or invalid.",
+        )
+
+    def remove_custom_provider(self) -> list[str]:
+        """Remove all in-memory custom providers and clean explicit references."""
+        removed_keys = self._clear_existing_custom_definitions()
+        if not removed_keys:
+            removed_keys = [CUSTOM_MODEL_KEY]
+        self._cleanup_removed_model_references(removed_keys)
         logger.info(
             "custom_provider_removed",
             extra={"fields": {"provider": CUSTOM_PROVIDER_ID}},

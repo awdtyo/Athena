@@ -351,15 +351,35 @@ class ModelRegistry:
     def replace_provider_model(
         self, provider_def: ProviderDefinition, model_def: ModelDefinition
     ) -> None:
-        """Replace (or append) an in-memory provider and its model."""
+        """Replace or append one in-memory model, keeping sibling models."""
         self.providers[provider_def.id] = provider_def
         retained = [
-            model
-            for model in self.models
-            if model.key != model_def.key
-            and model.provider != provider_def.id
+            model for model in self.models if model.key != model_def.key
         ]
         self.models = tuple([*retained, model_def])
+
+    def remove_model(self, model_key: str) -> list[str]:
+        """Remove a single in-memory model, dropping its provider if unused."""
+        target = self.get_model(model_key)
+        if target is None:
+            return []
+        self.models = tuple(
+            model for model in self.models if model.key != model_key
+        )
+        if not any(model.provider == target.provider for model in self.models):
+            self.providers.pop(target.provider, None)
+        return [model_key]
+
+    def remove_provider(self, provider_id: str) -> list[str]:
+        """Remove all in-memory models for a provider; return removed keys."""
+        removed = [
+            model.key for model in self.models if model.provider == provider_id
+        ]
+        self.providers.pop(provider_id, None)
+        self.models = tuple(
+            model for model in self.models if model.provider != provider_id
+        )
+        return removed
 
     def remove_provider_model(
         self, provider_id: str, model_key: str

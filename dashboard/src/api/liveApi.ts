@@ -18,10 +18,14 @@ import type {
   Conversation,
   ConversationDraft,
   CreateConversationOptions,
+  CustomProviderConnectionCreateInput,
+  CustomProviderConnectionUpdateInput,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
   CustomProviderInput,
+  CustomProviderModelUpdateInput,
+  CustomProviderModelsAddInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
   DocumentColumnDescription,
@@ -584,12 +588,44 @@ function isSettingsOverviewResponse(
   );
 }
 
+function isCustomProviderConnectionInfo(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.name) &&
+    isString(value.base_url) &&
+    typeof value.api_key_configured === 'boolean' &&
+    typeof value.model_count === 'number' &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
+function isCustomProviderModelInfo(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isString(value.key) &&
+    isString(value.connection_id) &&
+    isString(value.model_id) &&
+    isString(value.label) &&
+    typeof value.timeout_seconds === 'number' &&
+    Number.isFinite(value.timeout_seconds) &&
+    typeof value.supports_tool_calling === 'boolean' &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
 function isCustomProviderInfo(value: unknown): value is CustomProviderInfo {
   return (
     isRecord(value) &&
     typeof value.configured === 'boolean' &&
     isString(value.provider_id) &&
     isString(value.model_key) &&
+    Array.isArray(value.connections) &&
+    value.connections.every(isCustomProviderConnectionInfo) &&
+    Array.isArray(value.models) &&
+    value.models.every(isCustomProviderModelInfo) &&
     isNullableString(value.label) &&
     isNullableString(value.base_url) &&
     isNullableString(value.model_id) &&
@@ -2931,6 +2967,9 @@ export class LiveAthenaApi implements AthenaApi {
     if (input.api_key !== undefined && input.api_key.trim() !== '') {
       body.api_key = input.api_key;
     }
+    if (input.connection_id !== undefined) {
+      body.connection_id = input.connection_id;
+    }
     const response = await this.fetchRaw(
       '/intelligence/custom-provider/fetch-models',
       {
@@ -2947,6 +2986,138 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload;
+  }
+
+  private async customProviderMutation(
+    path: string,
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    body: Record<string, unknown> | undefined,
+    options: RequestOptions,
+  ): Promise<CustomProviderInfo> {
+    const response = await this.fetchRaw(path, {
+      method,
+      ...(body !== undefined ? { body } : {}),
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isCustomProviderInfo(payload.custom_provider)) {
+      throw invalidResponse();
+    }
+    return payload.custom_provider;
+  }
+
+  async createCustomProviderConnection(
+    input: CustomProviderConnectionCreateInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const body: Record<string, unknown> = {
+      base_url: input.base_url,
+      api_key: input.api_key,
+    };
+    if (input.name !== undefined) {
+      body.name = input.name;
+    }
+    return this.customProviderMutation(
+      '/intelligence/custom-provider/connections',
+      'POST',
+      body,
+      options,
+    );
+  }
+
+  async updateCustomProviderConnection(
+    connectionId: string,
+    input: CustomProviderConnectionUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const body: Record<string, unknown> = {};
+    if (input.name !== undefined) {
+      body.name = input.name;
+    }
+    if (input.base_url !== undefined) {
+      body.base_url = input.base_url;
+    }
+    if (input.api_key !== undefined && input.api_key.trim() !== '') {
+      body.api_key = input.api_key;
+    }
+    return this.customProviderMutation(
+      `/intelligence/custom-provider/connections/${encodeURIComponent(connectionId)}`,
+      'PUT',
+      body,
+      options,
+    );
+  }
+
+  async removeCustomProviderConnection(
+    connectionId: string,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    return this.customProviderMutation(
+      `/intelligence/custom-provider/connections/${encodeURIComponent(connectionId)}`,
+      'DELETE',
+      undefined,
+      options,
+    );
+  }
+
+  async addCustomProviderModels(
+    connectionId: string,
+    input: CustomProviderModelsAddInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const body: Record<string, unknown> = {
+      model_ids: input.model_ids,
+    };
+    if (input.timeout_seconds !== undefined) {
+      body.timeout_seconds = input.timeout_seconds;
+    }
+    if (input.supports_tool_calling !== undefined) {
+      body.supports_tool_calling = input.supports_tool_calling;
+    }
+    return this.customProviderMutation(
+      `/intelligence/custom-provider/connections/${encodeURIComponent(connectionId)}/models`,
+      'POST',
+      body,
+      options,
+    );
+  }
+
+  async updateCustomProviderModel(
+    modelKey: string,
+    input: CustomProviderModelUpdateInput,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    const body: Record<string, unknown> = {};
+    if (input.label !== undefined) {
+      body.label = input.label;
+    }
+    if (input.timeout_seconds !== undefined) {
+      body.timeout_seconds = input.timeout_seconds;
+    }
+    if (input.supports_tool_calling !== undefined) {
+      body.supports_tool_calling = input.supports_tool_calling;
+    }
+    return this.customProviderMutation(
+      `/intelligence/custom-provider/models/${encodeURIComponent(modelKey)}`,
+      'PUT',
+      body,
+      options,
+    );
+  }
+
+  async removeCustomProviderModel(
+    modelKey: string,
+    options: RequestOptions = {},
+  ): Promise<CustomProviderInfo> {
+    return this.customProviderMutation(
+      `/intelligence/custom-provider/models/${encodeURIComponent(modelKey)}`,
+      'DELETE',
+      undefined,
+      options,
+    );
   }
 
   async listMemories(

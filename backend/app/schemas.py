@@ -115,6 +115,39 @@ class CustomProviderFetchModelsRequest(BaseModel):
 
     base_url: str = Field(min_length=1, max_length=2048)
     api_key: str | None = Field(default=None, max_length=4096)
+    connection_id: str | None = Field(default=None, max_length=120)
+
+
+class CustomProviderConnectionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=120)
+    base_url: str = Field(min_length=1, max_length=2048)
+    api_key: str = Field(min_length=1, max_length=4096)
+
+
+class CustomProviderConnectionUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=120)
+    base_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=4096)
+
+
+class CustomProviderModelsAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_ids: list[str] = Field(min_length=1, max_length=100)
+    timeout_seconds: float = Field(default=30.0, ge=1, le=600)
+    supports_tool_calling: bool = False
+
+
+class CustomProviderModelUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, max_length=120)
+    timeout_seconds: float | None = Field(default=None, ge=1, le=600)
+    supports_tool_calling: bool | None = None
 
 
 MemoryCategory = Literal[

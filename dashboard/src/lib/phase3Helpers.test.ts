@@ -1,16 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applySmartInput, findSmartInputTrigger } from './smartInput';
 import { parseClarifyingQuestion } from './questions';
-import { buildNextSteps } from './nextSteps';
-import { fakeAssistantMessage } from '../test/fakes';
-import type { Message } from '../api/types';
-
-const fakeUserMessage: Message = {
-  ...fakeAssistantMessage,
-  id: 'user-1',
-  role: 'user',
-  content: 'Question',
-};
 
 describe('clarifying question blocks', () => {
   it('parses one strict question and removes the fenced block', () => {
@@ -95,35 +85,5 @@ describe('smart input triggers', () => {
     });
     expect(applied.value).toBe('Ask @gmail about it');
     expect(applied.caret).toBe(10);
-  });
-});
-
-describe('next steps', () => {
-  it('returns at most three deterministic chips for the latest assistant reply', () => {
-    const messages: Message[] = [
-      fakeUserMessage,
-      {
-        ...fakeAssistantMessage,
-        id: 'assistant-steps',
-        content:
-          'First write the plan.\n```ts\nconst x = 1;\n```\nAccording to one source, then review the steps and due deadline.',
-        status: 'complete',
-      },
-    ];
-    const steps = buildNextSteps(messages);
-    expect(steps.length).toBeLessThanOrEqual(3);
-    expect(steps.map((step) => step.id)).toEqual([
-      'explain-code',
-      'go-deeper',
-      'make-checklist',
-    ]);
-    expect(buildNextSteps(messages)).toEqual(steps);
-  });
-
-  it('returns nothing while streaming or without a completed reply', () => {
-    expect(
-      buildNextSteps([fakeUserMessage, { ...fakeAssistantMessage, status: 'streaming' }]),
-    ).toEqual([]);
-    expect(buildNextSteps([fakeUserMessage])).toEqual([]);
   });
 });

@@ -1060,4 +1060,223 @@ describe('LiveAthenaApi', () => {
     expect(calls[1].init.method).toBe('DELETE');
   });
 
+  it('manages custom connections and models through the granular custom provider endpoints', async () => {
+    const customProvider = {
+      configured: true,
+      provider_id: 'custom-openai',
+      connections: [
+        {
+          id: 'conn/a',
+          name: 'Synthetic Connection',
+          base_url: 'https://provider.example.invalid/v1',
+          api_key_configured: true,
+          model_count: 1,
+          created_at: '2026-12-17T10:00:00.000Z',
+          updated_at: '2026-12-17T10:00:00.000Z',
+        },
+      ],
+      models: [
+        {
+          key: 'custom/abc',
+          connection_id: 'conn/a',
+          model_id: 'synthetic-model',
+          label: 'Synthetic Model',
+          timeout_seconds: 45,
+          supports_tool_calling: true,
+          created_at: '2026-12-17T10:00:00.000Z',
+          updated_at: '2026-12-17T10:00:00.000Z',
+        },
+      ],
+      model_key: 'custom/abc',
+      label: 'Synthetic Model',
+      base_url: 'https://provider.example.invalid/v1',
+      model_id: 'synthetic-model',
+      timeout_seconds: 45,
+      supports_tool_calling: true,
+      api_key_configured: true,
+      updated_at: '2026-12-17T10:00:00.000Z',
+    };
+    const { fetchImpl, calls } = createFetch(async (url) =>
+      url.endsWith('/fetch-models')
+        ? jsonResponse({
+            models: ['synthetic-model', 'synthetic-model-fast'],
+          })
+        : jsonResponse({ custom_provider: customProvider }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    const created = await api.createCustomProviderConnection({
+      name: 'Synthetic Connection',
+      base_url: 'https://provider.example.invalid/v1',
+      api_key: 'synthetic-connection-key',
+    });
+    await api.updateCustomProviderConnection('conn/a', {
+      name: 'Renamed Connection',
+      base_url: 'https://provider.example.invalid/v1',
+      api_key: 'synthetic-replacement-key',
+    });
+    await api.updateCustomProviderConnection('conn/a', {
+      name: 'Renamed Connection',
+    });
+    await api.addCustomProviderModels('conn/a', {
+      model_ids: ['synthetic-model', 'synthetic-model-fast'],
+      timeout_seconds: 45,
+      supports_tool_calling: true,
+    });
+    await api.updateCustomProviderModel('custom/abc', {
+      label: 'Updated Model',
+      timeout_seconds: 60,
+      supports_tool_calling: false,
+    });
+    const fetched = await api.fetchCustomProviderModels({
+      base_url: 'https://provider.example.invalid/v1',
+      connection_id: 'conn/a',
+    });
+    const fetchedWithKey = await api.fetchCustomProviderModels({
+      base_url: 'https://provider.example.invalid/v1',
+      api_key: 'synthetic-one-off-key',
+    });
+    await api.removeCustomProviderModel('custom/abc');
+    await api.removeCustomProviderConnection('conn/a');
+
+    expect(created.connections).toEqual(customProvider.connections);
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([
+      [
+        'POST',
+        'http://127.0.0.1:8000/intelligence/custom-provider/connections',
+      ],
+      [
+        'PUT',
+        'http://127.0.0.1:8000/intelligence/custom-provider/connections/conn%2Fa',
+      ],
+      [
+        'PUT',
+        'http://127.0.0.1:8000/intelligence/custom-provider/connections/conn%2Fa',
+      ],
+      [
+        'POST',
+        'http://127.0.0.1:8000/intelligence/custom-provider/connections/conn%2Fa/models',
+      ],
+      [
+        'PUT',
+        'http://127.0.0.1:8000/intelligence/custom-provider/models/custom%2Fabc',
+      ],
+      [
+        'POST',
+        'http://127.0.0.1:8000/intelligence/custom-provider/fetch-models',
+      ],
+      [
+        'POST',
+        'http://127.0.0.1:8000/intelligence/custom-provider/fetch-models',
+      ],
+      [
+        'DELETE',
+        'http://127.0.0.1:8000/intelligence/custom-provider/models/custom%2Fabc',
+      ],
+      [
+        'DELETE',
+        'http://127.0.0.1:8000/intelligence/custom-provider/connections/conn%2Fa',
+      ],
+    ]);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      name: 'Synthetic Connection',
+      base_url: 'https://provider.example.invalid/v1',
+      api_key: 'synthetic-connection-key',
+    });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      name: 'Renamed Connection',
+      base_url: 'https://provider.example.invalid/v1',
+      api_key: 'synthetic-replacement-key',
+    });
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({
+      name: 'Renamed Connection',
+    });
+    expect(JSON.parse(String(calls[3].init.body))).toEqual({
+      model_ids: ['synthetic-model', 'synthetic-model-fast'],
+      timeout_seconds: 45,
+      supports_tool_calling: true,
+    });
+    expect(JSON.parse(String(calls[4].init.body))).toEqual({
+      label: 'Updated Model',
+      timeout_seconds: 60,
+      supports_tool_calling: false,
+    });
+    expect(JSON.parse(String(calls[5].init.body))).toEqual({
+      base_url: 'https://provider.example.invalid/v1',
+      connection_id: 'conn/a',
+    });
+    expect(JSON.parse(String(calls[6].init.body))).toEqual({
+      base_url: 'https://provider.example.invalid/v1',
+      api_key: 'synthetic-one-off-key',
+    });
+    expect(fetched).toEqual({
+      models: ['synthetic-model', 'synthetic-model-fast'],
+    });
+    expect(fetchedWithKey).toEqual({
+      models: ['synthetic-model', 'synthetic-model-fast'],
+    });
+  });
+
+  it('supports the legacy custom provider save, delete and fetch endpoints', async () => {
+    const customProvider = {
+      configured: true,
+      provider_id: 'custom-openai',
+      connections: [],
+      models: [],
+      model_key: 'custom-openai',
+      label: 'Legacy Model',
+      base_url: 'https://legacy.example.invalid/v1',
+      model_id: 'legacy-model',
+      timeout_seconds: 30,
+      supports_tool_calling: false,
+      api_key_configured: true,
+      updated_at: '2026-12-17T10:00:00.000Z',
+    };
+    const { fetchImpl, calls } = createFetch(async (url) =>
+      url.endsWith('/fetch-models')
+        ? jsonResponse({ models: ['legacy-model'] })
+        : jsonResponse({ custom_provider: customProvider }),
+    );
+    const api = new LiveAthenaApi({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+    });
+
+    await api.saveCustomProvider({
+      base_url: 'https://legacy.example.invalid/v1',
+      model_id: 'legacy-model',
+      label: 'Legacy Model',
+      timeout_seconds: 30,
+      supports_tool_calling: false,
+    });
+    await api.fetchCustomProviderModels({
+      base_url: 'https://legacy.example.invalid/v1',
+      api_key: 'synthetic-legacy-key',
+    });
+    await api.removeCustomProvider();
+
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([
+      ['PUT', 'http://127.0.0.1:8000/intelligence/custom-provider'],
+      [
+        'POST',
+        'http://127.0.0.1:8000/intelligence/custom-provider/fetch-models',
+      ],
+      ['DELETE', 'http://127.0.0.1:8000/intelligence/custom-provider'],
+    ]);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      base_url: 'https://legacy.example.invalid/v1',
+      model_id: 'legacy-model',
+      label: 'Legacy Model',
+      timeout_seconds: 30,
+      supports_tool_calling: false,
+    });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      base_url: 'https://legacy.example.invalid/v1',
+      api_key: 'synthetic-legacy-key',
+    });
+  });
+
 });

@@ -38,8 +38,8 @@ function props(messages: Message[], overrides: Record<string, unknown> = {}) {
     chatError: null,
     routing: {
       intelligence: null,
-      temporaryModelKey: null,
-      onSelectTemporaryModel: () => {},
+      selectedModelKey: null,
+      onSelectModel: () => {},
       isBusy: false,
     },
     voice,
@@ -95,30 +95,25 @@ describe('ChatView Phase 3 interactions', () => {
     expect(screen.queryByRole('group', { name: 'Clarifying question' })).toBeNull();
   });
 
-  it('next-step chips prefill the composer without sending', () => {
-    const onSend = vi.fn();
-    const onDraftChange = vi.fn();
+  it('does not render next-step chips above the thread composer', () => {
     render(
       <ChatView
-        {...props(
-          [
-            fakeUserMessage,
-            {
-              ...fakeAssistantMessage,
-              content: 'Here is code:\n```js\nconst value = 1;\n```',
-              status: 'complete',
-            },
-          ],
-          { onSend, onDraftChange, draft: '' },
-        )}
+        {...props([
+          fakeUserMessage,
+          {
+            ...fakeAssistantMessage,
+            content: 'Here is code:\n```js\nconst value = 1;\n```',
+            status: 'complete',
+          },
+        ])}
       />,
     );
-    const chip = screen.getByRole('button', { name: 'Explain the code' });
-    fireEvent.click(chip);
-    expect(onDraftChange).toHaveBeenLastCalledWith(
-      'Explain the code in your reply, step by step.',
-    );
-    expect(onSend).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('group', { name: 'Suggested next steps' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Explain the code' }),
+    ).toBeNull();
   });
 
   it('shows non-error fallback notices and route reasons', () => {

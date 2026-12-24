@@ -6,9 +6,13 @@ import type {
   BriefingOptions,
   ChatToolSource,
   Conversation,
+  CustomProviderConnectionCreateInput,
+  CustomProviderConnectionUpdateInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
   CustomProviderInput,
+  CustomProviderModelUpdateInput,
+  CustomProviderModelsAddInput,
   DashboardMode,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
@@ -198,6 +202,8 @@ export const fakeMemoryHistory: MemoryHistoryEntry = {
 export const EMPTY_CUSTOM_PROVIDER_INFO: CustomProviderInfo = {
   configured: false,
   provider_id: 'custom-openai',
+  connections: [],
+  models: [],
   model_key: 'custom-openai',
   label: null,
   base_url: null,
@@ -211,6 +217,29 @@ export const EMPTY_CUSTOM_PROVIDER_INFO: CustomProviderInfo = {
 export const CONFIGURED_CUSTOM_PROVIDER_INFO: CustomProviderInfo = {
   configured: true,
   provider_id: 'custom-openai',
+  connections: [
+    {
+      id: 'custom-openai',
+      name: 'Synthetic custom connection',
+      base_url: 'https://provider.invalid/v1',
+      api_key_configured: true,
+      model_count: 1,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    },
+  ],
+  models: [
+    {
+      key: 'custom-openai',
+      connection_id: 'custom-openai',
+      model_id: 'synthetic-custom-model',
+      label: 'Synthetic custom model',
+      timeout_seconds: 30,
+      supports_tool_calling: false,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    },
+  ],
   model_key: 'custom-openai',
   label: 'Synthetic custom model',
   base_url: 'https://provider.invalid/v1',
@@ -1338,10 +1367,67 @@ export class FakeAthenaApi implements AthenaApi {
 
   fetchCustomProviderModels = vi.fn(
     async (
-      _input: { base_url: string; api_key?: string },
+      _input: { base_url: string; api_key?: string; connection_id?: string },
       _options?: RequestOptions,
     ): Promise<CustomProviderFetchModelsResponse> => ({
       models: ['synthetic-custom-model', 'synthetic-custom-model-fast'],
+    }),
+  );
+
+  createCustomProviderConnection = vi.fn(
+    async (
+      _input: CustomProviderConnectionCreateInput,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...CONFIGURED_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  updateCustomProviderConnection = vi.fn(
+    async (
+      _connectionId: string,
+      _input: CustomProviderConnectionUpdateInput,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...CONFIGURED_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  removeCustomProviderConnection = vi.fn(
+    async (
+      _connectionId: string,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...EMPTY_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  addCustomProviderModels = vi.fn(
+    async (
+      _connectionId: string,
+      _input: CustomProviderModelsAddInput,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...CONFIGURED_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  updateCustomProviderModel = vi.fn(
+    async (
+      _modelKey: string,
+      _input: CustomProviderModelUpdateInput,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...CONFIGURED_CUSTOM_PROVIDER_INFO,
+    }),
+  );
+
+  removeCustomProviderModel = vi.fn(
+    async (
+      _modelKey: string,
+      _options?: RequestOptions,
+    ): Promise<CustomProviderInfo> => ({
+      ...EMPTY_CUSTOM_PROVIDER_INFO,
     }),
   );
 

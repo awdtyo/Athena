@@ -429,9 +429,32 @@ export interface SearchCacheClearResponse {
   cache: SearchCacheStats;
 }
 
+export interface CustomProviderConnectionInfo {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key_configured: boolean;
+  model_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomProviderModelInfo {
+  key: string;
+  connection_id: string;
+  model_id: string;
+  label: string;
+  timeout_seconds: number;
+  supports_tool_calling: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CustomProviderInfo {
   configured: boolean;
   provider_id: string;
+  connections?: CustomProviderConnectionInfo[];
+  models?: CustomProviderModelInfo[];
   model_key: string;
   label: string | null;
   base_url: string | null;
@@ -451,9 +474,34 @@ export interface CustomProviderInput {
   supports_tool_calling?: boolean;
 }
 
+export interface CustomProviderConnectionCreateInput {
+  name?: string;
+  base_url: string;
+  api_key: string;
+}
+
+export interface CustomProviderConnectionUpdateInput {
+  name?: string;
+  base_url?: string;
+  api_key?: string;
+}
+
+export interface CustomProviderModelsAddInput {
+  model_ids: string[];
+  timeout_seconds?: number;
+  supports_tool_calling?: boolean;
+}
+
+export interface CustomProviderModelUpdateInput {
+  label?: string;
+  timeout_seconds?: number;
+  supports_tool_calling?: boolean;
+}
+
 export interface CustomProviderFetchModelsInput {
   base_url: string;
   api_key?: string;
+  connection_id?: string;
 }
 
 export interface CustomProviderFetchModelsResponse {
@@ -2274,6 +2322,33 @@ export interface AthenaApi {
     input: CustomProviderFetchModelsInput,
     options?: RequestOptions,
   ): Promise<CustomProviderFetchModelsResponse>;
+  createCustomProviderConnection(
+    input: CustomProviderConnectionCreateInput,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
+  updateCustomProviderConnection(
+    connectionId: string,
+    input: CustomProviderConnectionUpdateInput,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
+  removeCustomProviderConnection(
+    connectionId: string,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
+  addCustomProviderModels(
+    connectionId: string,
+    input: CustomProviderModelsAddInput,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
+  updateCustomProviderModel(
+    modelKey: string,
+    input: CustomProviderModelUpdateInput,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
+  removeCustomProviderModel(
+    modelKey: string,
+    options?: RequestOptions,
+  ): Promise<CustomProviderInfo>;
   listMemories(options?: MemoryListOptions): Promise<MemoryListResponse>;
   getMemory(memoryId: string, options?: RequestOptions): Promise<MemoryDetailResponse>;
   createMemory(input: MemoryCreateInput, options?: RequestOptions): Promise<Memory>;

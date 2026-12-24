@@ -717,10 +717,22 @@ describe('App model routing and Intelligence page', () => {
     expect(screen.getByLabelText('Message ATHENA')).toBeDisabled();
   });
 
-  it('sends task and one-message override options and clears the temporary override', async () => {
+  it('persists a new conversation model override before the first turn and keeps it after sending', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
+    const callOrder: string[] = [];
+    api.setConversationOverride.mockImplementation(
+      async (conversationId, modelKey) => {
+        callOrder.push('override');
+        return {
+          ...fakeConversation,
+          id: conversationId,
+          override_model_key: modelKey,
+        };
+      },
+    );
     api.streamMessage.mockImplementation(async (conversationId, _content, options) => {
+      callOrder.push('stream');
       options.onEvent({
         type: 'start',
         conversation_id: conversationId,
@@ -743,7 +755,7 @@ describe('App model routing and Intelligence page', () => {
           model_key: 'test-lite',
           provider_id: 'test-provider',
           model_id: 'synthetic/lite',
-          route_mode: 'temporary_override',
+          route_mode: 'conversation_override',
           task_category: 'everyday_conversation',
           fallback_used: false,
         },
@@ -753,12 +765,18 @@ describe('App model routing and Intelligence page', () => {
     render(<App api={api} />);
 
     await openChatLanding();
-    await screen.findByRole('option', { name: /Test Smart/ });
+    await screen.findByRole('option', { name: /Test Lite/ });
     await user.selectOptions(
-      screen.getByLabelText('Model for this message'),
+      screen.getByLabelText('Model for this conversation'),
       'test-lite',
     );
-    expect(await screen.findByText('This message: Test Lite')).toBeInTheDocument();
+    expect(
+      await screen.findByText('New conversation: Test Lite'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText('Model for this conversation'),
+    ).toHaveValue('test-lite');
+    expect(api.setConversationOverride).not.toHaveBeenCalled();
 
     await user.type(
       screen.getByLabelText('Message ATHENA'),
@@ -766,16 +784,18 @@ describe('App model routing and Intelligence page', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Send message' }));
 
-    await waitFor(() =>
-      expect(api.streamMessage).toHaveBeenCalledWith(
-        'conv-1',
-        'Route this request',
-        expect.objectContaining({
-          taskCategory: 'everyday_conversation',
-          temporaryModelKey: 'test-lite',
-        }),
-      ),
+    await waitFor(() => expect(api.streamMessage).toHaveBeenCalled());
+    expect(api.createConversation).toHaveBeenCalled();
+    expect(api.setConversationOverride).toHaveBeenCalledWith(
+      'conv-1',
+      'test-lite',
     );
+    expect(callOrder).toEqual(['override', 'stream']);
+    const streamOptions = api.streamMessage.mock.calls[0][2];
+    expect(streamOptions).toMatchObject({
+      taskCategory: 'everyday_conversation',
+    });
+    expect(streamOptions).not.toHaveProperty('temporaryModelKey');
 
     const assistant = await screen.findByRole('article', {
       name: 'ATHENA message',
@@ -785,47 +805,65 @@ describe('App model routing and Intelligence page', () => {
       within(assistant).getByText('test-provider / synthetic/lite'),
     ).toBeInTheDocument();
     expect(
-      within(assistant).getByText('One-message override'),
+      within(assistant).getByText('Conversation override'),
     ).toBeInTheDocument();
     expect(within(assistant).getByText('Everyday conversation')).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByLabelText('Model for this message')).toHaveValue('');
-    });
     expect(
-      screen.queryByText('This message: Test Lite'),
-    ).not.toBeInTheDocument();
+      screen.getByLabelText('Model for this conversation'),
+    ).toHaveValue('test-lite');
+    expect(await screen.findByText('Conversation: Test Lite')).toBeInTheDocument();
+    expect(screen.queryByText(/This message:/)).not.toBeInTheDocument();
   });
 
-  it('shows a temporary model override beside the composer and clears it after sending', async () => {
+  it('persists a conversation model override across conversation switches and clears it to Active route', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
-    const saved = { ...fakeConversation, title: 'Saved thread' };
-    api.listConversations.mockResolvedValue([saved]);
-    api.getMessages.mockResolvedValue({
-      conversation: saved,
-      messages: [
-        {
-          id: 'user-1',
-          conversation_id: 'conv-1',
-          role: 'user',
-          content: 'Earlier question',
-          status: 'complete',
-          created_at: NOW_ISO,
-          updated_at: NOW_ISO,
-        },
-        {
-          ...fakeAssistantMessage,
-          content: 'Earlier answer',
-          model_key: 'test-smart',
-          provider_id: 'test-provider',
-          model_id: 'synthetic/smart',
-          route_mode: 'auto',
-          task_category: 'coding',
-          fallback_used: true,
-        },
-      ],
+    let saved = { ...fakeConversation, title: 'Saved thread' };
+    const other = {
+      ...fakeConversation,
+      id: 'conv-2',
+      title: 'Other thread',
+    };
+    api.listConversations.mockResolvedValue([saved, other]);
+    api.getMessages.mockImplementation(async (conversationId) => {
+      if (conversationId === other.id) {
+        return { conversation: other, messages: [] };
+      }
+      return {
+        conversation: saved,
+        messages: [
+          {
+            id: 'user-1',
+            conversation_id: 'conv-1',
+            role: 'user',
+            content: 'Earlier question',
+            status: 'complete',
+            created_at: NOW_ISO,
+            updated_at: NOW_ISO,
+          },
+          {
+            ...fakeAssistantMessage,
+            content: 'Earlier answer',
+            model_key: 'test-smart',
+            provider_id: 'test-provider',
+            model_id: 'synthetic/smart',
+            route_mode: 'auto',
+            task_category: 'coding',
+            fallback_used: true,
+          },
+        ],
+      };
     });
+    api.setConversationOverride.mockImplementation(
+      async (conversationId, modelKey) => {
+        if (conversationId === saved.id) {
+          saved = { ...saved, override_model_key: modelKey };
+          return saved;
+        }
+        return { ...other, override_model_key: modelKey };
+      },
+    );
 
     render(<App api={api} />);
 
@@ -844,20 +882,155 @@ describe('App model routing and Intelligence page', () => {
     expect(within(assistant).getByText('Fallback used')).toBeInTheDocument();
 
     await screen.findByRole('option', { name: /Test Smart/ });
-    await user.selectOptions(
-      screen.getByLabelText('Model for this message'),
-      'test-lite',
+    const modelSelect = screen.getByLabelText('Model for this conversation');
+    expect(modelSelect).toHaveValue('');
+    await user.selectOptions(modelSelect, 'test-lite');
+    await waitFor(() =>
+      expect(api.setConversationOverride).toHaveBeenCalledWith(
+        'conv-1',
+        'test-lite',
+      ),
     );
-    expect(await screen.findByText('This message: Test Lite')).toBeInTheDocument();
+    await waitFor(() => expect(modelSelect).toHaveValue('test-lite'));
+    expect(await screen.findByText('Conversation: Test Lite')).toBeInTheDocument();
 
-    await user.selectOptions(
-      screen.getByLabelText('Model for this message'),
-      '',
+    await user.click(screen.getByRole('button', { name: /Other thread/ }));
+    await waitFor(() =>
+      expect(api.getMessages).toHaveBeenCalledWith('conv-2'),
     );
     await waitFor(() =>
       expect(
-        screen.queryByText('This message: Test Lite'),
-      ).not.toBeInTheDocument(),
+        screen.getByLabelText('Model for this conversation'),
+      ).toHaveValue(''),
+    );
+    expect(screen.queryByText('Conversation: Test Lite')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Saved thread/ }));
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText('Model for this conversation'),
+      ).toHaveValue('test-lite'),
+    );
+    expect(screen.getByText('Conversation: Test Lite')).toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByLabelText('Model for this conversation'),
+      '',
+    );
+    await waitFor(() =>
+      expect(api.setConversationOverride).toHaveBeenLastCalledWith(
+        'conv-1',
+        null,
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText('Model for this conversation'),
+      ).toHaveValue(''),
+    );
+    expect(screen.queryByText('Conversation: Test Lite')).not.toBeInTheDocument();
+  });
+
+  it('blocks sending a new conversation and surfaces an error when override persistence fails', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.setConversationOverride.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'model_unavailable',
+        message: 'Selected model is unavailable.',
+      }),
+    );
+
+    render(<App api={api} />);
+
+    await openChatLanding();
+    await screen.findByRole('option', { name: /Test Lite/ });
+    await user.selectOptions(
+      screen.getByLabelText('Model for this conversation'),
+      'test-lite',
+    );
+    await user.type(
+      screen.getByLabelText('Message ATHENA'),
+      'Do not fall back silently',
+    );
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    expect(
+      await screen.findByText('Could not update conversation model'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Selected model is unavailable.'),
+    ).toBeInTheDocument();
+    expect(api.createConversation).toHaveBeenCalledTimes(1);
+    expect(api.setConversationOverride).toHaveBeenCalledWith(
+      'conv-1',
+      'test-lite',
+    );
+    expect(api.streamMessage).not.toHaveBeenCalled();
+    expect(
+      screen.getByLabelText('Model for this conversation'),
+    ).toHaveValue('test-lite');
+    expect(screen.queryByText('Do not fall back silently')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Message ATHENA')).not.toBeDisabled();
+    expect(
+      screen.queryByRole('button', { name: 'Stop' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('disables conversation model changes while a reply is streaming', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    const streamGate: { finish?: () => void } = {};
+    api.streamMessage.mockImplementation(async (conversationId, _content, options) => {
+      options.onEvent({
+        type: 'start',
+        conversation_id: conversationId,
+        user_message_id: 'user-1',
+        assistant_message_id: 'assistant-1',
+      });
+      options.onEvent({ type: 'delta', text: 'Partial reply' });
+      await new Promise<void>((resolve) => {
+        streamGate.finish = resolve;
+      });
+      options.onEvent({
+        type: 'done',
+        conversation_id: conversationId,
+        user_message_id: 'user-1',
+        assistant_message: {
+          id: 'assistant-1',
+          conversation_id: conversationId,
+          role: 'assistant',
+          content: 'Partial reply',
+          status: 'complete',
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+          model_key: 'test-smart',
+          provider_id: 'test-provider',
+          model_id: 'synthetic/smart',
+          route_mode: 'auto',
+          task_category: 'everyday_conversation',
+          fallback_used: false,
+        },
+      });
+    });
+
+    render(<App api={api} />);
+
+    await openChatLanding();
+    await user.type(screen.getByLabelText('Message ATHENA'), 'Keep streaming');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await screen.findByRole('button', { name: 'Stop' });
+    expect(
+      screen.getByLabelText('Model for this conversation'),
+    ).toBeDisabled();
+    expect(streamGate.finish).toBeDefined();
+    streamGate.finish?.();
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText('Model for this conversation'),
+      ).not.toBeDisabled(),
     );
   });
 

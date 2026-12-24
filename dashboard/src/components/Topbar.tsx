@@ -23,7 +23,7 @@ interface TopbarProps {
   readiness: ReadyResponse | null;
   intelligence: IntelligenceResponse | null;
   activeConversation: Conversation | null;
-  temporaryModelKey: string | null;
+  pendingModelKey: string | null;
   sidebarOpen: boolean;
   theme: ResolvedTheme;
   onOpenSidebar: () => void;
@@ -44,7 +44,7 @@ export function Topbar({
   readiness,
   intelligence,
   activeConversation,
-  temporaryModelKey,
+  pendingModelKey,
   sidebarOpen,
   theme,
   onOpenSidebar,
@@ -86,7 +86,7 @@ export function Topbar({
         <RoutingBadge
           intelligence={intelligence}
           activeConversation={activeConversation}
-          temporaryModelKey={temporaryModelKey}
+          pendingModelKey={pendingModelKey}
         />
         <ProviderBadge mode={mode} status={connectionStatus} readiness={readiness} />
         <div className="topbar-actions">

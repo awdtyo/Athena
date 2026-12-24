@@ -89,6 +89,25 @@ class RoutingRepository:
                     (task_category, json.dumps(model_keys), utc_now_iso()),
                 )
 
+    def clear_conversation_overrides(self, model_keys: list[str]) -> int:
+        """Clear conversation overrides that reference removed model keys."""
+        cleaned = sorted({key for key in model_keys if isinstance(key, str)})
+        if not cleaned:
+            return 0
+        placeholders = ", ".join("?" for _ in cleaned)
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    f"""
+                    UPDATE conversations
+                    SET override_model_key = NULL, updated_at = ?
+                    WHERE override_model_key IN ({placeholders})
+                    """,
+                    (now, *cleaned),
+                )
+                return int(cursor.rowcount or 0)
+
     def get_health(self, model_key: str) -> dict[str, Any] | None:
         with self.database.connect() as conn:
             row = conn.execute(

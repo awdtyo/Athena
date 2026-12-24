@@ -8,14 +8,11 @@ import type {
 import type { ChatErrorState, LoadStatus } from '../hooks/useAthenaApp';
 import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner, InlineError } from './Feedback';
-import { ArrowDownIcon, BrandMark } from './Icons';
+import { AlertIcon, ArrowDownIcon, BrandMark } from './Icons';
 import { Composer } from './Composer';
 import type { PendingImageAttachment } from '../lib/imageAttach';
-import { buildNextSteps } from '../lib/nextSteps';
-import { parseClarifyingQuestion } from '../lib/questions';
 import type { SmartInputTarget } from '../lib/smartInput';
 import { MessageList, MessageSkeleton } from './Messages';
-import { NextSteps } from './NextSteps';
 import {
   VoiceMicButton,
   VoiceStatus,
@@ -24,9 +21,11 @@ import {
 
 interface ChatRouting {
   intelligence: IntelligenceResponse | null;
-  temporaryModelKey: string | null;
-  onSelectTemporaryModel: (modelKey: string | null) => void;
+  selectedModelKey: string | null;
+  onSelectModel: (modelKey: string | null) => void;
   isBusy: boolean;
+  isUpdatingModel?: boolean;
+  overrideError?: string | null;
 }
 
 interface ChatViewProps {
@@ -180,23 +179,16 @@ export function ChatView({
     setFocusNonce((nonce) => nonce + 1);
   };
 
-  const nextSteps = useMemo(() => {
-    if (
-      isStreaming ||
-      isStarting ||
-      messagesStatus !== 'ready' ||
-      messages.length === 0
-    ) {
-      return [];
-    }
-    const lastAssistant = [...messages]
-      .reverse()
-      .find((message) => message.role === 'assistant');
-    if (lastAssistant && parseClarifyingQuestion(lastAssistant.content ?? '').question) {
-      return [];
-    }
-    return buildNextSteps(messages);
-  }, [messages, messagesStatus, isStreaming, isStarting]);
+  const providerLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        (routing.intelligence?.registry.providers ?? []).map((provider) => [
+          provider.id,
+          provider.label,
+        ]),
+      ),
+    [routing.intelligence],
+  );
 
   return (
     <section className="chat-view" aria-labelledby="main-title">
@@ -249,11 +241,15 @@ export function ChatView({
 
       <div className="composer-dock">
         <div className="composer-dock-inner">
-          <NextSteps
-            steps={nextSteps}
-            onSelect={fillComposer}
-            disabled={!canChat || voiceActive}
-          />
+          {routing.overrideError && (
+            <div className="chat-error" role="alert">
+              <AlertIcon size={18} />
+              <div className="chat-error-copy">
+                <strong>Could not update conversation model</strong>
+                <p>{routing.overrideError}</p>
+              </div>
+            </div>
+          )}
           {chatError && (
             <ChatErrorBanner
               error={chatError}
@@ -287,9 +283,15 @@ export function ChatView({
             toolsEnabled={toolsEnabled}
             onToggleTools={onToggleTools}
             models={routing.intelligence?.registry.models ?? []}
-            selectedModelKey={routing.temporaryModelKey}
-            onSelectModel={routing.onSelectTemporaryModel}
-            modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
+            providerLabels={providerLabels}
+            selectedModelKey={routing.selectedModelKey}
+            onSelectModel={routing.onSelectModel}
+            modelDisabled={
+              !canChat ||
+              !routing.intelligence ||
+              routing.isBusy ||
+              routing.isUpdatingModel === true
+            }
             focusSignal={focusNonce > 0 ? focusNonce : undefined}
             onNavigate={onNavigate}
             pendingImages={pendingImages}
