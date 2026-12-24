@@ -1578,23 +1578,26 @@
 .voice-orb-dots {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
 }
 
-.voice-orb-dots span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: dotBounce 1.2s ease-in-out infinite;
+.orb-indicator {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
 }
 
-.voice-orb-dots span:nth-child(2) {
-  animation-delay: 0.15s;
+.orb-inline {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  color: var(--color-text-muted);
+  vertical-align: -0.2em;
 }
 
-.voice-orb-dots span:nth-child(3) {
-  animation-delay: 0.3s;
+.approval-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 @media (max-width: 520px) {
@@ -2741,8 +2744,7 @@
 
   .voice-orb-ring,
   .voice-orb-halo,
-  .voice-orb-bars span,
-  .voice-orb-dots span {
+  .voice-orb-bars span {
     animation: none;
   }
 }

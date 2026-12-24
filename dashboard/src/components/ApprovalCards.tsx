@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ToolApproval } from '../api/types';
 import { AlertIcon } from './Icons';
+import { OrbIndicator } from './OrbIndicator';
 
 const APPROVAL_AUTO_EXPIRE_MS = 30_000;
 
@@ -254,6 +255,9 @@ function ApprovalCard({
           </h3>
         </div>
         <span className={`approval-status approval-status--${approval.status}`}>
+          {approval.status === 'pending' && (
+            <OrbIndicator activity="waiting" size={12} />
+          )}
           {statusLabel(approval.status)}
         </span>
       </header>

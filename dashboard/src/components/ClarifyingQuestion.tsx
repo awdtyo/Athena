@@ -1,4 +1,5 @@
 import type { ClarifyingQuestion as ClarifyingQuestionData } from '../lib/questions';
+import { OrbIndicator } from './OrbIndicator';
 
 interface ClarifyingQuestionProps {
   question: ClarifyingQuestionData;
@@ -12,7 +13,12 @@ export function ClarifyingQuestion({
 }: ClarifyingQuestionProps) {
   return (
     <div className="clarifying-question" role="group" aria-label="Clarifying question">
-      <p className="clarifying-question-text">{question.question}</p>
+      <p className="clarifying-question-text">
+        <span className="orb-inline">
+          <OrbIndicator activity="waiting" size={16} />
+        </span>
+        {question.question}
+      </p>
       <div className="clarifying-question-options">
         {question.options.map((option) => (
           <button

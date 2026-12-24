@@ -58,7 +58,26 @@ describe('Message streaming state', () => {
       />,
     );
     expect(screen.getByText('Thinking…')).toBeInTheDocument();
-    expect(container.querySelector('.thinking-mark')).not.toBeNull();
+    expect(container.querySelector('.thinking-mark .orb-indicator')).not.toBeNull();
     expect(container.querySelector('.message')).toHaveAttribute('aria-busy', 'true');
+  });
+
+  it('shows an orb alongside Generating while streaming and hides it from screen readers', () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            ...fakeAssistantMessage,
+            id: 'assistant-streaming',
+            content: 'Partial answer',
+            status: 'streaming',
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Generating')).toBeInTheDocument();
+    const orb = container.querySelector('.message-status--streaming .orb-indicator');
+    expect(orb).not.toBeNull();
+    expect(orb).toHaveAttribute('aria-hidden', 'true');
   });
 });

@@ -20,6 +20,7 @@ import type { LoadStatus } from '../hooks/useAthenaApp';
 import { fullTimestamp } from '../lib/time';
 import { CitationPill, CitationText } from './CitationPill';
 import { InlineEmpty, InlineError, NoticeBanner } from './Feedback';
+import { OrbIndicator, type OrbActivity } from './OrbIndicator';
 import { SourceList } from './SourceList';
 import {
   AlertIcon,
@@ -77,6 +78,17 @@ const PROGRESS_STAGE_LABELS: Record<
   reading: 'Reading',
   checking_gaps: 'Checking gaps',
   writing: 'Writing',
+};
+
+const STAGE_ORB_ACTIVITY: Record<
+  ResearchAskProgressEvent['stage'],
+  OrbActivity
+> = {
+  planning: 'thinking',
+  searching: 'searching',
+  reading: 'reading',
+  checking_gaps: 'thinking',
+  writing: 'generating',
 };
 
 const RUN_STATUS_LABELS: Record<ResearchRunStatus, string> = {
@@ -504,21 +516,35 @@ export function ResearchPage({
           )}
 
           {isAsking && (
-            <div className="p6-inline-note" role="status" aria-live="polite">
-              {askProgress ? (
-                <>
-                  <strong>
-                    {PROGRESS_STAGE_LABELS[askProgress.stage]}
-                    {askProgress.provider
-                      ? ` (${askProgress.provider})`
-                      : ''}
-                    :
-                  </strong>{' '}
-                  {askProgress.message}
-                </>
-              ) : (
-                'Starting research…'
-              )}
+            <div
+              className="p6-inline-note p6-inline-note--progress"
+              role="status"
+              aria-live="polite"
+            >
+              <OrbIndicator
+                activity={
+                  askProgress
+                    ? STAGE_ORB_ACTIVITY[askProgress.stage]
+                    : 'thinking'
+                }
+                size={16}
+              />
+              <span>
+                {askProgress ? (
+                  <>
+                    <strong>
+                      {PROGRESS_STAGE_LABELS[askProgress.stage]}
+                      {askProgress.provider
+                        ? ` (${askProgress.provider})`
+                        : ''}
+                      :
+                    </strong>{' '}
+                    {askProgress.message}
+                  </>
+                ) : (
+                  'Starting research…'
+                )}
+              </span>
             </div>
           )}
 

@@ -7,6 +7,7 @@ import { ActivityChipList } from './ActivityChip';
 import { ClarifyingQuestion } from './ClarifyingQuestion';
 import { BrandMark } from './Icons';
 import { Markdown } from './Markdown';
+import { OrbIndicator } from './OrbIndicator';
 import { SourceList } from './SourceList';
 import { WhyAnswerPanel } from './WhyAnswerPanel';
 
@@ -97,11 +98,7 @@ function MessageItem({
           </time>
           {isStreaming && (
             <span className="message-status message-status--streaming">
-              <span className="typing-dots" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
+              <OrbIndicator activity="generating" size={12} />
               Generating
             </span>
           )}
@@ -132,7 +129,7 @@ function MessageItem({
           ) : isStreaming ? (
             <p className="message-text message-placeholder message-thinking">
               <span className="thinking-mark" aria-hidden="true">
-                <BrandMark size={20} />
+                <OrbIndicator activity="thinking" size={20} />
               </span>
               <span className="thinking-label">Thinking…</span>
             </p>

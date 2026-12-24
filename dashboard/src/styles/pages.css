@@ -1383,6 +1383,17 @@
   line-height: 1.55;
 }
 
+.p6-inline-note--progress {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.p6-inline-note--progress .orb-indicator {
+  margin-top: 1px;
+  color: var(--color-accent);
+}
+
 .p6-source-link {
   display: inline-flex;
   align-items: center;

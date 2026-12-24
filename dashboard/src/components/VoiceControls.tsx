@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { VoiceState, VoiceTimings } from '../api/types';
 import { CloseIcon, MicIcon, StopIcon } from './Icons';
+import { OrbIndicator, type OrbActivity } from './OrbIndicator';
 
 export interface VoiceControlsProps {
   state: VoiceState;
@@ -19,6 +20,19 @@ export interface VoiceControlsProps {
 
 function isVoiceActiveState(state: VoiceState): boolean {
   return state !== 'idle' && state !== 'error';
+}
+
+function voiceOrbActivity(state: VoiceState): OrbActivity {
+  switch (state) {
+    case 'permission_request':
+      return 'waiting';
+    case 'transcribing':
+      return 'transcribing';
+    case 'speaking':
+      return 'generating';
+    default:
+      return 'thinking';
+  }
 }
 
 function micLabel(state: VoiceState, canUseVoice: boolean): string {
@@ -158,9 +172,7 @@ export function VoiceStatus(props: VoiceControlsProps) {
               </span>
             ) : (
               <span className="voice-orb-dots">
-                <span />
-                <span />
-                <span />
+                <OrbIndicator activity={voiceOrbActivity(state)} size={18} />
               </span>
             )}
           </span>
