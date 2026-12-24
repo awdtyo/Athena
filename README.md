@@ -11,7 +11,7 @@ Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in 
 - **Long-term memory** — SQLite + FTS5 memory store with categories, provenance, correction history, supersession, bounded prompt injection, export and secret-like content rejection. Memories are only created on explicit user intent or user actions, never silently by the model.
 - **Push-to-talk voice** — explicit browser microphone capture, cloud STT (Groq Whisper), and browser `speechSynthesis` TTS by default with optional Groq Orpheus TTS. The same conversation engine handles text and voice; no background listening and no audio persistence.
 - **Tasks, reminders and briefings** — persisted task CRUD/search, timezone-aware reminders with at-most-once delivery recovery across restarts, and deterministic daily/weekly briefings.
-- **Source-linked web research** — Tavily or Brave search, SSRF-safe page fetching/extraction, locally stored sources, and synthesis that uses only successfully fetched sources with validated `[S#]` citations.
+- **Source-linked web research** — free/zero-cost search chain (Tavily, Exa, self-hosted SearXNG, optional Brave) with fallback, caching, daily/monthly budgets and usage reporting; SSRF-safe page fetching/extraction; locally stored sources; mode-based research asks (`quick`/`standard`/`deep`) that plan queries, read pages concurrently, check gaps and stream cited answers; persisted run history that can be reopened from the dashboard; chat `web_research` tool; and synthesis that uses only successfully fetched sources with validated `[S#]` citations.
 - **Allowlisted file intelligence** — read-only access inside explicitly configured roots for text, Markdown, CSV/TSV, PDF, DOCX, XLSX and PPTX files, with local search, table analysis, local extractive summaries and consent-gated external summaries.
 - **Tool approval registry** — typed tools with Free / Approval / Blocked safety tiers enforced before execution. Approval tools are excluded from the model's executable tool list and require exact-argument approval; blocked tools such as shell commands can never execute.
 - **Official Google integration (disabled by default)** — OAuth 2.0 with PKCE, per-service consent, least-privilege scopes, protected token storage and safe audit logging for Gmail, Calendar, Classroom (read-only), Drive/Docs and Google Tasks. Read access is opt-in; all write features are disabled by default and require separate opt-in plus exact approval.
@@ -24,7 +24,7 @@ Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in 
 | --- | --- | --- |
 | Dashboard | React 19, TypeScript, Vite | Chat, voice, tasks, research, files, memory, Google, routing and system monitoring UI |
 | Backend | Python 3.11+, FastAPI, Pydantic, httpx | Authentication, conversation engine, routing, memory, tools, integrations, monitoring and backup helpers |
-| Persistence | SQLite (WAL, versioned migrations) | Conversations, messages, memories, tasks, reminders, research sources, processed documents, approvals, sessions, Google audit and app settings |
+| Persistence | SQLite (WAL, versioned migrations) | Conversations, messages, memories, tasks, reminders, research sources and runs, processed documents, approvals, sessions, Google audit and app settings |
 | Deployment | systemd templates, Tailscale Serve (optional) | Unprivileged Pi service, mount-ready startup, log/disk protection and private HTTPS access for your own devices |
 
 Provider, Google, speech and search credentials live only in the backend environment or protected credential files. The dashboard never holds API keys, OAuth secrets or session secrets in browser storage.
@@ -95,11 +95,11 @@ Key configuration areas:
 - **Providers and routing:** `ATHENA_GROQ_API_KEY`, optional `ATHENA_GEMINI_API_KEY`, `ATHENA_MODELS_CONFIG_FILE`, routing attempts/cooldown
 - **Voice:** `ATHENA_VOICE_ENABLED`, STT/TTS provider settings, upload/session/recording bounds
 - **Memory/identity:** `config/identity.yaml`, memory bounds and search score
-- **Research/files:** search provider keys, `ATHENA_FILE_ALLOWED_ROOTS` (empty disables file access), parser and consent bounds
+- **Research/files:** search provider keys/order, monthly budgets, caches, research mode limits, `ATHENA_FILE_ALLOWED_ROOTS` (empty disables file access), parser and consent bounds
 - **Google:** `ATHENA_GOOGLE_ENABLED=false` by default, client credentials, read-service and write-feature opt-ins, consent and token-file settings
 - **Monitoring/reliability:** storage mount path and guard, backup directory/freshness, disk thresholds, log rotation limits, service name and stale threshold
 
-See `backend/README.md` for the complete setting reference, provider verification notes and API summary.
+See `backend/README.md` for the complete setting reference, provider verification notes and API summary. See `docs/searxng-pi.md` for search provider order, budgets, SearXNG setup on the Pi, the research pipeline/SSE events and the chat `web_research` tool.
 
 ## Using Google from chat
 
@@ -183,6 +183,12 @@ Backend offline suite:
 .venv/bin/python -m pytest backend/tests -q
 ```
 
+Search configuration check (prints key-presence booleans, never secrets; add `--probe` for one live query):
+
+```bash
+.venv/bin/python scripts/check_search.py
+```
+
 Dashboard checks:
 
 ```bash
@@ -210,6 +216,7 @@ npm run build
 - `docs/pi-deployment.md` — manual Pi deployment, mount guard, logging/disk protection, monitoring, backups and safe shutdown
 - `docs/wake-word-evaluation.md` — wake-word candidate evaluation, limitations and deferred extension point
 - `docs/google-oauth-setup.md` — Google Cloud OAuth setup, scopes and privacy notes
+- `docs/searxng-pi.md` — search provider chain, budgets/usage, SearXNG on the Pi, research modes/SSE and `web_research`
 - `docs/development-layout.md` — directory purposes and laptop-side vs Pi-side checks
 - `backend/README.md` — backend configuration, API reference, provider notes and tests
 - `dashboard/README.md` — dashboard setup, demo mode, scripts and API usage

@@ -70,7 +70,17 @@ import type {
   ReminderListOptions,
   ReminderListResponse,
   RequestOptions,
+  ResearchAskInput,
+  ResearchAskOptions,
+  ResearchAskProgressEvent,
+  ResearchAskResponse,
+  ResearchAskStreamEvent,
   ResearchReadResponse,
+  ResearchRunDetail,
+  ResearchRunResponse,
+  ResearchRunsOptions,
+  ResearchRunsResponse,
+  ResearchRunSummary,
   ResearchSearchInput,
   ResearchSearchResponse,
   ResearchSource,
@@ -82,6 +92,9 @@ import type {
   ResearchSynthesisResponse,
   RoutingMode,
   RoutingModeState,
+  SearchCircuitState,
+  SearchProviderUsage,
+  SearchUsageResponse,
   SessionResponse,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
@@ -475,6 +488,24 @@ const RESEARCH_SOURCE_STATUSES: readonly ResearchSource['status'][] = [
   'fetched',
   'failed',
 ];
+const RESEARCH_MODES: readonly ResearchAskResponse['mode'][] = [
+  'quick',
+  'standard',
+  'deep',
+];
+const RESEARCH_PROGRESS_STAGES: readonly ResearchAskProgressEvent['stage'][] = [
+  'planning',
+  'searching',
+  'reading',
+  'checking_gaps',
+  'writing',
+];
+const RESEARCH_RUN_STATUSES: readonly ResearchRunSummary['status'][] = [
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+];
 const AGGREGATE_FUNCTIONS: readonly AggregateFunction[] = [
   'count',
   'sum',
@@ -604,9 +635,60 @@ function isResearchSource(value: unknown): value is ResearchSource {
     isString(value.excerpt) &&
     isNullableString(value.created_at) &&
     isNullableString(value.updated_at) &&
+    (value.provider === undefined || isString(value.provider)) &&
+    (value.published_date === undefined ||
+      isNullableString(value.published_date)) &&
+    (value.rank === undefined || isFiniteNumber(value.rank)) &&
     (value.text === undefined || isString(value.text)) &&
     (value.final_url === undefined || isNullableString(value.final_url)) &&
     (value.truncated === undefined || typeof value.truncated === 'boolean')
+  );
+}
+
+function isSearchCircuitState(value: unknown): value is SearchCircuitState {
+  return (
+    isRecord(value) &&
+    isString(value.provider) &&
+    typeof value.open === 'boolean' &&
+    isFiniteNumber(value.failure_count) &&
+    isNullableString(value.open_until) &&
+    isNullableString(value.last_error_code) &&
+    isNullableString(value.last_error_at)
+  );
+}
+
+function isSearchProviderUsage(value: unknown): value is SearchProviderUsage {
+  return (
+    isRecord(value) &&
+    isString(value.name) &&
+    typeof value.configured === 'boolean' &&
+    isString(value.privacy_note) &&
+    (value.budget_monthly === null || isFiniteNumber(value.budget_monthly)) &&
+    isFiniteNumber(value.used_day) &&
+    isFiniteNumber(value.used_month) &&
+    (value.remaining_month === null ||
+      isFiniteNumber(value.remaining_month)) &&
+    typeof value.soft_limit_reached === 'boolean' &&
+    isSearchCircuitState(value.circuit)
+  );
+}
+
+function isSearchUsageResponse(value: unknown): value is SearchUsageResponse {
+  return (
+    isRecord(value) &&
+    isStringArray(value.order) &&
+    typeof value.configured === 'boolean' &&
+    Array.isArray(value.providers) &&
+    value.providers.every(isSearchProviderUsage) &&
+    isRecord(value.cache) &&
+    isFiniteNumber(value.cache.entries) &&
+    isFiniteNumber(value.cache.size_chars) &&
+    isFiniteNumber(value.cache.hits) &&
+    (value.last_error === null ||
+      (isRecord(value.last_error) &&
+        isString(value.last_error.provider) &&
+        isString(value.last_error.code) &&
+        isString(value.last_error.at)))
   );
 }
 
@@ -623,7 +705,9 @@ function isResearchStatusResponse(value: unknown): value is ResearchStatusRespon
     isFiniteNumber(value.counts.fetched) &&
     isFiniteNumber(value.counts.failed) &&
     isFiniteNumber(value.counts.total) &&
-    isNullableString(value.notice)
+    isNullableString(value.notice) &&
+    (value.search_usage === undefined ||
+      isSearchUsageResponse(value.search_usage))
   );
 }
 
@@ -671,6 +755,18 @@ function isModelAttribution(value: unknown): value is ModelAttribution {
   );
 }
 
+function isResearchCitation(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isString(value.marker) &&
+    isString(value.source_id) &&
+    isString(value.url) &&
+    isString(value.title) &&
+    (value.domain === undefined || isString(value.domain)) &&
+    (value.provider === undefined || isString(value.provider))
+  );
+}
+
 function isResearchSynthesisResponse(
   value: unknown,
 ): value is ResearchSynthesisResponse {
@@ -681,14 +777,7 @@ function isResearchSynthesisResponse(
     Array.isArray(value.sources) &&
     value.sources.every(isResearchSource) &&
     Array.isArray(value.citations) &&
-    value.citations.every(
-      (citation) =>
-        isRecord(citation) &&
-        isString(citation.marker) &&
-        isString(citation.source_id) &&
-        isString(citation.url) &&
-        isString(citation.title),
-    ) &&
+    value.citations.every(isResearchCitation) &&
     isStringArray(value.invalid_citations) &&
     isStringArray(value.warnings) &&
     isModelAttribution(value.attribution) &&
@@ -696,6 +785,207 @@ function isResearchSynthesisResponse(
     value.grounding.only_fetched_sources_used === true &&
     value.grounding.untrusted_source_content === true
   );
+}
+
+function isResearchRunSummary(value: unknown): value is ResearchRunSummary {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.question) &&
+    isString(value.mode) &&
+    (RESEARCH_MODES as readonly string[]).includes(value.mode) &&
+    isString(value.status) &&
+    (RESEARCH_RUN_STATUSES as readonly string[]).includes(value.status) &&
+    isString(value.provider) &&
+    isFiniteNumber(value.source_count) &&
+    isFiniteNumber(value.citation_count) &&
+    isNullableString(value.error_code) &&
+    isNullableString(value.error_message) &&
+    isNullableString(value.created_at) &&
+    isNullableString(value.updated_at) &&
+    isNullableString(value.completed_at)
+  );
+}
+
+function isPartialResearchAttribution(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    (value.model_key === undefined || isNullableString(value.model_key)) &&
+    (value.provider_id === undefined || isNullableString(value.provider_id)) &&
+    (value.model_id === undefined || isNullableString(value.model_id)) &&
+    (value.route_mode === undefined || isString(value.route_mode)) &&
+    (value.task_category === undefined || isString(value.task_category)) &&
+    (value.fallback_used === undefined ||
+      typeof value.fallback_used === 'boolean')
+  );
+}
+
+function isPartialResearchGrounding(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const optionalFlags = [
+    'only_fetched_sources_used',
+    'untrusted_source_content',
+  ];
+  for (const key of optionalFlags) {
+    if (value[key] !== undefined && typeof value[key] !== 'boolean') {
+      return false;
+    }
+  }
+  const optionalNumbers = [
+    'searches_used',
+    'pages_attempted',
+    'gap_rounds_used',
+    'elapsed_seconds',
+  ];
+  for (const key of optionalNumbers) {
+    if (value[key] !== undefined && !isFiniteNumber(value[key])) {
+      return false;
+    }
+  }
+  return (
+    value.mode === undefined ||
+    (RESEARCH_MODES as readonly string[]).includes(String(value.mode))
+  );
+}
+
+function isResearchRunDetail(value: unknown): value is ResearchRunDetail {
+  if (!isResearchRunSummary(value)) {
+    return false;
+  }
+  const run = value as unknown as Record<string, unknown>;
+  return (
+    isString(run.answer) &&
+    isRecord(run.plan) &&
+    (run.plan.queries === undefined || isStringArray(run.plan.queries)) &&
+    (run.plan.recency === undefined ||
+      typeof run.plan.recency === 'boolean') &&
+    isStringArray(run.queries) &&
+    Array.isArray(run.sources) &&
+    run.sources.every(isResearchSource) &&
+    Array.isArray(run.citations) &&
+    run.citations.every(isResearchCitation) &&
+    isStringArray(run.invalid_citations) &&
+    isStringArray(run.warnings) &&
+    isPartialResearchGrounding(run.grounding) &&
+    isPartialResearchAttribution(run.attribution) &&
+    isRecord(run.usage)
+  );
+}
+
+function isResearchRunsResponse(
+  value: unknown,
+): value is ResearchRunsResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.runs) &&
+    value.runs.every(isResearchRunSummary) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+function isResearchAskResponse(value: unknown): value is ResearchAskResponse {
+  return (
+    isRecord(value) &&
+    (value.run_id === undefined || isString(value.run_id)) &&
+    isString(value.question) &&
+    isString(value.mode) &&
+    (RESEARCH_MODES as readonly string[]).includes(value.mode) &&
+    isString(value.answer) &&
+    Array.isArray(value.sources) &&
+    value.sources.every(isResearchSource) &&
+    Array.isArray(value.citations) &&
+    value.citations.every(isResearchCitation) &&
+    isStringArray(value.invalid_citations) &&
+    isStringArray(value.warnings) &&
+    isModelAttribution(value.attribution) &&
+    isRecord(value.usage) &&
+    (isSearchUsageResponse(value.usage) ||
+      typeof value.usage.configured === 'boolean') &&
+    isRecord(value.plan) &&
+    isStringArray(value.plan.queries) &&
+    typeof value.plan.recency === 'boolean' &&
+    isRecord(value.grounding) &&
+    value.grounding.only_fetched_sources_used === true &&
+    value.grounding.untrusted_source_content === true
+  );
+}
+
+function parseResearchAskEvent(
+  frame: { event: string; data: string; id?: string },
+): ResearchAskStreamEvent | null {
+  if (frame.data === '[DONE]') {
+    return null;
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(frame.data);
+  } catch {
+    throw new ApiError({
+      status: 502,
+      code: 'invalid_stream',
+      message: 'The backend sent an unreadable stream event.',
+    });
+  }
+  if (!isRecord(payload)) {
+    throw new ApiError({
+      status: 502,
+      code: 'invalid_stream',
+      message: 'The backend sent an unreadable stream event.',
+    });
+  }
+  if (frame.event === 'progress') {
+    if (
+      !isString(payload.stage) ||
+      !(RESEARCH_PROGRESS_STAGES as readonly string[]).includes(payload.stage) ||
+      !isString(payload.message) ||
+      (payload.provider !== undefined && !isString(payload.provider)) ||
+      (payload.query_count !== undefined &&
+        !isFiniteNumber(payload.query_count)) ||
+      (payload.candidate_count !== undefined &&
+        !isFiniteNumber(payload.candidate_count)) ||
+      (payload.round !== undefined && !isFiniteNumber(payload.round)) ||
+      (payload.source_count !== undefined &&
+        !isFiniteNumber(payload.source_count))
+    ) {
+      throw new ApiError({
+        status: 502,
+        code: 'invalid_stream',
+        message: 'The backend sent an unreadable stream event.',
+      });
+    }
+    return {
+      type: 'progress',
+      progress: payload as unknown as ResearchAskProgressEvent,
+    };
+  }
+  if (frame.event === 'final') {
+    if (!isResearchAskResponse(payload)) {
+      throw new ApiError({
+        status: 502,
+        code: 'invalid_stream',
+        message: 'The backend sent an unreadable stream event.',
+      });
+    }
+    return { type: 'final', response: payload };
+  }
+  if (frame.event === 'error') {
+    if (!isString(payload.code) || !isString(payload.message)) {
+      throw new ApiError({
+        status: 502,
+        code: 'invalid_stream',
+        message: 'The backend sent an unreadable stream event.',
+      });
+    }
+    return {
+      type: 'error',
+      error: { code: payload.code, message: payload.message },
+    };
+  }
+  return null;
 }
 
 function isFileRoot(value: unknown): value is FileRoot {
@@ -2434,6 +2724,156 @@ export class LiveAthenaApi implements AthenaApi {
     return payload;
   }
 
+  async getSearchUsage(
+    options: RequestOptions = {},
+  ): Promise<SearchUsageResponse> {
+    const response = await this.fetchRaw('/search/usage', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isSearchUsageResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async researchAsk(
+    input: ResearchAskInput,
+    options: ResearchAskOptions,
+  ): Promise<void> {
+    const body: Record<string, unknown> = { question: input.question };
+    if (input.mode !== undefined) {
+      body.mode = input.mode;
+    }
+    const response = await this.fetchRaw('/research/ask', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+      accept: 'text/event-stream',
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/event-stream') || !response.body) {
+      throw invalidResponse();
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    let terminal = false;
+    let streamClosed = false;
+    let aborted = false;
+
+    const handleAbort = () => {
+      aborted = true;
+      void reader.cancel().catch(() => {
+        // The stream may already be closed.
+      });
+    };
+    if (options.signal?.aborted) {
+      handleAbort();
+    } else {
+      options.signal?.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    const handleFrame = (frame: {
+      event: string;
+      data: string;
+      id?: string;
+    }): void => {
+      if (terminal || aborted) {
+        return;
+      }
+      const event = parseResearchAskEvent(frame);
+      if (!event) {
+        return;
+      }
+      if (event.type === 'final' || event.type === 'error') {
+        terminal = true;
+      }
+      options.onEvent(event);
+    };
+
+    try {
+      while (!terminal && !aborted) {
+        const { done, value } = await reader.read();
+        if (aborted || options.signal?.aborted) {
+          throw createAbortError();
+        }
+        if (done) {
+          streamClosed = true;
+          break;
+        }
+        const chunk = decoder.decode(value, { stream: true });
+        for (const frame of parser.push(chunk)) {
+          handleFrame(frame);
+          if (terminal || aborted) {
+            break;
+          }
+        }
+      }
+
+      if (aborted || options.signal?.aborted) {
+        throw createAbortError();
+      }
+
+      if (!terminal) {
+        for (const frame of parser.push(decoder.decode())) {
+          handleFrame(frame);
+          if (terminal) {
+            break;
+          }
+        }
+      }
+
+      if (!terminal) {
+        for (const frame of parser.finish()) {
+          handleFrame(frame);
+          if (terminal) {
+            break;
+          }
+        }
+      }
+
+      if (!terminal) {
+        throw new ApiError({
+          status: 502,
+          code: 'incomplete_stream',
+          message: 'The research stream ended before the answer was complete.',
+        });
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        try {
+          await reader.cancel();
+        } catch {
+          // The stream may already be closed after an abort.
+        }
+        throw error;
+      }
+      throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', handleAbort);
+      if (!streamClosed) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Cancellation is best-effort cleanup for an already-finished stream.
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock-release errors after a cancelled stream.
+      }
+    }
+  }
+
   async researchSearch(
     input: ResearchSearchInput,
     options: RequestOptions = {},
@@ -2543,6 +2983,49 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload;
+  }
+
+  async listResearchRuns(
+    options: ResearchRunsOptions = {},
+  ): Promise<ResearchRunsResponse> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const queryString = params.toString();
+    const response = await this.fetchRaw(
+      `/research/runs${queryString ? `?${queryString}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isResearchRunsResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getResearchRun(
+    runId: string,
+    options: RequestOptions = {},
+  ): Promise<ResearchRunResponse> {
+    const response = await this.fetchRaw(
+      `/research/runs/${encodeURIComponent(runId)}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isResearchRunDetail(payload.run)) {
+      throw invalidResponse();
+    }
+    return { run: payload.run };
   }
 
   async listFileRoots(options: RequestOptions = {}): Promise<FileRootsResponse> {

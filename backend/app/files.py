@@ -26,6 +26,7 @@ from backend.app.file_parsers import (
 )
 from backend.app.files_repository import FilesRepository
 from backend.app.llm_completion import complete_messages
+from backend.app.prompt_safety import escape_untrusted_delimiters
 
 logger = logging.getLogger("athena")
 
@@ -968,13 +969,14 @@ class FileService:
         limit = self.settings.file_external_summary_max_chars
         truncated = len(text) > limit
         excerpt = text[:limit]
+        safe_excerpt = escape_untrusted_delimiters(excerpt)
         user_message = (
             (f"Focus: {clean_focus}\n\n" if clean_focus else "")
-            + f"Document: {record['display_name']}\n"
+            + f"Document: {escape_untrusted_delimiters(record['display_name'])}\n"
             + f"Excerpt length: {len(excerpt)} of {len(text)} characters"
             + (" (truncated)\n\n" if truncated else "\n\n")
             + "<<<UNTRUSTED DOCUMENT EXCERPT START>>>\n"
-            + f"{excerpt}\n"
+            + f"{safe_excerpt}\n"
             + "<<<UNTRUSTED DOCUMENT EXCERPT END>>>"
         )
         messages = [

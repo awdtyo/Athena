@@ -64,6 +64,7 @@ _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _TOOL_ACTIVITY_LABELS = {
     "web_search": "Searching the web",
     "read_webpage": "Reading a webpage",
+    "web_research": "Researching the web",
     "list_tasks": "Checking tasks",
     "get_task": "Checking a task",
     "create_task": "Proposing a task",
@@ -84,6 +85,7 @@ _SEARCH_NOTICE_CODES = frozenset(
         "search_provider_not_configured",
         "search_auth_failed",
         "search_rate_limited",
+        "search_budget_exhausted",
         "search_timeout",
         "search_upstream_error",
         "url_not_allowed",
@@ -104,6 +106,7 @@ _EXTERNAL_TOOL_NAMES = frozenset(
     {
         "web_search",
         "read_webpage",
+        "web_research",
         "list_file_roots",
         "list_files",
         "list_processed_documents",
@@ -416,6 +419,9 @@ def _safe_tool_summary(
             return f"Web search returned {count} result(s)."
         if tool_name == "read_webpage":
             return "Webpage read completed."
+        if tool_name == "web_research":
+            count = len(result.get("sources") or [])
+            return f"Web research completed with {count} source(s)."
         if tool_name in {"list_tasks", "list_reminders", "search_memories"}:
             for key in ("tasks", "reminders", "memories"):
                 if key in result:
@@ -473,6 +479,11 @@ def _sources_from_result(tool_name: str, result: Any) -> list[dict[str, Any]]:
                 add(item)
     elif tool_name == "read_webpage" and isinstance(result, dict):
         add(result.get("source"))
+    elif tool_name == "web_research" and isinstance(result, dict):
+        rows = result.get("sources")
+        if isinstance(rows, list):
+            for item in rows[:12]:
+                add(item)
     return sources
 
 
@@ -1194,7 +1205,7 @@ class ConversationTurnService:
             if (
                 code in _SEARCH_NOTICE_CODES
                 or spec.name.startswith("google_")
-                or spec.name in {"web_search", "read_webpage"}
+                or spec.name in {"web_search", "read_webpage", "web_research"}
             ):
                 events.append(
                     self._notice(
@@ -1230,7 +1241,7 @@ class ConversationTurnService:
                 error_code=None,
                 sources_json=sources,
             )
-            if spec.name == "web_search":
+            if spec.name in {"web_search", "web_research"}:
                 for source in sources:
                     try:
                         normalized, _host, _port = validate_public_url(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_API_BASE_URL,
+  getApiOriginWarning,
   normalizeApiBaseUrl,
   readDashboardConfig,
 } from './config';
@@ -52,6 +53,37 @@ describe('dashboard configuration', () => {
     );
     expect(() => normalizeApiBaseUrl('file:///tmp/athena')).toThrow(/http/);
     expect(() => normalizeApiBaseUrl('not a url')).toThrow(/valid http/);
+  });
+
+  it('accepts local dashboard/API port differences but warns on host or scheme mismatches', () => {
+    expect(
+      getApiOriginWarning(
+        'http://127.0.0.1:8000',
+        'http://127.0.0.1:5173',
+      ),
+    ).toBeNull();
+    expect(
+      getApiOriginWarning(
+        'https://athena-laptop.tailnet-example.ts.net',
+        'https://athena-laptop.tailnet-example.ts.net:8443',
+      ),
+    ).toBeNull();
+
+    const localVsTailscale = getApiOriginWarning(
+      'https://aditya-4.tail92afaf.ts.net',
+      'http://127.0.0.1:5173',
+    );
+    expect(localVsTailscale).toContain('http://127.0.0.1:5173');
+    expect(localVsTailscale).toContain('https://aditya-4.tail92afaf.ts.net');
+    expect(localVsTailscale).toMatch(/SameSite=Strict/);
+    expect(localVsTailscale).toMatch(/VITE_ATHENA_API_BASE_URL/);
+
+    expect(
+      getApiOriginWarning(
+        'http://127.0.0.1:8000',
+        'https://athena-laptop.tailnet-example.ts.net:8443',
+      ),
+    ).toMatch(/different origins|SameSite=Strict/);
   });
 
   it('enables demo mode only for the explicit true value', () => {

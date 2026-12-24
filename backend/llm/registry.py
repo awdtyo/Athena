@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -19,10 +19,14 @@ TASK_CATEGORIES: tuple[str, ...] = (
     "reasoning",
     "coding",
     "research_analysis",
+    "research_planning",
     "summarization",
     "tool_action_planning",
 )
 ALLOWED_CAPABILITIES = frozenset({"text", "streaming", "tool_calling"})
+ALLOWED_REQUEST_PARAMS: dict[str, set[str]] = {
+    "reasoning_effort": {"low", "medium", "high"},
+}
 _MODEL_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 
 
@@ -57,6 +61,9 @@ class ModelDefinition:
     tasks: tuple[str, ...]
     warnings: tuple[str, ...]
     auto_eligible: bool = True
+    max_input_tokens: int | None = None
+    max_output_tokens_research: int | None = None
+    request_params: dict[str, Any] = field(default_factory=dict)
 
 
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -225,6 +232,45 @@ class ModelRegistry:
             if not tasks or not set(tasks) <= set(TASK_CATEGORIES):
                 raise ModelRegistryError("Model tasks are invalid.")
             warnings = _string_list(entry.get("warnings", []), "model warnings")
+            max_input_tokens = entry.get("max_input_tokens")
+            if max_input_tokens is not None:
+                if (
+                    isinstance(max_input_tokens, bool)
+                    or not isinstance(max_input_tokens, int)
+                    or max_input_tokens < 256
+                    or max_input_tokens > 2_000_000
+                ):
+                    raise ModelRegistryError(
+                        "Model max_input_tokens must be between 256 and 2000000."
+                    )
+            max_output_tokens_research = entry.get("max_output_tokens_research")
+            if max_output_tokens_research is not None:
+                if (
+                    isinstance(max_output_tokens_research, bool)
+                    or not isinstance(max_output_tokens_research, int)
+                    or max_output_tokens_research < 64
+                    or max_output_tokens_research > 32768
+                ):
+                    raise ModelRegistryError(
+                        "Model max_output_tokens_research must be between 64 and 32768."
+                    )
+            raw_request_params = entry.get("request_params", {})
+            if not isinstance(raw_request_params, dict):
+                raise ModelRegistryError("Model request_params must be a mapping.")
+            request_params: dict[str, Any] = {}
+            for param_name, param_value in raw_request_params.items():
+                if param_name not in ALLOWED_REQUEST_PARAMS:
+                    raise ModelRegistryError(
+                        "Model request_params contains an unsupported parameter."
+                    )
+                if (
+                    not isinstance(param_value, str)
+                    or param_value not in ALLOWED_REQUEST_PARAMS[param_name]
+                ):
+                    raise ModelRegistryError(
+                        "Model request_params contains an invalid value."
+                    )
+                request_params[param_name] = param_value
             models.append(
                 ModelDefinition(
                     key=key,
@@ -239,6 +285,9 @@ class ModelRegistry:
                     capabilities=capabilities,
                     tasks=tasks,
                     warnings=warnings,
+                    max_input_tokens=max_input_tokens,
+                    max_output_tokens_research=max_output_tokens_research,
+                    request_params=request_params,
                 )
             )
 
@@ -342,5 +391,6 @@ class ModelRegistry:
                 connect_timeout_seconds=settings.llm_connect_timeout_seconds,
                 max_output_tokens=settings.llm_max_output_tokens,
                 temperature=settings.llm_temperature,
+                request_params=model.request_params,
             )
         return providers

@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 
 from backend.app.auth import get_current_session
 from backend.app.errors import APIError
 from backend.app.research import (
     ResearchNotFoundError,
+    ResearchRunNotFoundError,
     ResearchSourceNotReadError,
     ResearchSynthesisError,
     ResearchValidationError,
 )
 from backend.app.schemas import (
+    ResearchAskRequest,
     ResearchReadRequest,
     ResearchSearchRequest,
     ResearchSynthesizeRequest,
@@ -38,6 +43,8 @@ def _service(request: Request) -> Any:
 def _translate(exc: Exception) -> APIError:
     if isinstance(exc, ResearchNotFoundError):
         return APIError(404, "research_source_not_found", "Research source not found.")
+    if isinstance(exc, ResearchRunNotFoundError):
+        return APIError(404, "research_run_not_found", "Research run not found.")
     if isinstance(exc, ResearchSourceNotReadError):
         return APIError(422, "source_not_read", str(exc))
     if isinstance(exc, ResearchSynthesisError):
@@ -106,6 +113,76 @@ async def research_synthesize(
     except APIError:
         raise
     except Exception as exc:
+        raise _translate(exc) from exc
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/ask")
+async def research_ask(
+    payload: ResearchAskRequest,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> Any:
+    service = _service(request)
+    if not payload.question.strip():
+        raise APIError(
+            422, "invalid_research_request", "question must be non-empty."
+        )
+    if not service.provider.is_configured:
+        raise _translate(SearchNotConfiguredError())
+
+    async def event_stream() -> AsyncIterator[str]:
+        try:
+            async for event_name, data in service.ask_events(
+                payload.question, payload.mode
+            ):
+                yield _sse(event_name, data)
+        except APIError as exc:
+            yield _sse(
+                "error", {"code": exc.code, "message": exc.message}
+            )
+        except Exception as exc:
+            try:
+                translated = _translate(exc)
+            except Exception:
+                translated = APIError(
+                    500, "internal_error", "Internal server error."
+                )
+            yield _sse(
+                "error",
+                {"code": translated.code, "message": translated.message},
+            )
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/runs")
+def list_research_runs(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100000),
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    runs, total = _service(request).list_runs(limit=limit, offset=offset)
+    return {"runs": runs, "total": total}
+
+
+@router.get("/runs/{run_id}")
+def get_research_run(
+    run_id: str,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    try:
+        return {"run": _service(request).get_run(run_id)}
+    except ResearchRunNotFoundError as exc:
         raise _translate(exc) from exc
 
 

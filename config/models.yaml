@@ -72,8 +72,11 @@ models:
       - reasoning
       - coding
       - research_analysis
+      - research_planning
       - summarization
       - tool_action_planning
+    request_params:
+      reasoning_effort: low
     warnings: []
 
   - key: gemini-3-5-flash-lite
@@ -81,7 +84,7 @@ models:
     model_id: gemini-3.5-flash-lite
     label: Gemini 3.5 Flash Lite
     description: Optional second-provider route, disabled by default.
-    enabled: true
+    enabled: false
     billing: free
     priority: 5
     timeout_seconds: 30

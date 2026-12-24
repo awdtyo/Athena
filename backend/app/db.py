@@ -491,6 +491,89 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE tool_approvals ADD COLUMN timezone TEXT",
         ),
     ),
+    Migration(
+        version=9,
+        name="search_quotas_cache_and_provider_state",
+        statements=(
+            "ALTER TABLE research_sources ADD COLUMN provider TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE research_sources ADD COLUMN published_date TEXT",
+            """
+            CREATE TABLE search_usage (
+                provider TEXT NOT NULL,
+                period TEXT NOT NULL CHECK (period IN ('day', 'month')),
+                period_key TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider, period, period_key)
+            )
+            """,
+            """
+            CREATE TABLE search_cache (
+                cache_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                size_chars INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            CREATE INDEX search_cache_expires_idx
+                ON search_cache (expires_at)
+            """,
+            """
+            CREATE INDEX search_cache_kind_expires_idx
+                ON search_cache (kind, expires_at)
+            """,
+            """
+            CREATE TABLE search_provider_state (
+                provider TEXT PRIMARY KEY,
+                failure_count INTEGER NOT NULL DEFAULT 0,
+                open_until TEXT,
+                last_error_code TEXT,
+                last_error_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
+    Migration(
+        version=10,
+        name="research_runs",
+        statements=(
+            """
+            CREATE TABLE research_runs (
+                id TEXT PRIMARY KEY,
+                question TEXT NOT NULL,
+                mode TEXT NOT NULL CHECK (mode IN ('quick', 'standard', 'deep')),
+                status TEXT NOT NULL CHECK (status IN (
+                    'running', 'completed', 'failed', 'cancelled'
+                )),
+                provider TEXT NOT NULL DEFAULT '',
+                answer TEXT NOT NULL DEFAULT '',
+                plan_json TEXT NOT NULL DEFAULT '{}',
+                queries_json TEXT NOT NULL DEFAULT '[]',
+                sources_json TEXT NOT NULL DEFAULT '[]',
+                citations_json TEXT NOT NULL DEFAULT '[]',
+                invalid_citations_json TEXT NOT NULL DEFAULT '[]',
+                warnings_json TEXT NOT NULL DEFAULT '[]',
+                grounding_json TEXT NOT NULL DEFAULT '{}',
+                attribution_json TEXT NOT NULL DEFAULT '{}',
+                usage_json TEXT NOT NULL DEFAULT '{}',
+                error_code TEXT,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX research_runs_created_idx
+                ON research_runs (created_at DESC)
+            """,
+        ),
+    ),
 )
 
 

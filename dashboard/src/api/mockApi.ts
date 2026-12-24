@@ -66,7 +66,14 @@ import type {
   ReminderListOptions,
   ReminderListResponse,
   RequestOptions,
+  ResearchAskInput,
+  ResearchAskOptions,
   ResearchReadResponse,
+  ResearchRunDetail,
+  ResearchRunResponse,
+  ResearchRunsOptions,
+  ResearchRunsResponse,
+  ResearchRunSummary,
   ResearchSearchInput,
   ResearchSearchResponse,
   ResearchSource,
@@ -78,6 +85,8 @@ import type {
   ResearchSynthesisResponse,
   RoutingMode,
   RoutingModeState,
+  SearchProviderUsage,
+  SearchUsageResponse,
   SessionResponse,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
@@ -989,6 +998,7 @@ export class MockAthenaApi implements AthenaApi {
   private readonly tasks = new Map<string, TaskItem>();
   private readonly reminders = new Map<string, Reminder>();
   private readonly researchSources = new Map<string, ResearchSource>();
+  private readonly researchRuns = new Map<string, ResearchRunDetail>();
   private readonly documents = new Map<string, ProcessedDocumentDetail>();
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
@@ -1001,6 +1011,7 @@ export class MockAthenaApi implements AthenaApi {
   private taskSequence = 0;
   private reminderSequence = 0;
   private researchSequence = 0;
+  private researchRunSequence = 0;
   private documentSequence = 0;
   private readonly toolApprovals = new Map<string, ToolApproval>();
   private readonly cancelledVoiceSessions = new Set<string>();
@@ -3542,6 +3553,260 @@ export class MockAthenaApi implements AthenaApi {
       },
       notice:
         'Demo mode: synthetic research data only. No external provider or webpage is contacted.',
+      search_usage: this.mockSearchUsage(),
+    };
+  }
+
+  private mockSearchUsage(): SearchUsageResponse {
+    const names = ['tavily', 'exa', 'searxng'];
+    const providers: SearchProviderUsage[] = names.map((name) => ({
+      name,
+      configured: name === 'tavily',
+      privacy_note:
+        'Demo mode: no search provider is contacted. In live mode, search queries are sent to configured providers.',
+      budget_monthly: name === 'searxng' ? null : 1000,
+      used_day: 0,
+      used_month: 0,
+      remaining_month: name === 'searxng' ? null : 1000,
+      soft_limit_reached: false,
+      circuit: {
+        provider: name,
+        open: false,
+        failure_count: 0,
+        open_until: null,
+        last_error_code: null,
+        last_error_at: null,
+      },
+    }));
+    return {
+      order: names,
+      configured: true,
+      providers,
+      cache: { entries: 0, size_chars: 0, hits: 0 },
+      last_error: null,
+    };
+  }
+
+  async getSearchUsage(
+    options: RequestOptions = {},
+  ): Promise<SearchUsageResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return this.mockSearchUsage();
+  }
+
+  async researchAsk(
+    input: ResearchAskInput,
+    options: ResearchAskOptions,
+  ): Promise<void> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const question = input.question.trim();
+    if (!question || question.length > 2000) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'question must contain between 1 and 2000 characters.',
+      );
+    }
+    const mode = input.mode ?? 'standard';
+    if (!['quick', 'standard', 'deep'].includes(mode)) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        'mode must be quick, standard, or deep.',
+      );
+    }
+    const stages: Array<{
+      stage:
+        | 'planning'
+        | 'searching'
+        | 'reading'
+        | 'checking_gaps'
+        | 'writing';
+      message: string;
+      provider?: string;
+    }> =
+      mode === 'quick'
+        ? [
+            {
+              stage: 'searching',
+              message: 'Searching with tavily...',
+              provider: 'tavily',
+            },
+            { stage: 'reading', message: 'Reading up to 3 source page(s)...' },
+            { stage: 'writing', message: 'Writing a cited answer...' },
+          ]
+        : [
+            { stage: 'planning', message: 'Planning research queries...' },
+            {
+              stage: 'searching',
+              message: 'Searching with tavily...',
+              provider: 'tavily',
+            },
+            { stage: 'reading', message: 'Reading up to 4 source page(s)...' },
+            {
+              stage: 'checking_gaps',
+              message: 'Checking for missing information...',
+            },
+            { stage: 'writing', message: 'Writing a cited answer...' },
+          ];
+    for (const item of stages) {
+      await abortableDelay(this.chunkDelayMs, options.signal);
+      options.onEvent({ type: 'progress', progress: item });
+    }
+    const timestamp = this.now().toISOString();
+    this.researchSequence += 1;
+    const source: ResearchSource = {
+      id: `demo-research-${this.researchSequence}`,
+      url: `https://demo.athena.invalid/ask/${encodeURIComponent(
+        question.slice(0, 40).replace(/[^a-z0-9]+/gi, '-'),
+      )}`,
+      title: `Synthetic research source for: ${question}`.slice(0, 160),
+      domain: 'demo.athena.invalid',
+      snippet: `Synthetic snippet for “${question}”.`,
+      status: 'fetched',
+      readable: true,
+      fetched_at: timestamp,
+      content_type: 'text/html',
+      word_count: 24,
+      error_code: null,
+      excerpt: `Synthetic demo research excerpt answering “${question}”.`,
+      text: `Synthetic demo research excerpt answering “${question}”. This placeholder content was generated locally in demo mode.`,
+      provider: 'tavily',
+      published_date: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.researchSources.set(source.id, source);
+    this.researchRunSequence += 1;
+    const runId = `demo-research-run-${this.researchRunSequence}`;
+    const publicSource = publicResearchSource(source);
+    const citations = [
+      {
+        marker: '[S1]',
+        source_id: source.id,
+        url: source.url,
+        title: source.title,
+        domain: source.domain,
+        provider: 'tavily',
+      },
+    ];
+    const warnings = [
+      'Demo mode: synthetic research answer only. Source text is placeholder content.',
+    ];
+    const attribution = {
+      model_key: 'demo-balanced',
+      provider_id: DEMO_PROVIDER_ID,
+      model_id: 'synthetic/demo',
+      route_mode: 'auto',
+      task_category: 'research_analysis',
+      fallback_used: false,
+    };
+    const usage = this.mockSearchUsage();
+    const plan = { queries: [question], recency: false };
+    const grounding = {
+      only_fetched_sources_used: true as const,
+      untrusted_source_content: true as const,
+      mode,
+      searches_used: 1,
+      pages_attempted: 1,
+      gap_rounds_used: 0,
+      elapsed_seconds: 0,
+    };
+    const answer = `Synthetic demo research answer for “${question}” [S1]. This answer was generated locally in demo mode; no live search provider or model was contacted.`;
+    this.researchRuns.set(runId, {
+      id: runId,
+      question,
+      mode,
+      status: 'completed',
+      provider: 'tavily',
+      source_count: 1,
+      citation_count: 1,
+      error_code: null,
+      error_message: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+      completed_at: timestamp,
+      answer,
+      plan,
+      queries: plan.queries,
+      sources: [publicSource],
+      citations,
+      invalid_citations: [],
+      warnings,
+      grounding,
+      attribution,
+      usage,
+    });
+    options.onEvent({
+      type: 'final',
+      response: {
+        run_id: runId,
+        question,
+        mode,
+        answer,
+        sources: [publicSource],
+        citations,
+        invalid_citations: [],
+        warnings,
+        attribution,
+        usage,
+        plan,
+        grounding,
+      },
+    });
+  }
+
+  async listResearchRuns(
+    options: ResearchRunsOptions = {},
+  ): Promise<ResearchRunsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const runs = [...this.researchRuns.values()].reverse();
+    const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+    const offset = Math.max(options.offset ?? 0, 0);
+    const page: ResearchRunSummary[] = runs
+      .slice(offset, offset + limit)
+      .map((run) => ({
+        id: run.id,
+        question: run.question,
+        mode: run.mode,
+        status: run.status,
+        provider: run.provider,
+        source_count: run.source_count,
+        citation_count: run.citation_count,
+        error_code: run.error_code,
+        error_message: run.error_message,
+        created_at: run.created_at,
+        updated_at: run.updated_at,
+        completed_at: run.completed_at,
+      }));
+    return { runs: page, total: runs.length };
+  }
+
+  async getResearchRun(
+    runId: string,
+    options: RequestOptions = {},
+  ): Promise<ResearchRunResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const run = this.researchRuns.get(runId.trim());
+    if (!run) {
+      throw mockError(
+        404,
+        'research_run_not_found',
+        'Research run not found.',
+      );
+    }
+    return {
+      run: {
+        ...run,
+        plan: { ...run.plan },
+        queries: [...run.queries],
+        sources: run.sources.map((source) => ({ ...source })),
+        citations: run.citations.map((citation) => ({ ...citation })),
+        invalid_citations: [...run.invalid_citations],
+        warnings: [...run.warnings],
+        grounding: { ...run.grounding },
+        attribution: { ...run.attribution },
+      },
     };
   }
 
@@ -5016,7 +5281,7 @@ export class MockAthenaApi implements AthenaApi {
       version: 1,
       chat_tools_enabled: true,
       voice_chat_tools_enabled: false,
-      auto_approve: ['read_webpage', 'web_search'],
+      auto_approve: ['read_webpage', 'web_research', 'web_search'],
       read_webpage_auto_approve_scope: ['same_turn_web_search', 'user_message'],
       limits: {
         max_tool_calls_per_turn: 6,

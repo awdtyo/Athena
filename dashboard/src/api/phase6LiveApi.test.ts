@@ -12,7 +12,10 @@ import {
   fakeProcessedDocument,
   fakeProcessedDocumentDetail,
   fakeReminder,
+  fakeResearchRunDetail,
+  fakeResearchRunSummary,
   fakeResearchStatus,
+  fakeSearchUsage,
   fakeTask,
 } from '../test/fakes';
 
@@ -38,6 +41,64 @@ function createFetch(
     return handler(url, init);
   };
   return { fetchImpl, calls };
+}
+
+function sseResponse(body: string): Response {
+  const bytes = new TextEncoder().encode(body);
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    },
+  );
+}
+
+function fakeResearchAskPayload(overrides: Record<string, unknown> = {}) {
+  const source = fakeFetchedResearchSource;
+  return {
+    question: 'Synthetic research question?',
+    mode: 'deep',
+    answer: 'Synthetic research answer [S1].',
+    sources: [{ ...source, provider: 'tavily' }],
+    citations: [
+      {
+        marker: '[S1]',
+        source_id: source.id,
+        url: source.url,
+        title: source.title,
+        domain: source.domain,
+        provider: 'tavily',
+      },
+    ],
+    invalid_citations: [],
+    warnings: [],
+    attribution: {
+      model_key: 'test-lite',
+      provider_id: 'test-provider',
+      model_id: 'synthetic/lite',
+      route_mode: 'auto',
+      task_category: 'research_analysis',
+      fallback_used: false,
+    },
+    usage: fakeSearchUsage,
+    plan: { queries: ['synthetic research query'], recency: false },
+    grounding: {
+      only_fetched_sources_used: true,
+      untrusted_source_content: true,
+      mode: 'deep',
+      searches_used: 2,
+      pages_attempted: 1,
+      gap_rounds_used: 1,
+      elapsed_seconds: 0.75,
+    },
+    ...overrides,
+  };
 }
 
 const baseUrl = 'http://127.0.0.1:8000';
@@ -264,6 +325,212 @@ describe('LiveAthenaApi Phase 6 research endpoints', () => {
     });
     expect(synthesis.grounding.only_fetched_sources_used).toBe(true);
     expect(synthesis.citations[0].marker).toBe('[S1]');
+  });
+
+  it('lists saved research runs and fetches a run detail', async () => {
+    const { fetchImpl, calls } = createFetch(async (url) => {
+      if (url.includes('/research/runs?')) {
+        return jsonResponse({ runs: [fakeResearchRunSummary], total: 1 });
+      }
+      if (url.endsWith('/research/runs/run-1')) {
+        return jsonResponse({ run: fakeResearchRunDetail });
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'no' } }, 404);
+    });
+    const api = new LiveAthenaApi({ baseUrl, fetchImpl });
+
+    const listed = await api.listResearchRuns({ limit: 5, offset: 0 });
+    expect(calls[0].url).toBe(`${baseUrl}/research/runs?limit=5&offset=0`);
+    expect(listed.total).toBe(1);
+    expect(listed.runs[0].id).toBe('run-1');
+
+    const detail = await api.getResearchRun('run-1');
+    expect(calls[1].url).toBe(`${baseUrl}/research/runs/run-1`);
+    expect(detail.run.answer).toBe('Synthetic saved research answer [S1].');
+
+    const brokenList = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        jsonResponse({ runs: [{ id: 'bad' }], total: 1 }),
+      ).fetchImpl,
+    });
+    await expect(brokenList.listResearchRuns()).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+
+    const brokenDetail = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        jsonResponse({ run: { id: 'run-1' } }),
+      ).fetchImpl,
+    });
+    await expect(brokenDetail.getResearchRun('run-1')).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+
+  it('fetches search usage and rejects malformed usage payloads', async () => {
+    const { fetchImpl, calls } = createFetch(async (url) => {
+      if (url.endsWith('/search/usage')) {
+        return jsonResponse(fakeSearchUsage);
+      }
+      return jsonResponse({ broken: true });
+    });
+    const api = new LiveAthenaApi({ baseUrl, fetchImpl });
+
+    const usage = await api.getSearchUsage();
+    expect(calls[0].url).toBe(`${baseUrl}/search/usage`);
+    expect(usage.configured).toBe(true);
+    expect(usage.order).toEqual(['tavily', 'exa', 'searxng']);
+    expect(usage.providers[0].used_month).toBe(4);
+
+    const brokenApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () => jsonResponse({ providers: 'bad' }))
+        .fetchImpl,
+    });
+    await expect(brokenApi.getSearchUsage()).rejects.toBeInstanceOf(ApiError);
+    await expect(brokenApi.getSearchUsage()).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+
+  it('streams research progress and final events over SSE', async () => {
+    const finalPayload = fakeResearchAskPayload();
+    const { fetchImpl, calls } = createFetch(async (url, init) => {
+      if (url.endsWith('/research/ask')) {
+        expect(init.method).toBe('POST');
+        return sseResponse(
+          `event: progress\ndata: ${JSON.stringify({
+            stage: 'searching',
+            message: 'Searching with exa...',
+            provider: 'exa',
+            query_count: 2,
+          })}\n\n` +
+            `event: progress\ndata: ${JSON.stringify({
+              stage: 'checking_gaps',
+              message: 'Checking for missing information...',
+              round: 1,
+            })}\n\n` +
+            `event: final\ndata: ${JSON.stringify(finalPayload)}\n\n`,
+        );
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'no' } }, 404);
+    });
+    const api = new LiveAthenaApi({ baseUrl, fetchImpl });
+    const events: Array<{ type: string; [key: string]: unknown }> = [];
+
+    await api.researchAsk(
+      { question: 'Synthetic research question?', mode: 'deep' },
+      { onEvent: (event) => events.push(event) },
+    );
+
+    expect(calls[0].url).toBe(`${baseUrl}/research/ask`);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      question: 'Synthetic research question?',
+      mode: 'deep',
+    });
+    expect(events).toHaveLength(3);
+    expect(events[0]).toEqual({
+      type: 'progress',
+      progress: {
+        stage: 'searching',
+        message: 'Searching with exa...',
+        provider: 'exa',
+        query_count: 2,
+      },
+    });
+    expect(events[1]).toMatchObject({
+      type: 'progress',
+      progress: { stage: 'checking_gaps', round: 1 },
+    });
+    expect(events[2]).toMatchObject({
+      type: 'final',
+      response: {
+        mode: 'deep',
+        answer: 'Synthetic research answer [S1].',
+      },
+    });
+  });
+
+  it('reports SSE error events and rejects malformed or incomplete streams', async () => {
+    const errorApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        sseResponse(
+          'event: error\ndata: {"code":"provider_auth_failed","message":"Authentication failed."}\n\n',
+        ),
+      ).fetchImpl,
+    });
+    const events: Array<{ type: string; [key: string]: unknown }> = [];
+    await errorApi.researchAsk(
+      { question: 'Synthetic?', mode: 'quick' },
+      { onEvent: (event) => events.push(event) },
+    );
+    expect(events).toEqual([
+      {
+        type: 'error',
+        error: {
+          code: 'provider_auth_failed',
+          message: 'Authentication failed.',
+        },
+      },
+    ]);
+
+    const malformedApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        sseResponse('event: progress\ndata: {not-json}\n\n'),
+      ).fetchImpl,
+    });
+    await expect(
+      malformedApi.researchAsk(
+        { question: 'Synthetic?', mode: 'quick' },
+        { onEvent: () => undefined },
+      ),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_stream' });
+
+    const incompleteApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        sseResponse(
+          'event: progress\ndata: {"stage":"planning","message":"Planning..."}\n\n',
+        ),
+      ).fetchImpl,
+    });
+    await expect(
+      incompleteApi.researchAsk(
+        { question: 'Synthetic?', mode: 'standard' },
+        { onEvent: () => undefined },
+      ),
+    ).rejects.toMatchObject({ status: 502, code: 'incomplete_stream' });
+
+    const preflightApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'search_not_configured',
+              message:
+                'No search provider configured: add ATHENA_TAVILY_API_KEY; the Groq key is only for the language model.',
+            },
+          },
+          503,
+        ),
+      ).fetchImpl,
+    });
+    await expect(
+      preflightApi.researchAsk(
+        { question: 'Synthetic?', mode: 'quick' },
+        { onEvent: () => undefined },
+      ),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'search_not_configured',
+      message:
+        'No search provider configured: add ATHENA_TAVILY_API_KEY; the Groq key is only for the language model.',
+    });
   });
 
   it('surfaces research error envelopes and rejects malformed payloads', async () => {

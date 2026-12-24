@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -11,9 +14,12 @@ import httpx
 from backend.llm.base import (
     LLMStreamEvent,
     ProviderAuthenticationError,
+    ProviderEmptyResponseError,
+    ProviderModelUnavailableError,
     ProviderNotConfiguredError,
     ProviderRateLimitError,
     ProviderRequestError,
+    ProviderRequestTooLargeError,
     ProviderResponseError,
     ProviderTemporaryError,
     ProviderTimeoutError,
@@ -21,6 +27,112 @@ from backend.llm.base import (
     ToolCall,
     ToolCallEvent,
 )
+
+_MAX_ERROR_BODY_BYTES = 4096
+_TOO_LARGE_RE = re.compile(
+    r"context[_ ]length|context window|request[_ ]too[_ ]large|"
+    r"tokens? (?:exceed|limit)|maximum context|too many tokens|"
+    r"payload too large|reduce the length",
+    re.IGNORECASE,
+)
+_MODEL_UNAVAILABLE_RE = re.compile(
+    r"model[_ ]not[_ ]found|decommission|model[_ ]not[_ ]available|"
+    r"unknown model|unsupported model|model has been (?:retired|removed)",
+    re.IGNORECASE,
+)
+
+
+async def _read_error_body(response: httpx.Response) -> bytes:
+    """Read a bounded error response body for safe classification only."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        async for chunk in response.aiter_bytes():
+            if not isinstance(chunk, bytes):
+                continue
+            remaining = _MAX_ERROR_BODY_BYTES - total
+            if remaining <= 0:
+                break
+            chunks.append(chunk[:remaining])
+            total += len(chunk[:remaining])
+    except Exception:
+        return b""
+    return b"".join(chunks)
+
+
+def _safe_error_terms(body: bytes) -> str:
+    if not body:
+        return ""
+    try:
+        payload = json.loads(body.decode("utf-8", errors="ignore"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    terms: list[str] = []
+
+    def collect(value: Any, depth: int = 0) -> None:
+        if depth > 3:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {"error", "type", "code", "message", "param", "detail"}:
+                    if isinstance(item, (str, int, float)):
+                        terms.append(str(item))
+                    elif isinstance(item, dict):
+                        collect(item, depth + 1)
+        elif isinstance(value, str):
+            terms.append(value)
+
+    if isinstance(payload, dict):
+        collect(payload.get("error"))
+        for key in ("message", "detail", "type", "code"):
+            item = payload.get(key)
+            if isinstance(item, str):
+                terms.append(item)
+    return " ".join(terms)[:1024]
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        seconds = float(cleaned)
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(cleaned)
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        seconds = (parsed - datetime.now(timezone.utc)).total_seconds()
+    if seconds < 0:
+        return 0.0
+    return min(seconds, 3600.0)
+
+
+def _classify_http_error(
+    status_code: int,
+    body: bytes,
+    retry_after_header: str | None,
+) -> Exception:
+    terms = _safe_error_terms(body)
+    if status_code in {401, 403}:
+        return ProviderAuthenticationError()
+    if status_code == 429:
+        return ProviderRateLimitError(
+            retry_after=_parse_retry_after(retry_after_header)
+        )
+    if status_code == 413 or _TOO_LARGE_RE.search(terms):
+        return ProviderRequestTooLargeError()
+    if status_code == 404 or _MODEL_UNAVAILABLE_RE.search(terms):
+        return ProviderModelUnavailableError()
+    if status_code >= 500:
+        return ProviderTemporaryError()
+    if status_code >= 400:
+        return ProviderRequestError()
+    return ProviderResponseError()
 
 
 def _extract_text_content(content: Any) -> str:
@@ -126,6 +238,7 @@ class OpenAICompatibleProvider:
         connect_timeout_seconds: float,
         max_output_tokens: int,
         temperature: float,
+        request_params: dict[str, Any] | None = None,
         http_client: httpx.AsyncClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -137,6 +250,7 @@ class OpenAICompatibleProvider:
         self.connect_timeout_seconds = connect_timeout_seconds
         self.max_output_tokens = max_output_tokens
         self.temperature = temperature
+        self.request_params = dict(request_params or {})
         self._http_client = http_client
         self._transport = transport
 
@@ -184,6 +298,9 @@ class OpenAICompatibleProvider:
         }
         if tools:
             payload["tools"] = tools
+        reasoning_effort = self.request_params.get("reasoning_effort")
+        if reasoning_effort in {"low", "medium", "high"}:
+            payload["reasoning_effort"] = reasoning_effort
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -214,6 +331,9 @@ class OpenAICompatibleProvider:
                             and attempt == 0
                             and "max_completion_tokens" in payload
                         ):
+                            raw_error = await _read_error_body(response)
+                            if _TOO_LARGE_RE.search(_safe_error_terms(raw_error)):
+                                raise ProviderRequestTooLargeError()
                             payload = {
                                 (
                                     "max_tokens"
@@ -224,16 +344,16 @@ class OpenAICompatibleProvider:
                             }
                             retry_with_legacy_tokens = True
                         else:
-                            if response.status_code in {401, 403}:
-                                raise ProviderAuthenticationError()
-                            if response.status_code == 429:
-                                raise ProviderRateLimitError()
-                            if response.status_code >= 500:
-                                raise ProviderTemporaryError()
                             if response.status_code >= 400:
-                                raise ProviderRequestError()
+                                raw_error = await _read_error_body(response)
+                                raise _classify_http_error(
+                                    response.status_code,
+                                    raw_error,
+                                    response.headers.get("retry-after"),
+                                )
                             tool_calls: dict[int, dict[str, str]] = {}
                             finish_reason: str | None = None
+                            emitted_text = False
                             async for line in response.aiter_lines():
                                 if not line or line.startswith(":"):
                                     continue
@@ -256,8 +376,15 @@ class OpenAICompatibleProvider:
                                                 finish_reason = reason
                                 delta = _extract_text_delta(event)
                                 if delta:
+                                    emitted_text = True
                                     yield TextDelta(delta)
                                 _collect_tool_call_deltas(event, tool_calls)
+                            if (
+                                not emitted_text
+                                and not tool_calls
+                                and finish_reason == "length"
+                            ):
+                                raise ProviderEmptyResponseError()
                             if finish_reason not in {"length", "content_filter"}:
                                 for index in sorted(tool_calls):
                                     entry = tool_calls[index]

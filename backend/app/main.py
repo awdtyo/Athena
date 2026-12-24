@@ -58,6 +58,7 @@ from backend.app.routes import (
     memories,
     productivity,
     research,
+    search,
     system,
     tools,
     voice,
@@ -65,6 +66,7 @@ from backend.app.routes import (
 from backend.app.routing import ModelRouter
 from backend.app.routing_repository import RoutingRepository
 from backend.app.search import SearchProvider, build_search_provider
+from backend.app.search_repository import SearchRepository
 from backend.app.storage_guard import StorageMountError, ensure_storage_ready
 from backend.app.system_monitor import SystemMonitor
 from backend.app.tool_policy import ToolPolicyError, load_tool_policy
@@ -236,10 +238,12 @@ def create_app(
         app.state.reminder_scheduler = reminder_scheduler
 
         research_repository = ResearchRepository(database)
+        search_repository = SearchRepository(database)
+        app.state.search_repo = search_repository
         active_search_provider = (
             search_provider
             if search_provider is not None
-            else build_search_provider(settings)
+            else build_search_provider(settings, repository=search_repository)
         )
         active_fetcher = (
             web_fetcher
@@ -256,6 +260,9 @@ def create_app(
             fetcher=active_fetcher,
             model_router=app.state.model_router,
             settings=settings,
+            search_repository=getattr(
+                active_search_provider, "repository", None
+            ),
         )
         app.state.research_repo = research_repository
         app.state.research = research_service
@@ -439,6 +446,7 @@ def create_app(
     app.include_router(voice.router)
     app.include_router(productivity.router)
     app.include_router(research.router)
+    app.include_router(search.router)
     app.include_router(files.router)
     app.include_router(tools.router)
     app.include_router(google.router)

@@ -144,6 +144,6 @@ def default_tool_policy() -> ToolPolicy:
     """Return the built-in policy used only when tests construct no file path."""
     return ToolPolicy(
         version=1,
-        auto_approve=frozenset({"web_search", "read_webpage"}),
+        auto_approve=frozenset({"web_search", "read_webpage", "web_research"}),
         limits=ToolPolicyLimits(),
     )

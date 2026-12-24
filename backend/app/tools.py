@@ -66,6 +66,7 @@ CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "cancel_reminder": "Propose cancelling a reminder; requires approval.",
     "web_search": "Search the web for current information.",
     "read_webpage": "Fetch and read text from a public webpage URL.",
+    "web_research": "Run bounded multi-step web research with cited sources.",
     "summarize_document_external": "Share a local document excerpt with the model provider; requires approval.",
     "delete_processed_document": "Propose deleting a processed document record; requires approval.",
     "shell_command": "Blocked shell command placeholder.",
@@ -462,6 +463,26 @@ async def tool_read_webpage(
 ) -> dict[str, Any]:
     """Fetch and extract a public webpage; requires explicit approval."""
     return await context.research.read(url)
+
+
+async def tool_web_research(
+    context: ToolContext,
+    *,
+    question: str,
+    mode: str | None = None,
+) -> dict[str, Any]:
+    """Run the bounded research pipeline and return the final cited answer."""
+    final: dict[str, Any] | None = None
+    async for event_name, payload in context.research.ask_events(
+        question, mode
+    ):
+        if event_name == "final":
+            final = payload
+    if final is None:
+        raise ResearchSynthesisError(
+            "Web research did not produce a final answer."
+        )
+    return final
 
 
 async def tool_summarize_document_external(
@@ -971,6 +992,18 @@ def _summary_read_webpage(context: ToolContext, args: dict[str, Any]) -> str:
         f"Fetch and extract the public webpage at "
         f"{_short(str(args.get('url', '')), 200)}. "
         "This sends a request from this device to that website."
+    )
+
+
+def _summary_web_research(context: ToolContext, args: dict[str, Any]) -> str:
+    mode = str(args.get("mode") or context.settings.research_default_mode)
+    provider = context.research.provider
+    return (
+        f"Run {mode} web research for "
+        f"\"{_short(str(args.get('question', '')), 160)}\" using "
+        f"{getattr(provider, 'name', 'the configured search provider')}. "
+        "This sends queries to configured search providers and reads public "
+        "webpages."
     )
 
 
@@ -1531,6 +1564,30 @@ class ToolRegistry:
                 ),
                 handler=tool_read_webpage,
                 summarizer=_summary_read_webpage,
+            ),
+        )
+        self._register(
+            ToolSpec(
+                name="web_research",
+                description=(
+                    "Run bounded multi-step web research (search, read public "
+                    "pages, and write a cited answer). Requires explicit "
+                    "approval because queries and page requests leave the "
+                    "device."
+                ),
+                tier="approval",
+                parameters=_schema_object(
+                    {
+                        "question": _string(max_length=2000),
+                        "mode": _string(
+                            max_length=20,
+                            enum=["quick", "standard", "deep"],
+                        ),
+                    },
+                    required=["question"],
+                ),
+                handler=tool_web_research,
+                summarizer=_summary_web_research,
             ),
         )
         self._register(

@@ -2,6 +2,7 @@ version: 1
 auto_approve:
   - web_search
   - read_webpage
+  - web_research
 limits:
   max_tool_calls_per_turn: 6
   max_model_round_trips_per_turn: 5

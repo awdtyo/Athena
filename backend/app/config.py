@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import socket
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -25,6 +26,68 @@ _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]*\.service$")
 PROVIDER_CREDENTIAL_FIELDS = frozenset({"groq_api_key", "gemini_api_key"})
+SEARCH_PROVIDER_NAMES = ("tavily", "exa", "searxng", "brave")
+
+
+def _is_private_search_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_unspecified or ip.is_multicast:
+        return False
+    return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+
+
+def validate_searxng_base_url(value: str) -> str:
+    """Validate a SearXNG base URL restricted to loopback/private hosts."""
+    cleaned = value.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("searxng_url must be an http(s) URL")
+    if parsed.username or parsed.password:
+        raise ValueError("searxng_url must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("searxng_url must not contain query or fragment")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("searxng_url must include a host")
+    if host == "localhost" or host.endswith(".localhost"):
+        pass
+    else:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                infos = socket.getaddrinfo(
+                    host,
+                    parsed.port or (443 if parsed.scheme == "https" else 80),
+                    type=socket.SOCK_STREAM,
+                )
+            except OSError as exc:
+                raise ValueError(
+                    "searxng_url host must resolve to a loopback or private address"
+                ) from exc
+            addresses = {info[4][0] for info in infos if info[4]}
+            if not addresses or any(
+                not _is_private_search_address(str(address))
+                for address in addresses
+            ):
+                raise ValueError(
+                    "searxng_url host must be a loopback or private address"
+                )
+        else:
+            if not _is_private_search_address(str(ip)):
+                raise ValueError(
+                    "searxng_url host must be a loopback or private address"
+                )
+    if ".." in parsed.path:
+        raise ValueError("searxng_url path must not contain traversal")
+    return cleaned
 GOOGLE_READ_SERVICES: tuple[str, ...] = (
     "gmail",
     "calendar",
@@ -80,6 +143,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
     llm_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     llm_max_output_tokens: int = Field(default=1024, ge=1, le=8192)
+    llm_max_output_tokens_research: int = Field(
+        default=2048, ge=64, le=8192
+    )
     llm_temperature: float = Field(default=0.7, ge=0.0, le=2.0)
 
     models_config_file: Path = Field(default=Path("config/models.yaml"))
@@ -129,10 +195,28 @@ class Settings(BaseSettings):
     scheduler_interval_seconds: int = Field(default=15, ge=1, le=3600)
 
     search_provider: Literal["tavily", "brave"] = "tavily"
+    search_provider_order: str = "tavily,exa,searxng"
     tavily_api_key: SecretStr | None = None
+    exa_api_key: SecretStr | None = None
     brave_search_api_key: SecretStr | None = None
+    searxng_url: str = ""
+    tavily_monthly_budget: int = Field(default=1000, ge=0, le=1_000_000)
+    exa_monthly_budget: int = Field(default=1000, ge=0, le=1_000_000)
+    searxng_monthly_budget: int = Field(default=0, ge=0, le=1_000_000)
     search_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     search_max_results: int = Field(default=5, ge=1, le=10)
+    search_per_domain_cap: int = Field(default=2, ge=1, le=20)
+    search_cache_ttl_minutes: int = Field(default=360, ge=1, le=10080)
+    search_cache_recency_ttl_minutes: int = Field(default=15, ge=1, le=1440)
+    page_cache_ttl_hours: int = Field(default=24, ge=1, le=720)
+    search_negative_cache_seconds: int = Field(default=60, ge=0, le=3600)
+    search_cache_max_entries: int = Field(default=500, ge=10, le=10000)
+    search_cache_max_value_chars: int = Field(
+        default=200000, ge=1000, le=2_000_000
+    )
+    search_cache_bypass: bool = False
+    search_circuit_failure_threshold: int = Field(default=3, ge=1, le=20)
+    search_circuit_cooldown_seconds: int = Field(default=60, ge=1, le=3600)
     research_fetch_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     research_max_page_bytes: int = Field(
         default=2 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024
@@ -143,6 +227,23 @@ class Settings(BaseSettings):
     research_max_source_chars_for_model: int = Field(
         default=6000, ge=500, le=20000
     )
+    research_default_mode: Literal["quick", "standard", "deep"] = "standard"
+    research_quick_max_searches: int = Field(default=1, ge=1, le=10)
+    research_quick_max_pages: int = Field(default=3, ge=1, le=20)
+    research_standard_max_searches: int = Field(default=4, ge=1, le=20)
+    research_standard_max_pages: int = Field(default=4, ge=1, le=20)
+    research_deep_max_searches: int = Field(default=8, ge=1, le=30)
+    research_deep_max_pages: int = Field(default=8, ge=1, le=30)
+    research_standard_gap_rounds: int = Field(default=1, ge=0, le=4)
+    research_deep_gap_rounds: int = Field(default=2, ge=0, le=5)
+    research_time_budget_seconds: float = Field(default=60.0, gt=0, le=600)
+    research_max_concurrent_reads: int = Field(default=3, ge=1, le=8)
+    research_max_input_tokens: int = Field(
+        default=24000, ge=1000, le=200000
+    )
+    research_max_passages_per_source: int = Field(default=3, ge=1, le=10)
+    research_max_passage_chars: int = Field(default=1200, ge=200, le=5000)
+    research_planner_output_tokens: int = Field(default=384, ge=64, le=2048)
 
     file_allowed_roots: str = ""
     file_max_bytes: int = Field(
@@ -346,6 +447,7 @@ class Settings(BaseSettings):
         "voice_stt_api_key",
         "voice_tts_api_key",
         "tavily_api_key",
+        "exa_api_key",
         "brave_search_api_key",
         mode="before",
     )
@@ -359,6 +461,32 @@ class Settings(BaseSettings):
             raise ValueError("API key must be a string")
         cleaned = value.strip()
         return cleaned or None
+
+    @field_validator("search_provider_order")
+    @classmethod
+    def _validate_search_provider_order(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return "tavily,exa,searxng"
+        providers: list[str] = []
+        for raw in cleaned.split(","):
+            item = raw.strip()
+            if not item:
+                continue
+            if item not in SEARCH_PROVIDER_NAMES:
+                raise ValueError(
+                    "search_provider_order contains an unsupported provider"
+                )
+            if item not in providers:
+                providers.append(item)
+        if not providers:
+            raise ValueError("search_provider_order must name a provider")
+        return ",".join(providers)
+
+    @field_validator("searxng_url")
+    @classmethod
+    def _validate_searxng_url(cls, value: str) -> str:
+        return validate_searxng_base_url(value)
 
     @field_validator("llm_model", "voice_stt_model", "voice_tts_model", "voice_tts_voice")
     @classmethod
@@ -602,11 +730,33 @@ class Settings(BaseSettings):
         return value or None
 
     @property
+    def exa_search_api_key(self) -> str | None:
+        if self.exa_api_key is None:
+            return None
+        value = self.exa_api_key.get_secret_value().strip()
+        return value or None
+
+    @property
     def brave_search_api_key_value(self) -> str | None:
         if self.brave_search_api_key is None:
             return None
         value = self.brave_search_api_key.get_secret_value().strip()
         return value or None
+
+    @property
+    def searxng_base_url(self) -> str:
+        return self.searxng_url.strip().rstrip("/")
+
+    @property
+    def effective_search_provider_order(self) -> list[str]:
+        order = [
+            item
+            for item in self.search_provider_order.split(",")
+            if item
+        ]
+        if self.search_provider == "brave" and "brave" not in order:
+            order.insert(0, "brave")
+        return order
 
     @property
     def file_allowed_root_paths(self) -> tuple[Path, ...]:
@@ -684,6 +834,7 @@ class Settings(BaseSettings):
             self.voice_stt_api_key,
             self.voice_tts_api_key,
             self.tavily_api_key,
+            self.exa_api_key,
             self.brave_search_api_key,
             self.google_client_secret,
         ):

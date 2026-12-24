@@ -59,3 +59,33 @@ export function readDashboardConfig(env: DashboardEnv = import.meta.env): Dashbo
     demoMode: env.VITE_ATHENA_DEMO_MODE === 'true',
   };
 }
+
+/**
+ * Warn when the dashboard page and the API sit on different schemes or hosts.
+ * Port differences are fine for SameSite cookies, but a browser page on one
+ * hostname/ scheme cannot send a SameSite=Strict session cookie to another.
+ */
+export function getApiOriginWarning(
+  apiBaseUrl: string,
+  dashboardOrigin: string,
+): string | null {
+  let api: URL;
+  let page: URL;
+  try {
+    page = new URL(dashboardOrigin);
+    api = new URL(apiBaseUrl, dashboardOrigin);
+  } catch {
+    return null;
+  }
+  if (page.protocol === api.protocol && page.hostname === api.hostname) {
+    return null;
+  }
+  return (
+    `This dashboard is open at ${page.origin} but it calls the API at ${api.origin}. ` +
+    'Sign-in cookies are SameSite=Strict, so they will not be sent between these origins and ' +
+    'sign-in may appear to succeed and then immediately end. Use the same scheme and hostname ' +
+    'for both (for example open the dashboard through Tailscale Serve on the API host), or set ' +
+    'VITE_ATHENA_API_BASE_URL to the local backend (for example http://127.0.0.1:8000) and ' +
+    'restart the Vite dev server.'
+  );
+}

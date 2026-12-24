@@ -43,7 +43,14 @@ import type {
   ReminderCreateInput,
   ReminderListOptions,
   ReminderListResponse,
+  ResearchAskInput,
+  ResearchAskOptions,
   ResearchReadResponse,
+  ResearchRunDetail,
+  ResearchRunResponse,
+  ResearchRunsOptions,
+  ResearchRunsResponse,
+  ResearchRunSummary,
   ResearchSearchInput,
   ResearchSearchResponse,
   ResearchSource,
@@ -79,6 +86,7 @@ import type {
   RequestOptions,
   RoutingMode,
   RoutingModeState,
+  SearchUsageResponse,
   SessionResponse,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
@@ -134,7 +142,7 @@ export const fakeToolPolicy: ToolPolicy = {
   version: 1,
   chat_tools_enabled: true,
   voice_chat_tools_enabled: false,
-  auto_approve: ['read_webpage', 'web_search'],
+  auto_approve: ['read_webpage', 'web_research', 'web_search'],
   read_webpage_auto_approve_scope: ['same_turn_web_search', 'user_message'],
   limits: {
     max_tool_calls_per_turn: 6,
@@ -486,6 +494,51 @@ export const fakeFetchedResearchSource: ResearchSource = {
   text: 'Synthetic extracted page content for tests.',
 };
 
+export const fakeSearchUsage: SearchUsageResponse = {
+  order: ['tavily', 'exa', 'searxng'],
+  configured: true,
+  providers: [
+    {
+      name: 'tavily',
+      configured: true,
+      privacy_note: 'Synthetic provider privacy note.',
+      budget_monthly: 1000,
+      used_day: 1,
+      used_month: 4,
+      remaining_month: 996,
+      soft_limit_reached: false,
+      circuit: {
+        provider: 'tavily',
+        open: false,
+        failure_count: 0,
+        open_until: null,
+        last_error_code: null,
+        last_error_at: null,
+      },
+    },
+    {
+      name: 'exa',
+      configured: false,
+      privacy_note: 'Synthetic secondary provider privacy note.',
+      budget_monthly: 1000,
+      used_day: 0,
+      used_month: 0,
+      remaining_month: 1000,
+      soft_limit_reached: false,
+      circuit: {
+        provider: 'exa',
+        open: false,
+        failure_count: 0,
+        open_until: null,
+        last_error_code: null,
+        last_error_at: null,
+      },
+    },
+  ],
+  cache: { entries: 0, size_chars: 0, hits: 0 },
+  last_error: null,
+};
+
 export const fakeResearchStatus: ResearchStatusResponse = {
   provider: 'tavily',
   configured: true,
@@ -493,6 +546,60 @@ export const fakeResearchStatus: ResearchStatusResponse = {
   search_max_results: 5,
   counts: { unverified: 1, fetched: 1, failed: 0, total: 2 },
   notice: 'Synthetic research status notice.',
+  search_usage: fakeSearchUsage,
+};
+
+export const fakeResearchRunSummary: ResearchRunSummary = {
+  id: 'run-1',
+  question: 'Synthetic saved research question?',
+  mode: 'standard',
+  status: 'completed',
+  provider: 'tavily',
+  source_count: 1,
+  citation_count: 1,
+  error_code: null,
+  error_message: null,
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+  completed_at: NOW_ISO,
+};
+
+export const fakeResearchRunDetail: ResearchRunDetail = {
+  ...fakeResearchRunSummary,
+  answer: 'Synthetic saved research answer [S1].',
+  plan: { queries: ['synthetic saved query'], recency: false },
+  queries: ['synthetic saved query'],
+  sources: [{ ...fakeFetchedResearchSource }],
+  citations: [
+    {
+      marker: '[S1]',
+      source_id: fakeFetchedResearchSource.id,
+      url: fakeFetchedResearchSource.url,
+      title: fakeFetchedResearchSource.title,
+      domain: fakeFetchedResearchSource.domain,
+      provider: 'tavily',
+    },
+  ],
+  invalid_citations: [],
+  warnings: [],
+  grounding: {
+    only_fetched_sources_used: true,
+    untrusted_source_content: true,
+    mode: 'standard',
+    searches_used: 1,
+    pages_attempted: 1,
+    gap_rounds_used: 0,
+    elapsed_seconds: 0.5,
+  },
+  attribution: {
+    model_key: 'test-lite',
+    provider_id: 'test-provider',
+    model_id: 'synthetic/lite',
+    route_mode: 'auto',
+    task_category: 'research_analysis',
+    fallback_used: false,
+  },
+  usage: fakeSearchUsage,
 };
 
 export const fakeSupportedFormats: SupportedFileFormat[] = [
@@ -1408,7 +1515,92 @@ export class FakeAthenaApi implements AthenaApi {
     async (_options?: RequestOptions): Promise<ResearchStatusResponse> => ({
       ...fakeResearchStatus,
       counts: { ...fakeResearchStatus.counts },
+      search_usage: fakeSearchUsage,
     }),
+  );
+
+  getSearchUsage = vi.fn(
+    async (_options?: RequestOptions): Promise<SearchUsageResponse> => ({
+      ...fakeSearchUsage,
+      order: [...fakeSearchUsage.order],
+      providers: fakeSearchUsage.providers.map((provider) => ({
+        ...provider,
+        circuit: { ...provider.circuit },
+      })),
+      cache: { ...fakeSearchUsage.cache },
+      last_error: fakeSearchUsage.last_error
+        ? { ...fakeSearchUsage.last_error }
+        : null,
+    }),
+  );
+
+  researchAsk = vi.fn(
+    async (
+      input: ResearchAskInput,
+      options: ResearchAskOptions,
+    ): Promise<void> => {
+      const mode = input.mode ?? 'standard';
+      options.onEvent({
+        type: 'progress',
+        progress:
+          mode === 'quick'
+            ? {
+                stage: 'searching',
+                message: 'Searching with tavily...',
+                provider: 'tavily',
+              }
+            : { stage: 'planning', message: 'Planning research queries...' },
+      });
+      options.onEvent({
+        type: 'progress',
+        progress: {
+          stage: 'writing',
+          message: 'Writing a cited answer...',
+          source_count: 1,
+        },
+      });
+      options.onEvent({
+        type: 'final',
+        response: {
+          run_id: 'run-1',
+          question: input.question,
+          mode,
+          answer: 'Synthetic research answer [S1].',
+          sources: [{ ...fakeFetchedResearchSource }],
+          citations: [
+            {
+              marker: '[S1]',
+              source_id: fakeFetchedResearchSource.id,
+              url: fakeFetchedResearchSource.url,
+              title: fakeFetchedResearchSource.title,
+              domain: fakeFetchedResearchSource.domain,
+              provider: 'tavily',
+            },
+          ],
+          invalid_citations: [],
+          warnings: [],
+          attribution: {
+            model_key: 'test-lite',
+            provider_id: 'test-provider',
+            model_id: 'synthetic/lite',
+            route_mode: 'auto',
+            task_category: 'research_analysis',
+            fallback_used: false,
+          },
+          usage: fakeSearchUsage,
+          plan: { queries: [input.question], recency: false },
+          grounding: {
+            only_fetched_sources_used: true,
+            untrusted_source_content: true,
+            mode,
+            searches_used: 1,
+            pages_attempted: 1,
+            gap_rounds_used: 0,
+            elapsed_seconds: 0,
+          },
+        },
+      });
+    },
   );
 
   researchSearch = vi.fn(
@@ -1484,6 +1676,31 @@ export class FakeAthenaApi implements AthenaApi {
       grounding: {
         only_fetched_sources_used: true,
         untrusted_source_content: true,
+      },
+    }),
+  );
+
+  listResearchRuns = vi.fn(
+    async (
+      _options?: ResearchRunsOptions,
+    ): Promise<ResearchRunsResponse> => ({
+      runs: [{ ...fakeResearchRunSummary }],
+      total: 1,
+    }),
+  );
+
+  getResearchRun = vi.fn(
+    async (
+      runId: string,
+      _options?: RequestOptions,
+    ): Promise<ResearchRunResponse> => ({
+      run: {
+        ...fakeResearchRunDetail,
+        id: runId,
+        sources: fakeResearchRunDetail.sources.map((source) => ({ ...source })),
+        citations: fakeResearchRunDetail.citations.map((citation) => ({
+          ...citation,
+        })),
       },
     }),
   );

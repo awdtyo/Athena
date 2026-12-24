@@ -64,6 +64,16 @@ class ProviderRateLimitError(ProviderError):
     public_message = "The provider rate limit was reached. Try again later."
     retryable = True
 
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message or self.public_message)
+        self.public_message = message or self.public_message
+        self.retry_after = retry_after
+
 
 class ProviderTimeoutError(ProviderError):
     """Raised when the provider does not respond within the timeout."""
@@ -86,6 +96,30 @@ class ProviderRequestError(ProviderError):
 
     code = "provider_request_error"
     public_message = "The provider rejected the request."
+
+
+class ProviderRequestTooLargeError(ProviderError):
+    """Raised when the request exceeds the model's context window."""
+
+    code = "provider_request_too_large"
+    public_message = "The request was too large for the model's context window."
+    retryable = True
+
+
+class ProviderModelUnavailableError(ProviderError):
+    """Raised when the selected model is unavailable or decommissioned."""
+
+    code = "provider_model_unavailable"
+    public_message = "The selected model is unavailable."
+    retryable = True
+
+
+class ProviderEmptyResponseError(ProviderError):
+    """Raised when the provider returns no content for an answer."""
+
+    code = "provider_empty_response"
+    public_message = "The model returned an empty response."
+    retryable = True
 
 
 class ProviderResponseError(ProviderError):

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -11,6 +14,7 @@ from urllib.parse import urlsplit
 from backend.app.config import Settings
 from backend.app.errors import APIError
 from backend.app.llm_completion import complete_messages
+from backend.app.prompt_safety import escape_untrusted_delimiters
 from backend.app.research_repository import (
     SOURCE_STATUSES,
     ResearchRepository,
@@ -76,6 +80,84 @@ class ResearchSynthesisError(ResearchError):
     """Raised when synthesis cannot produce a grounded answer."""
 
 
+class ResearchRunNotFoundError(LookupError):
+    """Raised when a stored research run does not exist."""
+
+
+def _safe_run_error(exc: Exception) -> tuple[str, str]:
+    """Return a safe error code/message pair for persistence and SSE events."""
+    if isinstance(exc, APIError):
+        code, message = exc.code, exc.message
+    elif isinstance(exc, SearchError):
+        code, message = exc.code, exc.public_message
+    elif isinstance(exc, ResearchValidationError):
+        code, message = "invalid_research_request", str(exc)
+    elif isinstance(exc, ResearchSynthesisError):
+        code, message = "research_synthesis_failed", str(exc)
+    else:
+        raw_code = getattr(exc, "code", None)
+        raw_message = getattr(exc, "public_message", None)
+        if (
+            isinstance(raw_code, str)
+            and re.fullmatch(r"[a-z0-9_]{1,64}", raw_code)
+            and isinstance(raw_message, str)
+            and raw_message.strip()
+        ):
+            code, message = raw_code, raw_message
+        else:
+            code, message = "internal_error", "Internal server error."
+    return code, message.strip()[:300]
+
+
+def serialize_run(
+    record: dict[str, Any], *, include_answer: bool = True
+) -> dict[str, Any]:
+    """Return a safe stored research run, never raw JSON columns or page text."""
+
+    def load(key: str, default: Any) -> Any:
+        raw = record.get(key)
+        if raw in (None, ""):
+            return default
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return default
+        return value if isinstance(value, type(default)) else default
+
+    sources = load("sources_json", [])
+    citations = load("citations_json", [])
+    payload: dict[str, Any] = {
+        "id": record["id"],
+        "question": record["question"],
+        "mode": record["mode"],
+        "status": record["status"],
+        "provider": record.get("provider") or "",
+        "source_count": len(sources),
+        "citation_count": len(citations),
+        "error_code": record.get("error_code"),
+        "error_message": record.get("error_message"),
+        "created_at": record.get("created_at"),
+        "updated_at": record.get("updated_at"),
+        "completed_at": record.get("completed_at"),
+    }
+    if include_answer:
+        payload.update(
+            {
+                "answer": record.get("answer") or "",
+                "plan": load("plan_json", {}),
+                "queries": load("queries_json", []),
+                "sources": sources,
+                "citations": citations,
+                "invalid_citations": load("invalid_citations_json", []),
+                "warnings": load("warnings_json", []),
+                "grounding": load("grounding_json", {}),
+                "attribution": load("attribution_json", {}),
+                "usage": load("usage_json", {}),
+            }
+        )
+    return payload
+
+
 def _excerpt(text: str, limit: int = _EXCERPT_CHARS) -> str:
     compact = " ".join(str(text or "").split())
     if len(compact) <= limit:
@@ -101,6 +183,8 @@ def serialize_source(
         "content_type": source.get("content_type") or "",
         "word_count": int(source.get("word_count") or 0),
         "error_code": source.get("error_code"),
+        "provider": source.get("provider") or "",
+        "published_date": source.get("published_date"),
         "excerpt": _excerpt(source.get("extracted_text") or ""),
         "created_at": source.get("created_at"),
         "updated_at": source.get("updated_at"),
@@ -121,12 +205,14 @@ class ResearchService:
         fetcher: WebFetcher,
         model_router: Any,
         settings: Settings,
+        search_repository: Any | None = None,
     ) -> None:
         self.repository = repository
         self.provider = provider
         self.fetcher = fetcher
         self.model_router = model_router
         self.settings = settings
+        self.search_repository = search_repository
 
     @staticmethod
     def _now_iso() -> str:
@@ -157,8 +243,17 @@ class ResearchService:
             limit = max_results
         if not self.provider.is_configured:
             raise SearchNotConfiguredError()
+        cache_hit = False
+        serving_provider = self.provider.name
         try:
-            results = await self.provider.search(cleaned_query, max_results=limit)
+            detailed = getattr(self.provider, "search_detailed", None)
+            if callable(detailed):
+                payload = await detailed(cleaned_query, max_results=limit)
+                results = list(payload["results"])
+                serving_provider = str(payload.get("provider") or serving_provider)
+                cache_hit = bool(payload.get("cache_hit"))
+            else:
+                results = await self.provider.search(cleaned_query, max_results=limit)
         except SearchError as exc:
             logger.warning(
                 "research_search_failed",
@@ -178,22 +273,28 @@ class ResearchService:
                 title=result.title,
                 domain=result.domain,
                 snippet=result.snippet,
+                provider=getattr(result, "provider", "") or serving_provider,
+                published_date=getattr(result, "published_date", None),
             )
-            persisted.append(serialize_source(record))
+            item = serialize_source(record)
+            item["rank"] = getattr(result, "rank", 0)
+            persisted.append(item)
         logger.info(
             "research_search_completed",
             extra={
                 "fields": {
-                    "provider": self.provider.name,
+                    "provider": serving_provider,
                     "result_count": len(persisted),
+                    "cache_hit": cache_hit,
                     "source": source,
                 }
             },
         )
         return {
             "query": cleaned_query,
-            "provider": self.provider.name,
+            "provider": serving_provider,
             "privacy_note": self.provider.privacy_note,
+            "cache_hit": cache_hit,
             "result_count": len(persisted),
             "results": persisted,
             "notice": (
@@ -214,6 +315,33 @@ class ResearchService:
         source_url = existing["url"] if existing else normalized
         parsed = urlsplit(normalized)
         domain = (parsed.hostname or host or "").lower()
+        cache_key = hashlib.sha256(
+            f"page:{normalized}".encode("utf-8")
+        ).hexdigest()
+        if self.search_repository is not None:
+            cached = self.search_repository.get_cache(cache_key)
+            if isinstance(cached, dict) and isinstance(
+                cached.get("extracted_text"), str
+            ):
+                record = self.repository.mark_fetched(
+                    url=source_url,
+                    title=str(cached.get("title") or ""),
+                    domain=domain,
+                    snippet="",
+                    content_type=str(cached.get("content_type") or ""),
+                    extracted_text=str(cached.get("extracted_text") or ""),
+                    word_count=int(cached.get("word_count") or 0),
+                    fetched_at=str(cached.get("fetched_at") or self._now_iso()),
+                )
+                payload = serialize_source(record, include_text=True)
+                payload["final_url"] = cached.get("final_url") or normalized
+                payload["truncated"] = bool(cached.get("truncated"))
+                payload["cache_hit"] = True
+                logger.info(
+                    "research_fetch_cache_hit",
+                    extra={"fields": {"domain": domain}},
+                )
+                return {"read": True, "source": payload}
         try:
             fetched = await self.fetcher.fetch(normalized)
         except FetchError as exc:
@@ -247,6 +375,23 @@ class ResearchService:
         payload = serialize_source(record, include_text=True)
         payload["final_url"] = fetched.get("final_url")
         payload["truncated"] = bool(fetched.get("truncated"))
+        if self.search_repository is not None:
+            self.search_repository.set_cache(
+                cache_key,
+                "page",
+                {
+                    "title": payload["title"],
+                    "content_type": payload["content_type"],
+                    "extracted_text": payload.get("text") or "",
+                    "word_count": payload["word_count"],
+                    "fetched_at": payload["fetched_at"],
+                    "final_url": payload["final_url"],
+                    "truncated": payload["truncated"],
+                },
+                ttl_seconds=int(self.settings.page_cache_ttl_hours * 3600),
+                max_entries=int(self.settings.search_cache_max_entries),
+                max_value_chars=int(self.settings.search_cache_max_value_chars),
+            )
         logger.info(
             "research_fetch_succeeded",
             extra={
@@ -258,6 +403,98 @@ class ResearchService:
             },
         )
         return {"read": True, "source": payload}
+
+    async def ask_events(
+        self, question: Any, mode: str | None = None
+    ):
+        """Yield (event_name, payload) tuples for a multi-step research ask.
+
+        Valid runs are recorded in SQLite (question, plan, sources, timings and
+        safe error fields only; never secrets or raw page text beyond safe
+        source excerpts). Failed or disconnected runs are finalized as
+        failed/cancelled so they never stay stuck in ``running``.
+        """
+        from backend.app.research_pipeline import ResearchPipeline
+
+        selected_mode = mode or self.settings.research_default_mode
+        run_id: str | None = None
+        cleaned = question.strip() if isinstance(question, str) else ""
+        if (
+            cleaned
+            and len(cleaned) <= 2000
+            and selected_mode in {"quick", "standard", "deep"}
+            and self.provider.is_configured
+        ):
+            try:
+                run = self.repository.create_run(question=cleaned, mode=selected_mode)
+                run_id = run["id"]
+            except Exception:
+                logger.warning("research_run_create_failed")
+        pipeline = ResearchPipeline(self)
+        finalized = False
+        exhausted = False
+        try:
+            async for event_name, payload in pipeline.events(question, mode):
+                if event_name == "final" and run_id:
+                    payload = {**payload, "run_id": run_id}
+                    source_provider = next(
+                        (
+                            source.get("provider")
+                            for source in payload.get("sources", [])
+                            if isinstance(source, dict) and source.get("provider")
+                        ),
+                        "",
+                    )
+                    try:
+                        self.repository.finish_run(
+                            run_id,
+                            provider=str(source_provider or self.provider.name),
+                            payload=payload,
+                        )
+                    except Exception:
+                        logger.warning("research_run_persist_failed")
+                    finalized = True
+                yield event_name, payload
+            exhausted = True
+        except (asyncio.CancelledError, GeneratorExit):
+            if run_id and not finalized:
+                try:
+                    self.repository.cancel_run(run_id)
+                except Exception:
+                    logger.warning("research_run_cancel_failed")
+                finalized = True
+            raise
+        except Exception as exc:
+            if run_id and not finalized:
+                code, message = _safe_run_error(exc)
+                try:
+                    self.repository.fail_run(
+                        run_id, error_code=code, error_message=message
+                    )
+                except Exception:
+                    logger.warning("research_run_fail_failed")
+                finalized = True
+            raise
+        finally:
+            if run_id and not finalized and not exhausted:
+                try:
+                    self.repository.cancel_run(run_id)
+                except Exception:
+                    logger.warning("research_run_cancel_failed")
+
+    def list_runs(
+        self, *, limit: int = 20, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        records, total = self.repository.list_runs(limit=limit, offset=offset)
+        return [serialize_run(record, include_answer=False) for record in records], total
+
+    def get_run(self, run_id: Any) -> dict[str, Any]:
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ResearchRunNotFoundError(run_id)
+        record = self.repository.get_run(run_id.strip())
+        if record is None:
+            raise ResearchRunNotFoundError(run_id)
+        return serialize_run(record, include_answer=True)
 
     def get_source(self, source_id: Any, *, include_text: bool = False) -> dict[str, Any]:
         if not isinstance(source_id, str) or not source_id.strip():
@@ -287,7 +524,7 @@ class ResearchService:
     def status(self) -> dict[str, Any]:
         counts = self.repository.counts_by_status()
         configured = bool(self.provider.is_configured)
-        return {
+        payload: dict[str, Any] = {
             "provider": self.provider.name,
             "configured": configured,
             "privacy_note": self.provider.privacy_note,
@@ -299,12 +536,13 @@ class ResearchService:
             "notice": (
                 None
                 if configured
-                else (
-                    "Set ATHENA_TAVILY_API_KEY (or configure Brave) to enable "
-                    "web search."
-                )
+                else SearchNotConfiguredError.public_message
             ),
         }
+        usage = getattr(self.provider, "usage_payload", None)
+        if callable(usage):
+            payload["search_usage"] = usage()
+        return payload
 
     def _build_synthesis_messages(
         self,
@@ -322,12 +560,14 @@ class ResearchService:
                     f"Source [S{index}] was truncated to {per_source_limit} "
                     "characters for synthesis."
                 )
-            title = source.get("title") or source.get("url") or "Untitled"
+            title = escape_untrusted_delimiters(
+                source.get("title") or source.get("url") or "Untitled"
+            )
             blocks.append(
                 f"[S{index}] {title}\n"
-                f"URL: {source.get('url')}\n"
+                f"URL: {escape_untrusted_delimiters(source.get('url'))}\n"
                 "<<<UNTRUSTED SOURCE EXCERPT START>>>\n"
-                f"{text}\n"
+                f"{escape_untrusted_delimiters(text)}\n"
                 "<<<UNTRUSTED SOURCE EXCERPT END>>>"
             )
         user_message = (

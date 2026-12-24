@@ -164,6 +164,13 @@ class ResearchSynthesizeRequest(BaseModel):
     source_ids: list[str] = Field(min_length=1, max_length=10)
 
 
+class ResearchAskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=2000)
+    mode: Literal["quick", "standard", "deep"] | None = None
+
+
 class FileProcessRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

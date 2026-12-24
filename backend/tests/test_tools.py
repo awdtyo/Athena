@@ -41,6 +41,7 @@ APPROVAL_TOOLS = {
     "cancel_reminder",
     "web_search",
     "read_webpage",
+    "web_research",
     "summarize_document_external",
     "delete_processed_document",
 }

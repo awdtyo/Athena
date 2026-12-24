@@ -129,6 +129,38 @@ describe('MockAthenaApi Phase 6 research', () => {
     expect(synthesis.answer).toContain('[S1]');
   });
 
+  it('saves synthetic ask runs for history and reopens them locally', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+    let runId: string | undefined;
+    await api.researchAsk(
+      { question: 'Synthetic history question?', mode: 'quick' },
+      {
+        onEvent: (event) => {
+          if (event.type === 'final') {
+            runId = event.response.run_id;
+          }
+        },
+      },
+    );
+    expect(runId).toBeTruthy();
+
+    const listed = await api.listResearchRuns();
+    expect(listed.total).toBe(1);
+    expect(listed.runs[0].question).toBe('Synthetic history question?');
+    expect(listed.runs[0].status).toBe('completed');
+    expect(listed.runs[0]).not.toHaveProperty('answer');
+
+    const detail = await api.getResearchRun(runId ?? '');
+    expect(detail.run.answer).toContain('[S1]');
+    expect(detail.run.sources[0].text).toBeUndefined();
+    expect(detail.run.citations).toHaveLength(1);
+
+    await expect(api.getResearchRun('missing')).rejects.toMatchObject({
+      status: 404,
+      code: 'research_run_not_found',
+    });
+  });
+
   it('rejects private URLs and reports failed fetches without claiming success', async () => {
     const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
 

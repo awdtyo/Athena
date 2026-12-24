@@ -742,6 +742,8 @@ export interface BriefingOptions extends RequestOptions {
 
 export type ResearchSourceStatus = 'unverified' | 'fetched' | 'failed';
 
+export type ResearchMode = 'quick' | 'standard' | 'deep';
+
 export interface ResearchSource {
   id: string;
   url: string;
@@ -757,12 +759,54 @@ export interface ResearchSource {
   excerpt: string;
   created_at: string | null;
   updated_at: string | null;
+  provider?: string;
+  published_date?: string | null;
+  rank?: number;
   /** Only present on source detail and read responses. */
   text?: string;
   /** Only present on read responses. */
   final_url?: string | null;
   /** Only present on read responses. */
   truncated?: boolean;
+}
+
+export interface SearchCircuitState {
+  provider: string;
+  open: boolean;
+  failure_count: number;
+  open_until: string | null;
+  last_error_code: string | null;
+  last_error_at: string | null;
+}
+
+export interface SearchProviderUsage {
+  name: string;
+  configured: boolean;
+  privacy_note: string;
+  budget_monthly: number | null;
+  used_day: number;
+  used_month: number;
+  remaining_month: number | null;
+  soft_limit_reached: boolean;
+  circuit: SearchCircuitState;
+}
+
+export interface SearchUsageLastError {
+  provider: string;
+  code: string;
+  at: string;
+}
+
+export interface SearchUsageResponse {
+  order: string[];
+  configured: boolean;
+  providers: SearchProviderUsage[];
+  cache: {
+    entries: number;
+    size_chars: number;
+    hits: number;
+  };
+  last_error: SearchUsageLastError | null;
 }
 
 export interface ResearchStatusResponse {
@@ -777,6 +821,7 @@ export interface ResearchStatusResponse {
     total: number;
   };
   notice: string | null;
+  search_usage?: SearchUsageResponse;
 }
 
 export interface ResearchSearchInput {
@@ -820,6 +865,8 @@ export interface ResearchCitation {
   source_id: string;
   url: string;
   title: string;
+  domain?: string;
+  provider?: string;
 }
 
 export interface ModelAttribution {
@@ -850,6 +897,105 @@ export interface ResearchSynthesisResponse {
   warnings: string[];
   attribution: ModelAttribution;
   grounding: ResearchGrounding;
+}
+
+export interface ResearchAskInput {
+  question: string;
+  mode?: ResearchMode;
+}
+
+export interface ResearchAskProgressEvent {
+  stage: 'planning' | 'searching' | 'reading' | 'checking_gaps' | 'writing';
+  message: string;
+  provider?: string;
+  query_count?: number;
+  candidate_count?: number;
+  round?: number;
+  source_count?: number;
+}
+
+export interface ResearchAskGrounding extends ResearchGrounding {
+  mode?: ResearchMode;
+  searches_used?: number;
+  pages_attempted?: number;
+  gap_rounds_used?: number;
+  elapsed_seconds?: number;
+}
+
+export interface ResearchAskResponse {
+  run_id?: string;
+  question: string;
+  mode: ResearchMode;
+  answer: string;
+  sources: ResearchSource[];
+  citations: ResearchCitation[];
+  invalid_citations: string[];
+  warnings: string[];
+  attribution: ModelAttribution;
+  usage: SearchUsageResponse | { configured: boolean };
+  plan: {
+    queries: string[];
+    recency: boolean;
+  };
+  grounding: ResearchAskGrounding;
+}
+
+export type ResearchRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface ResearchRunSummary {
+  id: string;
+  question: string;
+  mode: ResearchMode;
+  status: ResearchRunStatus;
+  provider: string;
+  source_count: number;
+  citation_count: number;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  completed_at: string | null;
+}
+
+export interface ResearchRunDetail extends ResearchRunSummary {
+  answer: string;
+  plan: { queries?: string[]; recency?: boolean };
+  queries: string[];
+  sources: ResearchSource[];
+  citations: ResearchCitation[];
+  invalid_citations: string[];
+  warnings: string[];
+  grounding: Partial<ResearchAskGrounding>;
+  attribution: Partial<ModelAttribution>;
+  usage: SearchUsageResponse | { configured?: boolean };
+}
+
+export interface ResearchRunsOptions extends RequestOptions {
+  limit?: number;
+  offset?: number;
+}
+
+export interface ResearchRunsResponse {
+  runs: ResearchRunSummary[];
+  total: number;
+}
+
+export interface ResearchRunResponse {
+  run: ResearchRunDetail;
+}
+
+export interface ResearchAskErrorEvent {
+  code: string;
+  message: string;
+}
+
+export type ResearchAskStreamEvent =
+  | { type: 'progress'; progress: ResearchAskProgressEvent }
+  | { type: 'final'; response: ResearchAskResponse }
+  | { type: 'error'; error: ResearchAskErrorEvent };
+
+export interface ResearchAskOptions extends RequestOptions {
+  onEvent: (event: ResearchAskStreamEvent) => void;
 }
 
 export interface FileRoot {
@@ -1486,6 +1632,11 @@ export interface AthenaApi {
   getDailyBriefing(options?: BriefingOptions): Promise<Briefing>;
   getWeeklyBriefing(options?: BriefingOptions): Promise<Briefing>;
   getResearchStatus(options?: RequestOptions): Promise<ResearchStatusResponse>;
+  getSearchUsage(options?: RequestOptions): Promise<SearchUsageResponse>;
+  researchAsk(
+    input: ResearchAskInput,
+    options: ResearchAskOptions,
+  ): Promise<void>;
   researchSearch(
     input: ResearchSearchInput,
     options?: RequestOptions,
@@ -1502,6 +1653,13 @@ export interface AthenaApi {
     input: ResearchSynthesizeInput,
     options?: RequestOptions,
   ): Promise<ResearchSynthesisResponse>;
+  listResearchRuns(
+    options?: ResearchRunsOptions,
+  ): Promise<ResearchRunsResponse>;
+  getResearchRun(
+    runId: string,
+    options?: RequestOptions,
+  ): Promise<ResearchRunResponse>;
   listFileRoots(options?: RequestOptions): Promise<FileRootsResponse>;
   listFiles(options: FileListOptions): Promise<FileListResponse>;
   processFile(

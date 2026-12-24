@@ -91,6 +91,10 @@ def provider_error_status(code: str) -> int:
         return 503
     if code == "provider_timeout":
         return 504
+    if code == "provider_request_too_large":
+        return 413
+    if code == "provider_model_unavailable":
+        return 503
     if code in {"provider_rate_limited", "provider_unavailable"}:
         return 503
     return 502
@@ -507,6 +511,11 @@ class ModelRouter:
         cooldown = (
             self.settings.routing_cooldown_seconds
             if info.retryable
+            and info.code
+            not in {
+                "provider_request_too_large",
+                "provider_empty_response",
+            }
             else None
         )
         self.routing_repo.record_failure(
