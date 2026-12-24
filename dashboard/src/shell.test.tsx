@@ -76,16 +76,41 @@ describe('command palette', () => {
 describe('theme switching', () => {
   it('toggles between dark and light and persists the choice', async () => {
     const user = userEvent.setup();
-    render(<App api={demoApi()} />);
-    await screen.findByRole('heading', { name: /Good (morning|afternoon|evening), sir\./ });
+    const darkMeta = document.createElement('meta');
+    darkMeta.name = 'theme-color';
+    darkMeta.media = '(prefers-color-scheme: dark)';
+    darkMeta.content = '#0c1211';
+    const lightMeta = document.createElement('meta');
+    lightMeta.name = 'theme-color';
+    lightMeta.media = '(prefers-color-scheme: light)';
+    lightMeta.content = '#f4f3ee';
+    document.head.append(darkMeta, lightMeta);
+    try {
+      render(<App api={demoApi()} />);
+      await screen.findByRole('heading', { name: /Good (morning|afternoon|evening), sir\./ });
 
-    expect(document.documentElement.dataset.theme).toBe('dark');
-    await user.click(screen.getByRole('button', { name: 'Switch to light theme' }));
-    expect(document.documentElement.dataset.theme).toBe('light');
-    expect(localStorage.getItem('athena.theme')).toBe('light');
-    await user.click(screen.getByRole('button', { name: 'Switch to dark theme' }));
-    expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(localStorage.getItem('athena.theme')).toBe('dark');
+      expect(document.documentElement.dataset.theme).toBe('dark');
+      expect(document.head.querySelectorAll('meta[name="theme-color"]').length).toBe(1);
+      expect(
+        document.head.querySelector('meta[name="theme-color"]'),
+      ).toHaveAttribute('content', '#0c1211');
+      await user.click(screen.getByRole('button', { name: 'Switch to light theme' }));
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(localStorage.getItem('athena.theme')).toBe('light');
+      expect(
+        document.head.querySelector('meta[name="theme-color"]'),
+      ).toHaveAttribute('content', '#f4f3ee');
+      await user.click(screen.getByRole('button', { name: 'Switch to dark theme' }));
+      expect(document.documentElement.dataset.theme).toBe('dark');
+      expect(localStorage.getItem('athena.theme')).toBe('dark');
+      expect(
+        document.head.querySelector('meta[name="theme-color"]'),
+      ).toHaveAttribute('content', '#0c1211');
+    } finally {
+      document
+        .querySelectorAll('meta[name="theme-color"]')
+        .forEach((meta) => meta.remove());
+    }
   });
 });
 

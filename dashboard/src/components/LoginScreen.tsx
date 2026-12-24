@@ -13,6 +13,7 @@ import {
   SparkIcon,
 } from './Icons';
 import { ProviderBadge, StatusPill } from './Status';
+import { LOGIN_COPY } from '../lib/copy';
 
 interface LoginScreenProps {
   mode: DashboardMode;
@@ -20,6 +21,7 @@ interface LoginScreenProps {
   readiness: ReadyResponse | null;
   statusError: string | null;
   sessionNotice: string | null;
+  apiOriginWarning?: string | null;
   loginError: string | null;
   isLoggingIn: boolean;
   onLogin: (password: string) => Promise<void>;
@@ -33,6 +35,7 @@ export function LoginScreen({
   readiness,
   statusError,
   sessionNotice,
+  apiOriginWarning,
   loginError,
   isLoggingIn,
   onLogin,
@@ -64,26 +67,22 @@ export function LoginScreen({
         <section className="login-intro" aria-labelledby="login-heading">
           <Brand size="large" />
           <div className="login-intro-copy">
-            <p className="eyebrow">Local-first assistant</p>
-            <h1 id="login-heading">A quiet space for your thoughts.</h1>
-            <p className="login-lede">
-              Think out loud, shape ideas, and keep the thread. ATHENA runs on your local
-              backend, with conversations stored on your machine and replies streamed from
-              your configured provider.
-            </p>
+            <p className="eyebrow">{LOGIN_COPY.eyebrow}</p>
+            <h1 id="login-heading">{LOGIN_COPY.heading}</h1>
+            <p className="login-lede">{LOGIN_COPY.lede}</p>
           </div>
-          <ul className="login-points" aria-label="Workspace highlights">
+          <ul className="login-points" aria-label={LOGIN_COPY.highlightsLabel}>
             <li>
               <ShieldIcon size={17} />
-              <span>Single-user, password-protected workspace</span>
+              <span>{LOGIN_COPY.points[0]}</span>
             </li>
             <li>
               <LockIcon size={17} />
-              <span>Session cookie stays in this browser</span>
+              <span>{LOGIN_COPY.points[1]}</span>
             </li>
             <li>
               <SparkIcon size={17} />
-              <span>Streaming replies with a Stop control</span>
+              <span>{LOGIN_COPY.points[2]}</span>
             </li>
           </ul>
         </section>
@@ -91,8 +90,8 @@ export function LoginScreen({
         <section className="login-card" aria-labelledby="login-card-title">
           <div className="login-card-head">
             <div>
-              <p className="eyebrow">Welcome back</p>
-              <h2 id="login-card-title">Unlock ATHENA</h2>
+              <p className="eyebrow">{LOGIN_COPY.cardEyebrow}</p>
+              <h2 id="login-card-title">{LOGIN_COPY.cardTitle}</h2>
             </div>
             <StatusPill status={connectionStatus} mode={mode} />
           </div>
@@ -104,6 +103,14 @@ export function LoginScreen({
               readiness={readiness}
             />
           </div>
+
+          {apiOriginWarning && (
+            <NoticeBanner
+              tone="warning"
+              title="Dashboard and API origins differ"
+              message={apiOriginWarning}
+            />
+          )}
 
           {sessionNotice && (
             <NoticeBanner
@@ -186,12 +193,12 @@ export function LoginScreen({
               {isLoggingIn ? (
                 <>
                   <span className="spinner spinner--small" aria-hidden="true" />
-                  Signing in…
+                  {LOGIN_COPY.submitting}
                 </>
               ) : (
                 <>
                   <LockIcon size={17} />
-                  Sign in
+                  {LOGIN_COPY.submit}
                 </>
               )}
             </button>

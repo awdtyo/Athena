@@ -3,7 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0c1211" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c1211" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f3ee" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <meta
       name="description"
       content="ATHENA — a local-first, private workspace for thoughtful conversations."
@@ -22,6 +27,28 @@
         if (stored === 'light' || stored === 'dark' || stored === 'auto') {
           document.documentElement.dataset.theme = stored;
         }
+        const prefersLight =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-color-scheme: light)').matches;
+        const resolved =
+          stored === 'light' || stored === 'dark'
+            ? stored
+            : stored === 'auto'
+              ? prefersLight
+                ? 'light'
+                : 'dark'
+              : prefersLight
+                ? 'light'
+                : 'dark';
+        const metas = document.querySelectorAll('meta[name="theme-color"]');
+        metas.forEach((meta, index) => {
+          if (index === 0) {
+            meta.removeAttribute('media');
+            meta.setAttribute('content', resolved === 'light' ? '#f4f3ee' : '#0c1211');
+          } else {
+            meta.remove();
+          }
+        });
       } catch {
         // Storage can be unavailable in hardened browser contexts.
       }

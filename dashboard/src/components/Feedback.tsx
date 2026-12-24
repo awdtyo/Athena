@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ChatErrorState } from '../hooks/useAthenaApp';
 import { Brand } from './Brand';
+import { BOOT_COPY } from '../lib/copy';
 import {
   AlertIcon,
   CloseIcon,
@@ -25,11 +26,11 @@ export function BootScreen({
             <span className="boot-icon boot-icon--danger">
               <AlertIcon size={22} />
             </span>
-            <h1>Could not open ATHENA</h1>
+            <h1>{BOOT_COPY.title}</h1>
             <p>{error}</p>
             <button type="button" className="button button--primary" onClick={onRetry}>
               <RefreshIcon size={16} />
-              Try again
+              {BOOT_COPY.retry}
             </button>
           </div>
         ) : (
@@ -39,7 +40,7 @@ export function BootScreen({
               <span className="skeleton skeleton-line skeleton-line--medium" />
               <span className="skeleton skeleton-line skeleton-line--short" />
             </div>
-            <p>Checking your workspace…</p>
+            <p>{BOOT_COPY.checking}</p>
           </div>
         )}
       </div>

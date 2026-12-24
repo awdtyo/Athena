@@ -51,10 +51,17 @@ export function useTheme(): {
       const next = resolve(theme);
       setResolvedTheme(next);
       document.documentElement.dataset.theme = theme;
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) {
-        meta.setAttribute('content', THEME_COLORS[next]);
-      }
+      const metas = document.querySelectorAll<HTMLMetaElement>(
+        'meta[name="theme-color"]',
+      );
+      metas.forEach((meta, index) => {
+        if (index === 0) {
+          meta.removeAttribute('media');
+          meta.setAttribute('content', THEME_COLORS[next]);
+        } else {
+          meta.remove();
+        }
+      });
     };
     apply();
     try {

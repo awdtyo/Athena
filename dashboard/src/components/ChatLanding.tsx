@@ -5,6 +5,7 @@ import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
+import { LANDING_COPY } from '../lib/copy';
 import {
   VoiceMicButton,
   VoiceStatus,
@@ -102,12 +103,12 @@ export function ChatLanding({
     <section className="landing" aria-labelledby="landing-title">
       <div className="landing-inner">
         <div className="landing-hero">
-          <p className="eyebrow">{mode === 'demo' ? 'Demo workspace' : 'Private workspace'}</p>
-          <h1 id="landing-title">A quiet space to think.</h1>
+          <p className="eyebrow">
+            {mode === 'demo' ? LANDING_COPY.demoEyebrow : LANDING_COPY.liveEyebrow}
+          </p>
+          <h1 id="landing-title">{LANDING_COPY.heading}</h1>
           <p className="landing-lede">
-            {mode === 'demo'
-              ? 'Preview ATHENA with synthetic conversations. Nothing here connects to the backend or a model provider.'
-              : 'Start a conversation with ATHENA. Messages are saved by your local backend and sent only to the provider it is configured to use.'}
+            {mode === 'demo' ? LANDING_COPY.demoLede : LANDING_COPY.liveLede}
           </p>
         </div>
 
