@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
-import type { AuthDevice, DefaultView, ModelInfo, SearchCacheStats, SetupChecklist, SetupChecklistItem, UserPreferences } from '../api/types';
+import type { AuthDevice, DefaultView, ModelInfo, PushNotificationStatusResponse, SearchCacheStats, SetupChecklist, SetupChecklistItem, UserPreferences } from '../api/types';
 import type { LoadStatus, ProviderTestState } from '../hooks/useAthenaApp';
+import type { PushBrowserSupport, PushPermissionState } from '../lib/pushNotifications';
 import {
   CHECKLIST_GROUP_LABELS,
   CHECKLIST_GROUP_ORDER,
@@ -45,6 +46,24 @@ interface SettingsPageProps {
   isRevokingOtherDevices: boolean;
   models: ModelInfo[];
   providerTestStates: Record<string, ProviderTestState>;
+  pushSupported: boolean;
+  pushStatus: PushNotificationStatusResponse | null;
+  pushLoadStatus: LoadStatus;
+  pushError: string | null;
+  pushActionError: string | null;
+  pushNotice: string | null;
+  pushBusy: 'enabling' | 'disabling' | 'testing' | 'removing' | null;
+  pushRemovingId: string | null;
+  pushPermission: PushPermissionState;
+  pushBrowser: PushBrowserSupport;
+  pushEnableSupported: boolean;
+  onRefreshPush: () => void;
+  onEnablePush: () => Promise<boolean>;
+  onDisablePush: () => Promise<boolean>;
+  onRemovePushSubscription: (subscriptionId: string) => Promise<boolean>;
+  onSendPushTest: () => Promise<boolean>;
+  onClearPushActionError: () => void;
+  onClearPushNotice: () => void;
   googleConnected: boolean;
   onRefresh: () => void;
   onRefreshDevices: () => void;
@@ -94,6 +113,24 @@ export function SettingsPage({
   isRevokingOtherDevices,
   models,
   providerTestStates,
+  pushSupported,
+  pushStatus,
+  pushLoadStatus,
+  pushError,
+  pushActionError,
+  pushNotice,
+  pushBusy,
+  pushRemovingId,
+  pushPermission,
+  pushBrowser,
+  pushEnableSupported,
+  onRefreshPush,
+  onEnablePush,
+  onDisablePush,
+  onRemovePushSubscription,
+  onSendPushTest,
+  onClearPushActionError,
+  onClearPushNotice,
   googleConnected,
   onRefresh,
   onRefreshDevices,
@@ -114,6 +151,14 @@ export function SettingsPage({
   onOpenIntelligence,
   onClearMaintenanceNotice,
 }: SettingsPageProps) {
+  const pushPermissionLabel =
+    pushPermission === 'granted'
+      ? 'Allowed'
+      : pushPermission === 'denied'
+        ? 'Blocked in browser settings'
+        : pushPermission === 'default'
+          ? 'Not asked yet'
+          : 'Unsupported in this browser';
   const defaultViewId = useId();
   const compactId = useId();
   const styleNotesId = useId();
@@ -804,10 +849,222 @@ export function SettingsPage({
               <div>
                 <h2 id="settings-notifications-heading">Notifications</h2>
                 <p>
-                  Telegram reminders and briefings are configured in the backend
-                  environment so bot tokens never reach the browser.
+                  Phone notifications are sent by the backend directly through Web
+                  Push. Telegram reminders and briefings stay configured in the
+                  backend environment so secrets never reach the browser.
                 </p>
               </div>
+            </div>
+            <div className="settings-card">
+              <div className="settings-maintenance-row">
+                <div>
+                  <strong>Phone notifications</strong>
+                  <p>
+                    Send ATHENA alerts to this device. Tapping a notification
+                    opens the relevant page.
+                  </p>
+                </div>
+                {pushSupported && pushStatus?.configured && (
+                  <div className="settings-card-actions">
+                    <button
+                      type="button"
+                      className="button button--small button--primary"
+                      disabled={
+                        pushBusy !== null ||
+                        !pushEnableSupported ||
+                        !pushBrowser.supported
+                      }
+                      onClick={() => {
+                        onClearPushActionError();
+                        onClearPushNotice();
+                        void onEnablePush();
+                      }}
+                    >
+                      {pushBusy === 'enabling'
+                        ? 'Enabling…'
+                        : 'Enable on this device'}
+                    </button>
+                    {pushStatus.subscriptions.length > 0 && (
+                      <button
+                        type="button"
+                        className="button button--small button--quiet"
+                        disabled={pushBusy !== null || !pushEnableSupported}
+                        onClick={() => {
+                          onClearPushActionError();
+                          onClearPushNotice();
+                          void onDisablePush();
+                        }}
+                      >
+                        {pushBusy === 'disabling' ? 'Disabling…' : 'Disable'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {!pushSupported && (
+                <p className="settings-note">
+                  Phone notifications are not available in this mode.
+                </p>
+              )}
+              {pushSupported &&
+                pushLoadStatus === 'loading' &&
+                pushStatus === null && (
+                  <p className="settings-note" role="status">
+                    Checking phone notification status…
+                  </p>
+                )}
+              {pushSupported && pushError && pushLoadStatus === 'error' && (
+                <InlineError
+                  title="Could not load phone notifications"
+                  message={pushError}
+                  onRetry={onRefreshPush}
+                />
+              )}
+              {pushSupported && pushStatus && (
+                <>
+                  {!pushStatus.configured ? (
+                    <p className="settings-note">
+                      Phone notifications are not configured on the server yet.
+                      Add VAPID keys to the backend .env and restart the backend.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="settings-note">
+                        Browser permission: {pushPermissionLabel}.{' '}
+                        {pushStatus.subscriptions.length} of{' '}
+                        {pushStatus.max_subscriptions} subscriptions on this
+                        device.
+                      </p>
+                      {!pushBrowser.supported && pushBrowser.reason && (
+                        <p className="settings-note">{pushBrowser.reason}</p>
+                      )}
+                      {pushPermission === 'denied' && (
+                        <p className="settings-note">
+                          Allow notifications for ATHENA in your browser or
+                          system settings, then try again.
+                        </p>
+                      )}
+                      <div className="settings-card-actions">
+                        <button
+                          type="button"
+                          className="button button--small"
+                          disabled={
+                            pushBusy !== null ||
+                            !pushEnableSupported ||
+                            pushStatus.subscriptions.length === 0
+                          }
+                          onClick={() => {
+                            onClearPushActionError();
+                            onClearPushNotice();
+                            void onSendPushTest();
+                          }}
+                        >
+                          {pushBusy === 'testing' ? 'Sending…' : 'Send test'}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button--small button--quiet"
+                          disabled={pushLoadStatus === 'loading'}
+                          onClick={onRefreshPush}
+                        >
+                          <RefreshIcon size={14} />
+                          Refresh status
+                        </button>
+                      </div>
+                      {pushStatus.subscriptions.length === 0 ? (
+                        <p className="settings-note">
+                          No phone subscriptions on this device yet.
+                        </p>
+                      ) : (
+                        <ul
+                          className="settings-device-list"
+                          aria-label="Phone notification subscriptions"
+                        >
+                          {pushStatus.subscriptions.map((subscription) => (
+                            <li
+                              key={subscription.id}
+                              className="settings-device"
+                            >
+                              <div className="settings-device-copy">
+                                <div className="settings-device-title">
+                                  <strong>{subscription.label}</strong>
+                                </div>
+                                <p>
+                                  Added{' '}
+                                  <time
+                                    dateTime={subscription.created_at}
+                                    title={fullTimestamp(subscription.created_at)}
+                                  >
+                                    {formatRelativeDate(subscription.created_at)}
+                                  </time>{' '}
+                                  · last success{' '}
+                                  {subscription.last_success_at ? (
+                                    <time
+                                      dateTime={subscription.last_success_at}
+                                      title={fullTimestamp(
+                                        subscription.last_success_at,
+                                      )}
+                                    >
+                                      {formatRelativeDate(
+                                        subscription.last_success_at,
+                                      )}
+                                    </time>
+                                  ) : (
+                                    'not yet'
+                                  )}
+                                  {subscription.failure_count > 0
+                                    ? ` · ${subscription.failure_count} failed attempt${
+                                        subscription.failure_count === 1
+                                          ? ''
+                                          : 's'
+                                      }`
+                                    : ''}
+                                </p>
+                              </div>
+                              <div className="settings-card-actions">
+                                <button
+                                  type="button"
+                                  className="button button--small button--quiet"
+                                  disabled={pushBusy !== null}
+                                  aria-label={`Remove ${subscription.label}`}
+                                  onClick={() => {
+                                    onClearPushActionError();
+                                    onClearPushNotice();
+                                    void onRemovePushSubscription(
+                                      subscription.id,
+                                    );
+                                  }}
+                                >
+                                  {pushRemovingId === subscription.id
+                                    ? 'Removing…'
+                                    : 'Remove'}
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <p className="settings-note">
+                        Lock-screen text is generic by default. Set
+                        ATHENA_NOTIFY_INCLUDE_DETAILS=true in the backend .env
+                        only if you want titles and summaries shown. Message
+                        bodies, email content and file contents are never
+                        included.
+                      </p>
+                    </>
+                  )}
+                </>
+              )}
+              {pushActionError && (
+                <p className="settings-error" role="alert">
+                  {pushActionError}
+                </p>
+              )}
+              {pushNotice && (
+                <p className="settings-notice" role="status">
+                  {pushNotice}
+                </p>
+              )}
             </div>
             <div className="settings-card">
               <p className="settings-note">
@@ -815,8 +1072,8 @@ export function SettingsPage({
                   'Telegram bot token and chat ID are configured in the backend .env.'}
               </p>
               <p className="settings-note">
-                Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in the backend .env to
-                enable Telegram delivery.
+                Set ATHENA_TELEGRAM_BOT_TOKEN and ATHENA_TELEGRAM_CHAT_ID in the
+                backend .env to enable Telegram delivery.
               </p>
             </div>
           </section>

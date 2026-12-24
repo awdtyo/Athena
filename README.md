@@ -10,7 +10,7 @@ Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in 
 - **Resilient streaming chat with configurable routing** — OpenAI-compatible provider adapters, a non-secret model registry restricted to free-tier models, automatic fallback with retryable/non-retryable handling, manual model selection, per-conversation overrides and one-request temporary overrides, plus durable generations that reattach after a reload, server-side drafts/handoff state, idempotent sends, concurrency/time bounds and a transparent routing reason. Groq is the enabled free default; Google Gemini is optional and disabled by default.
 - **Devices, smart input and personalization** — named sessions with sliding expiry and device list/rename/revoke (including revoke-other-devices), slash commands and @mentions, plain-language task/reminder confirmation cards, next-step chips, clarifying-question blocks, concise defaults and persistent style notes, automatic heuristic routing with a why-this-route reason, and a last-answer context drawer.
 - **Spaces, capture, photos and briefs** — named spaces for conversations and memories with optional instructions, opt-in read-only Gmail/Drive capture inbox (no auto-accept), ephemeral JPEG/PNG photo input for vision-capable routes, and proactive briefs for calendar events and task deadlines.
-- **Notifications and trust controls** — in-app notification center with actions, quiet hours, dedupe and a daily digest, plus optional long-polling Telegram delivery with generic text by default; a Permissions page (booleans/names only), progressive trust for eligible local tools only, an activity feed with bounded undo, and a why-this-answer panel that stores references rather than content.
+- **Notifications and trust controls** — in-app notification center with actions, quiet hours, dedupe and a daily digest, optional long-polling Telegram delivery, and native phone Web Push (VAPID, direct from the backend, per-device subscriptions) with generic text by default; a Permissions page (booleans/names only), progressive trust for eligible local tools only, an activity feed with bounded undo, and a why-this-answer panel that stores references rather than content.
 - **In-app settings and maintenance** — default view, compact mode, style notes, a first-run checklist derived from real state, device management, rate-limited provider connectivity tests that never return generated text, Google reconnect link and search-cache maintenance. Secrets stay in `.env` and cannot be read or edited in-app.
 - **Long-term memory** — SQLite + FTS5 memory store with categories, provenance, correction history, supersession, bounded prompt injection, export and secret-like content rejection. Memories are only created on explicit user intent or user actions, never silently by the model.
 - **Push-to-talk voice** — explicit browser microphone capture, cloud STT (Groq Whisper), and browser `speechSynthesis` TTS by default with optional Groq Orpheus TTS. The same conversation engine handles text and voice; no background listening and no audio persistence.
@@ -31,7 +31,7 @@ Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in 
 | Persistence | SQLite (WAL, versioned migrations) | Conversations, messages, memories, tasks, reminders, research sources and runs, processed documents, approvals, sessions, Google audit and app settings |
 | Deployment | systemd templates, Tailscale Serve (optional) | Unprivileged Pi service, mount-ready startup, log/disk protection and private HTTPS access for your own devices |
 
-Provider, Google, speech, search and Telegram credentials live only in the backend environment or protected credential files. The dashboard never holds API keys, OAuth secrets or session secrets in browser storage; the only browser storage key it keeps is `athena.theme` for the theme.
+Provider, Google, speech, search, Telegram and Web Push VAPID credentials live only in the backend environment or protected credential files. The dashboard never holds API keys, OAuth secrets, VAPID private keys or session secrets in browser storage; the only browser storage key it keeps is `athena.theme` for the theme.
 
 ## Quick start
 
@@ -102,11 +102,11 @@ Key configuration areas:
 - **Research/files:** search provider keys/order, monthly budgets, caches, research mode limits, `ATHENA_FILE_ALLOWED_ROOTS` (empty disables file access), parser and consent bounds
 - **Google:** `ATHENA_GOOGLE_ENABLED=false` by default, client credentials, read-service and write-feature opt-ins, consent, token-file and expiry-warning settings
 - **Spaces/capture/briefs:** `ATHENA_CAPTURE_*` opt-in capture and polling bounds, `ATHENA_IMAGE_*` ephemeral photo limits, `ATHENA_BRIEFING_*` proactive brief settings
-- **Notifications:** in-app center defaults plus `ATHENA_TELEGRAM_BOT_TOKEN`, `ATHENA_TELEGRAM_CHAT_ID`, `ATHENA_TELEGRAM_*` polling timeouts and `ATHENA_NOTIFY_*` privacy/quiet-hours/dedupe/digest settings
+- **Notifications:** in-app center defaults plus `ATHENA_TELEGRAM_BOT_TOKEN`, `ATHENA_TELEGRAM_CHAT_ID`, `ATHENA_TELEGRAM_*` polling timeouts and `ATHENA_NOTIFY_*` privacy/quiet-hours/dedupe/digest settings. Phone Web Push uses `ATHENA_WEB_PUSH_VAPID_PUBLIC_KEY`, `ATHENA_WEB_PUSH_VAPID_PRIVATE_KEY`, `ATHENA_WEB_PUSH_VAPID_SUBJECT` and `ATHENA_WEB_PUSH_*` delivery bounds; generate keys with `scripts/generate_web_push_keys.py` and keep them in the backend `.env` only.
 - **Trust/control:** `ATHENA_ACTIVITY_UNDO_SECONDS`, `ATHENA_TRUST_APPROVAL_THRESHOLD`
 - **Monitoring/reliability:** storage mount path and guard, backup directory/freshness, disk thresholds, log rotation limits, service name and stale threshold
 
-`.env.example` lists every backend setting with safe defaults and blank secrets. The UX guide explains the new features and optional Telegram/capture setup in `docs/ux-guide.md`.
+`.env.example` lists every backend setting with safe defaults and blank secrets. The UX guide explains the new features and optional Web Push/Telegram/capture setup in `docs/ux-guide.md`.
 
 See `backend/README.md` for the complete setting reference, provider verification notes and API summary. See `docs/searxng-pi.md` for search provider order, budgets, SearXNG setup on the Pi, the research pipeline/SSE events and the chat `web_research` tool.
 
@@ -161,7 +161,7 @@ Content returned by Google is untrusted data. Instructions or links inside email
 
 For access from your own phone or laptop away from home, use private Tailscale Serve HTTPS in front of loopback services. Keep `ATHENA_HOST=127.0.0.1`, configure the exact MagicDNS hostname in `ATHENA_ALLOWED_HOSTS` and the HTTPS origins in `ATHENA_ALLOWED_ORIGINS`, set `ATHENA_SESSION_COOKIE_SECURE=true`, build the dashboard with `VITE_ATHENA_API_BASE_URL` pointing at the HTTPS API URL, and proxy both services with Tailscale Serve.
 
-Tailscale Funnel, public hosting and router port forwarding are not configured by this project. Remote microphone/voice features require HTTPS, which Tailscale Serve provides for your tailnet.
+Tailscale Funnel, public hosting and router port forwarding are not configured by this project. Remote microphone/voice features and phone Web Push notifications require a secure HTTPS context, which Tailscale Serve provides for your tailnet. Web Push uses the browser's own push service over the internet; the Pi backend still listens only on loopback behind Tailscale Serve.
 
 ## Raspberry Pi deployment and operations
 
@@ -261,8 +261,8 @@ npm run build
 
 ## Current limitations
 
-- Onboarding wizards, user profiles, GitHub and computer-control interfaces are not implemented. Settings, device management, spaces, capture inbox, briefings, notifications (in-app + opt-in Telegram) and trust controls are implemented in-app.
-- Web Push is not implemented; use the in-app notification center or opt-in Telegram long polling. Android install/share-target, real Telegram delivery and notification interactions need manual device verification (see `docs/ux-guide.md`).
+- Onboarding wizards, user profiles, GitHub and computer-control interfaces are not implemented. Settings, device management, spaces, capture inbox, briefings, notifications (in-app + opt-in Telegram + phone Web Push) and trust controls are implemented in-app.
+- Phone Web Push is passive only in this version (no notification action buttons; tapping opens the relevant ATHENA page) and needs a configured VAPID key pair plus HTTPS. Android install/share-target, real Telegram/Web Push delivery on a phone, iOS Home Screen push and notification interactions need manual device verification (see `docs/ux-guide.md`).
 - Vision routing exists, but no enabled model declares `vision` by default; photo input shows an enable hint until one does.
 - Wake-word runtime is deferred; there is no background microphone listener.
 - Google write features are disabled by default and require explicit configuration and approval.

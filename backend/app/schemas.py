@@ -331,3 +331,19 @@ class ProviderTestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model_key: str = Field(min_length=1, max_length=120)
+
+
+class PushSubscriptionKeys(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    p256dh: str = Field(min_length=1, max_length=256)
+    auth: str = Field(min_length=1, max_length=128)
+
+
+class PushSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: str = Field(min_length=1, max_length=2048)
+    expiration_time: float | None = Field(default=None, ge=0, le=10**16)
+    keys: PushSubscriptionKeys
+    label: str | None = Field(default=None, max_length=80)

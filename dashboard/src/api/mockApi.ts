@@ -78,6 +78,12 @@ import type {
   NotificationListResponse,
   NotificationReadAllResponse,
   PermissionSummary,
+  PushNotificationStatusResponse,
+  PushNotificationTestResponse,
+  PushSubscriptionInput,
+  PushSubscriptionRegisterResponse,
+  PushSubscriptionRemoveResponse,
+  PushSubscriptionSummary,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -327,7 +333,13 @@ export interface MockAthenaApiOptions {
   /** Delay between synthetic streamed words; tests can set 0. */
   chunkDelayMs?: number;
   now?: () => Date;
+  /** Simulate a backend with Web Push VAPID keys configured. */
+  pushConfigured?: boolean;
 }
+
+const MOCK_PUSH_PUBLIC_KEY =
+  'BJJOAJ05jIXWsKiTuSZslcEHzd-ZDUSNHo2MNnfMkLlEcmUMo9HvvDE55wJhfiGPZJbH1Tw8xEYHn5tDjkZy2Ps';
+const MOCK_PUSH_MAX_SUBSCRIPTIONS = 5;
 
 function cloneConversation(conversation: Conversation): Conversation {
   return { ...conversation };
@@ -1044,6 +1056,10 @@ export class MockAthenaApi implements AthenaApi {
   private readonly inboxItems = new Map<string, InboxItem>();
   private readonly briefingItems = new Map<string, BriefingItem>();
   private readonly notifications = new Map<string, AthenaNotification>();
+  private readonly pushConfigured: boolean;
+  private readonly pushSubscriptions = new Map<string, PushSubscriptionSummary>();
+  private readonly pushEndpoints = new Map<string, string>();
+  private pushSequence = 0;
   private activeSpaceId: string | null = null;
   private captureSettings: CaptureSettings = {
     gmail_enabled: false,
@@ -1107,6 +1123,7 @@ export class MockAthenaApi implements AthenaApi {
     this.latencyMs = options.latencyMs ?? 140;
     this.chunkDelayMs = options.chunkDelayMs ?? 24;
     this.now = options.now ?? (() => new Date());
+    this.pushConfigured = options.pushConfigured ?? false;
     for (const key of ['demo-balanced', 'demo-fast', 'demo-optional']) {
       this.modelHealth.set(key, unknownHealth(key));
     }
@@ -2601,6 +2618,130 @@ export class MockAthenaApi implements AthenaApi {
       updated += 1;
     }
     return { updated };
+  }
+
+  async getPushNotificationStatus(
+    options: RequestOptions = {},
+  ): Promise<PushNotificationStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      configured: this.pushConfigured,
+      public_key: this.pushConfigured ? MOCK_PUSH_PUBLIC_KEY : null,
+      subscriptions: [...this.pushSubscriptions.values()]
+        .sort(
+          (a, b) =>
+            b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+        )
+        .map((item) => ({ ...item })),
+      max_subscriptions: MOCK_PUSH_MAX_SUBSCRIPTIONS,
+    };
+  }
+
+  async registerPushSubscription(
+    input: PushSubscriptionInput,
+    options: RequestOptions = {},
+  ): Promise<PushSubscriptionRegisterResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.pushConfigured) {
+      throw mockError(
+        422,
+        'invalid_push_subscription',
+        'Phone notifications are not configured on the server.',
+      );
+    }
+    const endpoint = input.endpoint.trim();
+    if (
+      !endpoint.startsWith('https://') ||
+      endpoint.length > 2048 ||
+      !input.keys.p256dh.trim() ||
+      !input.keys.auth.trim()
+    ) {
+      throw mockError(
+        422,
+        'invalid_push_subscription',
+        'Push subscription is invalid.',
+      );
+    }
+    const existingId = this.pushEndpoints.get(endpoint);
+    if (
+      !existingId &&
+      this.pushSubscriptions.size >= MOCK_PUSH_MAX_SUBSCRIPTIONS
+    ) {
+      throw mockError(
+        409,
+        'push_subscription_limit',
+        'This device has reached the maximum number of push subscriptions.',
+      );
+    }
+    const timestamp = this.now().toISOString();
+    const existing = existingId
+      ? this.pushSubscriptions.get(existingId)
+      : undefined;
+    const label =
+      (input.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) ||
+      'Phone notifications';
+    const id = existing?.id ?? `push-demo-${++this.pushSequence}`;
+    const subscription: PushSubscriptionSummary = {
+      id,
+      label,
+      created_at: existing?.created_at ?? timestamp,
+      updated_at: timestamp,
+      last_success_at: existing?.last_success_at ?? null,
+      last_failure_at: existing?.last_failure_at ?? null,
+      failure_count: existing?.failure_count ?? 0,
+    };
+    if (!existing) {
+      this.pushEndpoints.set(endpoint, id);
+    }
+    this.pushSubscriptions.set(id, subscription);
+    return { subscription: { ...subscription } };
+  }
+
+  async removePushSubscription(
+    subscriptionId: string,
+    options: RequestOptions = {},
+  ): Promise<PushSubscriptionRemoveResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.pushSubscriptions.has(subscriptionId)) {
+      throw mockError(
+        404,
+        'push_subscription_not_found',
+        'Push subscription not found.',
+      );
+    }
+    this.pushSubscriptions.delete(subscriptionId);
+    for (const [endpoint, id] of this.pushEndpoints) {
+      if (id === subscriptionId) {
+        this.pushEndpoints.delete(endpoint);
+      }
+    }
+    return { removed: true, subscription_id: subscriptionId };
+  }
+
+  async sendPushTestNotification(
+    options: RequestOptions = {},
+  ): Promise<PushNotificationTestResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.pushConfigured) {
+      throw mockError(
+        503,
+        'web_push_not_configured',
+        'Phone notifications are not configured on the server.',
+      );
+    }
+    if (this.pushSubscriptions.size === 0) {
+      throw mockError(
+        409,
+        'push_not_subscribed',
+        'Enable phone notifications on this device first.',
+      );
+    }
+    const delivered = this.pushSubscriptions.size;
+    const timestamp = this.now().toISOString();
+    for (const [id, item] of this.pushSubscriptions) {
+      this.pushSubscriptions.set(id, { ...item, last_success_at: timestamp });
+    }
+    return { delivered, failed: 0, removed: 0 };
   }
 
   async uploadImage(

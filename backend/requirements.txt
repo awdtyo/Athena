@@ -6,3 +6,4 @@ pydantic-settings>=2.4,<3.0
 PyYAML>=6.0,<7.0
 pypdf>=6.0,<7.0
 tzdata>=2024.1
+cryptography>=42,<47

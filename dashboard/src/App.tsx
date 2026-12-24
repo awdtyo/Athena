@@ -123,12 +123,54 @@ export function App({ api, apiBaseUrl }: AppProps) {
       : null;
 
   useEffect(() => {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || app.authStatus !== 'authenticated') {
       return;
     }
+    const openViewTarget = (target: string): boolean => {
+      switch (target) {
+        case 'today':
+          app.showToday();
+          return true;
+        case 'chat':
+          app.showChat();
+          return true;
+        case 'workspace':
+          app.showWorkspace();
+          return true;
+        case 'tasks':
+          app.showTasks();
+          return true;
+        case 'research':
+          app.showResearch();
+          return true;
+        case 'files':
+          app.showFiles();
+          return true;
+        case 'memory':
+          app.showMemory();
+          return true;
+        case 'intelligence':
+          app.showIntelligence();
+          return true;
+        case 'system':
+          app.showSystem();
+          return true;
+        case 'google':
+          app.showGoogle();
+          return true;
+        case 'permissions':
+          app.showPermissions();
+          return true;
+        case 'settings':
+          app.showSettings();
+          return true;
+        default:
+          return false;
+      }
+    };
     const params = new URLSearchParams(window.location.search);
-    if (params.get('view') === 'workspace') {
-      app.showWorkspace();
+    const view = params.get('view');
+    if (view && openViewTarget(view)) {
       params.delete('view');
       const query = params.toString();
       window.history.replaceState(
@@ -137,8 +179,23 @@ export function App({ api, apiBaseUrl }: AppProps) {
         `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`,
       );
     }
+    const handleNotificationClick = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) {
+        return;
+      }
+      const data = event.data as { type?: unknown; target?: unknown } | null;
+      if (
+        data &&
+        data.type === 'athena:notification-click' &&
+        typeof data.target === 'string'
+      ) {
+        openViewTarget(data.target);
+      }
+    };
+    window.addEventListener('message', handleNotificationClick);
+    return () => window.removeEventListener('message', handleNotificationClick);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [app.authStatus]);
 
   useEffect(() => {
     const handlePaletteKey = (event: KeyboardEvent) => {
@@ -759,6 +816,26 @@ export function App({ api, apiBaseUrl }: AppProps) {
               isRevokingOtherDevices={app.isRevokingOtherDevices}
               models={app.intelligence?.registry.models ?? []}
               providerTestStates={app.providerTestStates}
+              pushSupported={app.pushSupported}
+              pushStatus={app.pushStatus}
+              pushLoadStatus={app.pushLoadStatus}
+              pushError={app.pushError}
+              pushActionError={app.pushActionError}
+              pushNotice={app.pushNotice}
+              pushBusy={app.pushBusy}
+              pushRemovingId={app.pushRemovingId}
+              pushPermission={app.pushPermission}
+              pushBrowser={app.pushBrowser}
+              pushEnableSupported={app.pushEnableSupported}
+              onRefreshPush={() => {
+                void app.refreshPushStatus();
+              }}
+              onEnablePush={app.enablePushNotifications}
+              onDisablePush={app.disablePushNotifications}
+              onRemovePushSubscription={app.removePushSubscription}
+              onSendPushTest={app.sendPushTest}
+              onClearPushActionError={app.clearPushActionError}
+              onClearPushNotice={app.clearPushNotice}
               googleConnected={
                 app.googleStatusInfo?.connected ??
                 app.permissions?.google.connected ??

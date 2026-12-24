@@ -88,6 +88,12 @@ import type {
   NotificationListResponse,
   NotificationReadAllResponse,
   PermissionSummary,
+  PushNotificationStatusResponse,
+  PushNotificationTestResponse,
+  PushSubscriptionInput,
+  PushSubscriptionRegisterResponse,
+  PushSubscriptionRemoveResponse,
+  PushSubscriptionSummary,
   PreferencesResponse,
   ProcessedDocument,
   ProcessedDocumentDetail,
@@ -309,6 +315,36 @@ function isAthenaNotification(value: unknown): value is AthenaNotification {
     isString(value.updated_at) &&
     isNullableString(value.delivered_at) &&
     isNullableString(value.read_at)
+  );
+}
+
+function isPushSubscriptionSummary(
+  value: unknown,
+): value is PushSubscriptionSummary {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.label) &&
+    isString(value.created_at) &&
+    isString(value.updated_at) &&
+    isNullableString(value.last_success_at) &&
+    isNullableString(value.last_failure_at) &&
+    typeof value.failure_count === 'number' &&
+    Number.isFinite(value.failure_count)
+  );
+}
+
+function isPushNotificationStatusResponse(
+  value: unknown,
+): value is PushNotificationStatusResponse {
+  return (
+    isRecord(value) &&
+    typeof value.configured === 'boolean' &&
+    isNullableString(value.public_key) &&
+    Array.isArray(value.subscriptions) &&
+    value.subscriptions.every(isPushSubscriptionSummary) &&
+    typeof value.max_subscriptions === 'number' &&
+    Number.isFinite(value.max_subscriptions)
   );
 }
 
@@ -2533,6 +2569,100 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return { updated: payload.updated };
+  }
+
+  async getPushNotificationStatus(
+    options: RequestOptions = {},
+  ): Promise<PushNotificationStatusResponse> {
+    const response = await this.fetchRaw('/notifications/push', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isPushNotificationStatusResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async registerPushSubscription(
+    input: PushSubscriptionInput,
+    options: RequestOptions = {},
+  ): Promise<PushSubscriptionRegisterResponse> {
+    const response = await this.fetchRaw('/notifications/push/subscriptions', {
+      method: 'POST',
+      body: {
+        endpoint: input.endpoint,
+        expiration_time: input.expiration_time,
+        keys: {
+          p256dh: input.keys.p256dh,
+          auth: input.keys.auth,
+        },
+        label: input.label ?? null,
+      },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !isPushSubscriptionSummary(payload.subscription)
+    ) {
+      throw invalidResponse();
+    }
+    return { subscription: payload.subscription };
+  }
+
+  async removePushSubscription(
+    subscriptionId: string,
+    options: RequestOptions = {},
+  ): Promise<PushSubscriptionRemoveResponse> {
+    const response = await this.fetchRaw(
+      `/notifications/push/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      { method: 'DELETE', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      payload.removed !== true ||
+      !isString(payload.subscription_id)
+    ) {
+      throw invalidResponse();
+    }
+    return { removed: true, subscription_id: payload.subscription_id };
+  }
+
+  async sendPushTestNotification(
+    options: RequestOptions = {},
+  ): Promise<PushNotificationTestResponse> {
+    const response = await this.fetchRaw('/notifications/push/test', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      typeof payload.delivered !== 'number' ||
+      typeof payload.failed !== 'number' ||
+      typeof payload.removed !== 'number'
+    ) {
+      throw invalidResponse();
+    }
+    return {
+      delivered: payload.delivered,
+      failed: payload.failed,
+      removed: payload.removed,
+    };
   }
 
   async uploadImage(

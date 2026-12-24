@@ -45,6 +45,7 @@ import type {
   ModelTestResult,
   PermissionSummary,
   ProviderTestResult,
+  PushNotificationStatusResponse,
   SearchCacheStats,
   SetupChecklist,
   SetupChecklistItem,
@@ -85,6 +86,16 @@ import type {
   VoiceTimings,
 } from '../api/types';
 import { browserTimezone } from '../lib/timezone';
+import {
+  defaultPushSubscriptionLabel,
+  getPushBrowserSupport,
+  getPushPermissionState,
+  requestPushPermission,
+  subscribeBrowserToPush,
+  unsubscribeBrowserFromPush,
+  type PushBrowserSupport,
+  type PushPermissionState,
+} from '../lib/pushNotifications';
 import { ConnectivityMonitor, formatReachability } from '../lib/connectivity';
 import { consumeShareTarget } from '../lib/shareTarget';
 import {
@@ -583,6 +594,22 @@ export function useAthenaApp(api: AthenaApi) {
   const [providerTestStates, setProviderTestStates] = useState<
     Record<string, ProviderTestState>
   >({});
+  const [pushStatus, setPushStatus] =
+    useState<PushNotificationStatusResponse | null>(null);
+  const [pushLoadStatus, setPushLoadStatus] = useState<LoadStatus>('idle');
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [pushActionError, setPushActionError] = useState<string | null>(null);
+  const [pushNotice, setPushNotice] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState<
+    'enabling' | 'disabling' | 'testing' | 'removing' | null
+  >(null);
+  const [pushRemovingId, setPushRemovingId] = useState<string | null>(null);
+  const [pushPermission, setPushPermission] = useState<PushPermissionState>(
+    () => getPushPermissionState(),
+  );
+  const [pushBrowser] = useState<PushBrowserSupport>(() =>
+    getPushBrowserSupport(),
+  );
 
   const [systemStatusInfo, setSystemStatusInfo] =
     useState<SystemStatusResponse | null>(null);
@@ -651,6 +678,7 @@ export function useAthenaApp(api: AthenaApi) {
   const permissionsRequestRef = useRef(0);
   const settingsRequestRef = useRef(0);
   const devicesRequestRef = useRef(0);
+  const pushRequestRef = useRef(0);
   const defaultViewAppliedRef = useRef(false);
   const navigatedRef = useRef(false);
   const uiStateSessionRef = useRef(0);
@@ -1071,8 +1099,17 @@ export function useAthenaApp(api: AthenaApi) {
     setDeviceBusyId(null);
     setIsRevokingOtherDevices(false);
     setProviderTestStates({});
+    setPushStatus(null);
+    setPushLoadStatus('idle');
+    setPushError(null);
+    setPushActionError(null);
+    setPushNotice(null);
+    setPushBusy(null);
+    setPushRemovingId(null);
+    setPushPermission(getPushPermissionState());
     settingsRequestRef.current += 1;
     devicesRequestRef.current += 1;
+    pushRequestRef.current += 1;
     defaultViewAppliedRef.current = false;
     navigatedRef.current = false;
     uiStateSessionRef.current += 1;
@@ -2131,6 +2168,48 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError],
   );
 
+  const loadPushStatus = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.getPushNotificationStatus) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++pushRequestRef.current;
+      if (!silent) {
+        setPushLoadStatus('loading');
+        setPushError(null);
+      }
+      try {
+        const payload = await api.getPushNotificationStatus({ signal });
+        if (requestId !== pushRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setPushStatus(payload);
+        setPushLoadStatus('ready');
+        setPushError(null);
+        setPushPermission(getPushPermissionState());
+      } catch (error) {
+        if (
+          requestId !== pushRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setPushError(errorMessage(error));
+          setPushLoadStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
   useEffect(() => {
     if (authStatus !== 'authenticated' || !api.getSettingsOverview) {
       return;
@@ -2158,8 +2237,30 @@ export function useAthenaApp(api: AthenaApi) {
     const controller = new AbortController();
     void loadSettingsOverview({ silent: true, signal: controller.signal });
     void loadDevices({ signal: controller.signal });
+    void loadPushStatus({ silent: true, signal: controller.signal });
     return () => controller.abort();
-  }, [api, activeView, authStatus, loadDevices, loadSettingsOverview]);
+  }, [
+    api,
+    activeView,
+    authStatus,
+    loadDevices,
+    loadPushStatus,
+    loadSettingsOverview,
+  ]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    const handleFocus = () => {
+      setPushPermission(getPushPermissionState());
+      if (activeView === 'settings') {
+        void loadPushStatus({ silent: true });
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [activeView, authStatus, loadPushStatus]);
 
   const refreshSettings = useCallback(() => {
     setSettingsError(null);
@@ -2170,7 +2271,189 @@ export function useAthenaApp(api: AthenaApi) {
     setMaintenanceNotice(null);
     void loadSettingsOverview();
     void loadDevices();
-  }, [loadDevices, loadSettingsOverview]);
+    void loadPushStatus();
+  }, [loadDevices, loadPushStatus, loadSettingsOverview]);
+
+  const clearPushActionError = useCallback(() => {
+    setPushActionError(null);
+  }, []);
+
+  const clearPushNotice = useCallback(() => {
+    setPushNotice(null);
+  }, []);
+
+  const enablePushNotifications = useCallback(async (): Promise<boolean> => {
+    if (!api.getPushNotificationStatus || !api.registerPushSubscription) {
+      return false;
+    }
+    setPushBusy('enabling');
+    setPushActionError(null);
+    setPushNotice(null);
+    try {
+      const support = getPushBrowserSupport();
+      if (!support.supported) {
+        setPushActionError(
+          support.reason ?? 'Phone notifications are unavailable in this browser.',
+        );
+        return false;
+      }
+      const permission = await requestPushPermission();
+      setPushPermission(permission);
+      if (permission === 'denied') {
+        setPushActionError(
+          'Notifications are blocked for ATHENA in your browser or system settings. Allow them, then try again.',
+        );
+        return false;
+      }
+      if (permission !== 'granted') {
+        setPushActionError(
+          'Notification permission was not granted. Try again and allow notifications.',
+        );
+        return false;
+      }
+      const status =
+        pushStatus ?? (await api.getPushNotificationStatus());
+      setPushStatus(status);
+      if (!status.configured || !status.public_key) {
+        setPushActionError(
+          'Phone notifications are not configured on the server yet.',
+        );
+        return false;
+      }
+      const subscription = await subscribeBrowserToPush(status.public_key);
+      await api.registerPushSubscription({
+        ...subscription,
+        label: defaultPushSubscriptionLabel(),
+      });
+      await loadPushStatus({ silent: true });
+      setPushNotice('Phone notifications enabled on this device.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setPushActionError(errorMessage(error));
+      return false;
+    } finally {
+      setPushBusy(null);
+    }
+  }, [api, handleAccessError, loadPushStatus, pushStatus]);
+
+  const disablePushNotifications = useCallback(async (): Promise<boolean> => {
+    if (!api.getPushNotificationStatus || !api.removePushSubscription) {
+      return false;
+    }
+    setPushBusy('disabling');
+    setPushActionError(null);
+    setPushNotice(null);
+    try {
+      const status = await api.getPushNotificationStatus();
+      for (const subscription of status.subscriptions) {
+        try {
+          await api.removePushSubscription(subscription.id);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      await unsubscribeBrowserFromPush();
+      await loadPushStatus({ silent: true });
+      setPushNotice('Phone notifications disabled on this device.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setPushActionError(errorMessage(error));
+      return false;
+    } finally {
+      setPushBusy(null);
+    }
+  }, [api, handleAccessError, loadPushStatus]);
+
+  const removePushSubscription = useCallback(
+    async (subscriptionId: string): Promise<boolean> => {
+      if (!api.removePushSubscription) {
+        return false;
+      }
+      setPushBusy('removing');
+      setPushRemovingId(subscriptionId);
+      setPushActionError(null);
+      setPushNotice(null);
+      try {
+        const remainingBefore = pushStatus?.subscriptions.length ?? 1;
+        await api.removePushSubscription(subscriptionId);
+        if (remainingBefore <= 1) {
+          await unsubscribeBrowserFromPush();
+        }
+        await loadPushStatus({ silent: true });
+        setPushNotice('Push subscription removed.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setPushActionError(errorMessage(error));
+        return false;
+      } finally {
+        setPushBusy(null);
+        setPushRemovingId(null);
+      }
+    },
+    [api, handleAccessError, loadPushStatus, pushStatus],
+  );
+
+  const sendPushTest = useCallback(async (): Promise<boolean> => {
+    if (!api.sendPushTestNotification) {
+      return false;
+    }
+    setPushBusy('testing');
+    setPushActionError(null);
+    setPushNotice(null);
+    try {
+      const result = await api.sendPushTestNotification();
+      if (result.delivered === 0) {
+        setPushActionError('The test notification could not be delivered.');
+        return false;
+      }
+      const parts = [
+        `Test notification sent to ${result.delivered} subscription${
+          result.delivered === 1 ? '' : 's'
+        }.`,
+      ];
+      if (result.failed > 0) {
+        parts.push(`${result.failed} failed.`);
+      }
+      if (result.removed > 0) {
+        parts.push(`${result.removed} expired removed.`);
+      }
+      setPushNotice(parts.join(' '));
+      await loadPushStatus({ silent: true });
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setPushActionError(errorMessage(error));
+      return false;
+    } finally {
+      setPushBusy(null);
+    }
+  }, [api, handleAccessError, loadPushStatus]);
 
   const savePreferences = useCallback(
     async (preferences: UserPreferences): Promise<boolean> => {
@@ -2485,6 +2768,7 @@ export function useAthenaApp(api: AthenaApi) {
       try {
         const response = await api.revokeDevice(deviceId);
         if (response.current) {
+          await unsubscribeBrowserFromPush();
           resetWorkspace();
           setAccessError(null);
           setSessionNotice('This device was signed out. Sign in again to continue.');
@@ -6307,6 +6591,7 @@ export function useAthenaApp(api: AthenaApi) {
     setLogoutError(null);
     try {
       await api.logout();
+      await unsubscribeBrowserFromPush();
       resetWorkspace();
       setAccessError(null);
       setSessionNotice(null);
@@ -6317,6 +6602,7 @@ export function useAthenaApp(api: AthenaApi) {
         return;
       }
       if (error instanceof ApiError && error.status === 401) {
+        await unsubscribeBrowserFromPush();
         resetWorkspace();
         setAuthStatus('unauthenticated');
         return;
@@ -7158,6 +7444,27 @@ export function useAthenaApp(api: AthenaApi) {
     deviceBusyId,
     isRevokingOtherDevices,
     providerTestStates,
+    pushSupported: typeof api.getPushNotificationStatus === 'function',
+    pushStatus,
+    pushLoadStatus,
+    pushError,
+    pushActionError,
+    pushNotice,
+    pushBusy,
+    pushRemovingId,
+    pushPermission,
+    pushBrowser,
+    pushEnableSupported:
+      typeof api.registerPushSubscription === 'function' &&
+      typeof api.removePushSubscription === 'function' &&
+      typeof api.sendPushTestNotification === 'function',
+    refreshPushStatus: loadPushStatus,
+    clearPushActionError,
+    clearPushNotice,
+    enablePushNotifications,
+    disablePushNotifications,
+    removePushSubscription,
+    sendPushTest,
     refreshSettings,
     refreshDevices: loadDevices,
     savePreferences,

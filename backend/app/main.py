@@ -43,6 +43,7 @@ from backend.app.notifications import (
     TelegramChannel,
     TelegramPoller,
 )
+from backend.app.web_push import PushSubscriptionRepository, WebPushChannel
 from backend.app.images import ImageStore
 from backend.app.identity import (
     IdentityConfigError,
@@ -124,6 +125,7 @@ def create_app(
     google_transport: httpx.BaseTransport | None = None,
     custom_provider_transport: httpx.AsyncBaseTransport | None = None,
     telegram_transport: httpx.BaseTransport | None = None,
+    web_push_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -356,12 +358,46 @@ def create_app(
             request_timeout_seconds=settings.telegram_request_timeout_seconds,
             transport=telegram_transport,
         )
+        push_repository = PushSubscriptionRepository(database)
+        web_push_channel = WebPushChannel(
+            public_key=settings.web_push_vapid_public_key,
+            private_key=(
+                settings.web_push_vapid_private_key.get_secret_value()
+                if settings.web_push_vapid_private_key is not None
+                else None
+            ),
+            subject=settings.web_push_vapid_subject,
+            repository=push_repository,
+            ttl_seconds=settings.web_push_ttl_seconds,
+            timeout_seconds=settings.web_push_timeout_seconds,
+            max_attempts=settings.web_push_max_attempts,
+            test_cooldown_seconds=settings.web_push_test_cooldown_seconds,
+            max_subscriptions_per_device=(
+                settings.web_push_max_subscriptions_per_device
+            ),
+            transport=web_push_transport,
+        )
+        if (
+            settings.web_push_vapid_public_key
+            or settings.web_push_vapid_private_key
+        ) and not web_push_channel.enabled:
+            logger.warning(
+                "web_push_config_invalid",
+                extra={
+                    "fields": {
+                        "error_code": "web_push_config_invalid",
+                    }
+                },
+            )
         notification_service = NotificationService(
             settings=settings,
             repository=NotificationRepository(database),
             telegram=telegram_channel,
+            web_push=web_push_channel,
             google_service=google_service,
         )
+        app.state.push_subscriptions = push_repository
+        app.state.web_push = web_push_channel
         google_service.on_reauth_required = notification_service.handle_google_reauth
         productivity_service.notifier = notification_service.notify_reminder
         app.state.notifications = notification_service

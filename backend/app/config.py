@@ -320,6 +320,16 @@ class Settings(BaseSettings):
     telegram_api_base_url: str = "https://api.telegram.org"
     telegram_poll_timeout_seconds: float = Field(default=25.0, ge=0.0, le=60.0)
     telegram_request_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    web_push_vapid_public_key: str | None = None
+    web_push_vapid_private_key: SecretStr | None = None
+    web_push_vapid_subject: str = "mailto:athena@example.invalid"
+    web_push_ttl_seconds: int = Field(default=86400, ge=1, le=2419200)
+    web_push_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    web_push_max_attempts: int = Field(default=2, ge=1, le=5)
+    web_push_max_subscriptions_per_device: int = Field(
+        default=5, ge=1, le=20
+    )
+    web_push_test_cooldown_seconds: int = Field(default=10, ge=0, le=300)
     notify_include_details: bool = False
     notify_dedupe_minutes: int = Field(default=30, ge=0, le=1440)
     notify_quiet_start_hour: int = Field(default=22, ge=0, le=23)
@@ -889,6 +899,7 @@ class Settings(BaseSettings):
             self.brave_search_api_key,
             self.google_client_secret,
             self.telegram_bot_token,
+            self.web_push_vapid_private_key,
         ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()

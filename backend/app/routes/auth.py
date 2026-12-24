@@ -59,6 +59,19 @@ def _session_token_hash(request: Request) -> str:
     return hash_session_token(token)
 
 
+def _delete_push_subscriptions(request: Request, device_ids: list[str]) -> None:
+    channel = getattr(request.app.state, "web_push", None)
+    if channel is None or not device_ids:
+        return
+    try:
+        channel.delete_for_devices(device_ids)
+    except Exception as exc:
+        logger.error(
+            "push_subscription_cleanup_failed",
+            extra={"fields": {"error_type": type(exc).__name__}},
+        )
+
+
 def _delete_cookie(response: Response, settings: Any) -> None:
     response.delete_cookie(
         key=settings.session_cookie_name,
@@ -124,7 +137,11 @@ def logout(request: Request, response: Response) -> dict[str, Any]:
     settings = request.app.state.settings
     token = request.cookies.get(settings.session_cookie_name)
     if token:
-        request.app.state.sessions.delete_session(hash_session_token(token))
+        token_hash = hash_session_token(token)
+        request.app.state.sessions.delete_session(token_hash)
+        _delete_push_subscriptions(
+            request, [derive_device_id(token_hash)]
+        )
     _delete_cookie(response, settings)
     return {"authenticated": False}
 
@@ -208,16 +225,27 @@ def revoke_device(
     current_hash = _session_token_hash(request)
     current_device_id = session.get("device_id") or derive_device_id(current_hash)
     rows = request.app.state.sessions.list_valid_sessions()
-    matched_hashes = [
-        str(row["token_hash"])
+    matched_rows = [
+        row
         for row in rows
         if (row.get("device_id") or derive_device_id(str(row.get("token_hash", ""))))
         == device_id
     ]
-    if not matched_hashes:
+    if not matched_rows:
         raise APIError(404, "device_not_found", "Device not found.")
+    matched_hashes = [str(row["token_hash"]) for row in matched_rows]
     for token_hash in matched_hashes:
         request.app.state.sessions.delete_session(token_hash)
+    _delete_push_subscriptions(
+        request,
+        [
+            str(
+                row.get("device_id")
+                or derive_device_id(str(row.get("token_hash", "")))
+            )
+            for row in matched_rows
+        ],
+    )
     is_current = device_id == current_device_id or current_hash in matched_hashes
     if is_current:
         _delete_cookie(response, request.app.state.settings)
@@ -231,7 +259,16 @@ def revoke_other_devices(
     session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
     current_hash = _session_token_hash(request)
+    other_device_ids = [
+        str(
+            row.get("device_id")
+            or derive_device_id(str(row.get("token_hash", "")))
+        )
+        for row in request.app.state.sessions.list_valid_sessions()
+        if str(row.get("token_hash")) != current_hash
+    ]
     revoked = request.app.state.sessions.delete_sessions_except(current_hash)
+    _delete_push_subscriptions(request, other_device_ids)
     current_device_id = session.get("device_id") or derive_device_id(current_hash)
     return {
         "revoked_count": revoked,

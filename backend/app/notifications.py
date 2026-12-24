@@ -20,6 +20,7 @@ import httpx
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.time_utils import utc_now_iso
+from backend.app.web_push import WebPushChannel
 
 logger = logging.getLogger("athena")
 
@@ -404,12 +405,14 @@ class NotificationService:
         settings: Any,
         repository: NotificationRepository,
         telegram: TelegramChannel | None = None,
+        web_push: WebPushChannel | None = None,
         google_service: Any = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.telegram = telegram
+        self.web_push = web_push
         self.google = google_service
         self._now_fn = now_fn
 
@@ -655,8 +658,65 @@ class NotificationService:
     # Channel delivery
     # ------------------------------------------------------------------
 
-    def _channel_enabled(self) -> bool:
+    def _telegram_enabled(self) -> bool:
         return bool(self.telegram is not None and self.telegram.enabled)
+
+    def _web_push_enabled(self) -> bool:
+        return bool(
+            self.web_push is not None
+            and self.web_push.enabled
+            and self.web_push.has_active_subscriptions()
+        )
+
+    def _channel_enabled(self) -> bool:
+        return self._telegram_enabled() or self._web_push_enabled()
+
+    def _send_telegram(self, text: str, *, event: str) -> bool:
+        if not self._telegram_enabled():
+            return False
+        assert self.telegram is not None
+        try:
+            return bool(self.telegram.send_message(text))
+        except Exception as exc:
+            logger.error(
+                event,
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return False
+
+    def _send_web_push_notification(
+        self, row: dict[str, Any], *, include_details: bool
+    ) -> dict[str, int]:
+        if not self._web_push_enabled():
+            return {"delivered": 0, "failed": 0, "removed": 0}
+        assert self.web_push is not None
+        try:
+            return self.web_push.send_notification(
+                row, include_details=include_details
+            )
+        except Exception as exc:
+            logger.error(
+                "notification_web_push_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return {"delivered": 0, "failed": 1, "removed": 0}
+
+    def _send_web_push_digest(
+        self, rows: list[dict[str, Any]], *, include_details: bool
+    ) -> dict[str, int]:
+        if not self._web_push_enabled():
+            return {"delivered": 0, "failed": 0, "removed": 0}
+        assert self.web_push is not None
+        try:
+            return self.web_push.send_digest(
+                rows, include_details=include_details
+            )
+        except Exception as exc:
+            logger.error(
+                "notification_web_push_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return {"delivered": 0, "failed": 1, "removed": 0}
 
     def run_due(
         self, now: datetime | None = None, *, limit: int = 100
@@ -664,35 +724,48 @@ class NotificationService:
         now_utc = (now or self._now()).astimezone(timezone.utc)
         now_iso = _utc_iso(now_utc)
         due = self.repository.due_channel(now_iso=now_iso, limit=limit)
-        result = {"delivered": 0, "skipped": 0, "failed": 0, "digests": 0}
+        result = {
+            "delivered": 0,
+            "skipped": 0,
+            "failed": 0,
+            "digests": 0,
+            "push_delivered": 0,
+            "push_failed": 0,
+            "push_removed": 0,
+        }
         if not due:
             return result
-        if not self._channel_enabled():
+        telegram_enabled = self._telegram_enabled()
+        push_enabled = self._web_push_enabled()
+        if not telegram_enabled and not push_enabled:
             for row in due:
                 self.repository.set_channel_state(
                     str(row["id"]), state="skipped", now_iso=now_iso
                 )
                 result["skipped"] += 1
             return result
-        assert self.telegram is not None
         include_details = bool(
             getattr(self.settings, "notify_include_details", False)
         )
         low_rows = [row for row in due if row.get("priority") == "low"]
         other_rows = [row for row in due if row.get("priority") != "low"]
         for row in other_rows:
-            try:
-                ok = self.telegram.send_message(
+            telegram_ok = False
+            if telegram_enabled:
+                assert self.telegram is not None
+                telegram_ok = self._send_telegram(
                     self.telegram.format_notification(
                         row, include_details=include_details
-                    )
+                    ),
+                    event="notification_delivery_failed",
                 )
-            except Exception as exc:
-                logger.error(
-                    "notification_delivery_failed",
-                    extra={"fields": {"error_type": type(exc).__name__}},
-                )
-                ok = False
+            push_result = self._send_web_push_notification(
+                row, include_details=include_details
+            )
+            result["push_delivered"] += push_result["delivered"]
+            result["push_failed"] += push_result["failed"]
+            result["push_removed"] += push_result["removed"]
+            ok = telegram_ok or push_result["delivered"] > 0
             state = "delivered" if ok else "failed"
             self.repository.set_channel_state(
                 str(row["id"]),
@@ -702,18 +775,22 @@ class NotificationService:
             )
             result["delivered" if ok else "failed"] += 1
         if low_rows:
-            try:
-                digest_ok = self.telegram.send_message(
+            telegram_ok = False
+            if telegram_enabled:
+                assert self.telegram is not None
+                telegram_ok = self._send_telegram(
                     self.telegram.format_digest(
                         low_rows, include_details=include_details
-                    )
+                    ),
+                    event="notification_digest_failed",
                 )
-            except Exception as exc:
-                logger.error(
-                    "notification_digest_failed",
-                    extra={"fields": {"error_type": type(exc).__name__}},
-                )
-                digest_ok = False
+            push_result = self._send_web_push_digest(
+                low_rows, include_details=include_details
+            )
+            result["push_delivered"] += push_result["delivered"]
+            result["push_failed"] += push_result["failed"]
+            result["push_removed"] += push_result["removed"]
+            digest_ok = telegram_ok or push_result["delivered"] > 0
             for row in low_rows:
                 self.repository.set_channel_state(
                     str(row["id"]),

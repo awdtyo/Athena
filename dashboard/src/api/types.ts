@@ -1897,6 +1897,50 @@ export interface NotificationReadAllResponse {
   updated: number;
 }
 
+export interface PushSubscriptionSummary {
+  id: string;
+  label: string;
+  created_at: string;
+  updated_at: string;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  failure_count: number;
+}
+
+export interface PushNotificationStatusResponse {
+  configured: boolean;
+  public_key: string | null;
+  subscriptions: PushSubscriptionSummary[];
+  max_subscriptions: number;
+}
+
+export interface PushSubscriptionKeys {
+  p256dh: string;
+  auth: string;
+}
+
+export interface PushSubscriptionInput {
+  endpoint: string;
+  expiration_time: number | null;
+  keys: PushSubscriptionKeys;
+  label?: string | null;
+}
+
+export interface PushSubscriptionRegisterResponse {
+  subscription: PushSubscriptionSummary;
+}
+
+export interface PushSubscriptionRemoveResponse {
+  removed: boolean;
+  subscription_id: string;
+}
+
+export interface PushNotificationTestResponse {
+  delivered: number;
+  failed: number;
+  removed: number;
+}
+
 export interface UploadedImage {
   id: string;
   mime_type: 'image/png' | 'image/jpeg';
@@ -2105,6 +2149,20 @@ export interface AthenaApi {
   markAllNotificationsRead?(
     options?: RequestOptions,
   ): Promise<NotificationReadAllResponse>;
+  getPushNotificationStatus?(
+    options?: RequestOptions,
+  ): Promise<PushNotificationStatusResponse>;
+  registerPushSubscription?(
+    input: PushSubscriptionInput,
+    options?: RequestOptions,
+  ): Promise<PushSubscriptionRegisterResponse>;
+  removePushSubscription?(
+    subscriptionId: string,
+    options?: RequestOptions,
+  ): Promise<PushSubscriptionRemoveResponse>;
+  sendPushTestNotification?(
+    options?: RequestOptions,
+  ): Promise<PushNotificationTestResponse>;
   listActivity?(
     options?: ActivityListOptions,
   ): Promise<ActivityListResponse>;

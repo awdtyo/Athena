@@ -807,6 +807,29 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE messages ADD COLUMN context_json TEXT",
         ),
     ),
+    Migration(
+        version=17,
+        name="web_push_subscriptions",
+        statements=(
+            """
+            CREATE TABLE push_subscriptions (
+                id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                endpoint TEXT NOT NULL UNIQUE,
+                p256dh TEXT NOT NULL,
+                auth_secret TEXT NOT NULL,
+                expiration_time INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_success_at TEXT,
+                last_failure_at TEXT,
+                failure_count INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX push_subscriptions_device_idx ON push_subscriptions(device_id)",
+        ),
+    ),
 )
 
 
