@@ -148,4 +148,19 @@ Dashboard:
 - Tests: `dashboard/src/api/uxPhase7Api.test.ts` (6 tests) and `dashboard/src/uxPhase7Settings.test.tsx` (7 tests).
 - Checks: dashboard typecheck/lint/**264 tests**/build pass with Node 26; backend 375 passed.
 
-## Phase 8 — Docs and end-to-end verification (pending)
+## Phase 8 — Docs and end-to-end verification (complete)
+
+Docs and configuration:
+- `.env.example` now lists every backend `Settings` field (verified against the model: missing fields = none). Secrets stay blank; `ATHENA_SESSION_TTL_DAYS` is documented commented-out with the legacy `ATHENA_SESSION_TTL_HOURS` default corrected to 720 (30 days); the GitHub token section is marked reserved.
+- New `docs/ux-guide.md`: feature overview for Phases 1–8, privacy defaults, all new environment variables, optional Telegram and capture setup, verification commands, manual device checks (Android install/share target, cross-device sessions, Telegram delivery/privacy, notification actions/quiet hours, browser network audit, resilience, voice over HTTPS, Google reconnect, Pi static serving) and manual Pi deploy/restart/backup commands.
+- Updated `README.md`, `backend/README.md` and `dashboard/README.md` with the UX features, routes, env vars, tests and limitations (Web Push future; vision has no enabled model by default; wake-word deferred).
+
+Verification gate:
+- New `scripts/verify_ux_e2e.py` (stdlib + existing dependencies only). It runs against a temporary SQLite database and a synthetic mock provider with `scheduler_enabled=False`, synthetic sentinel values, and suppresses backend console logs during the flow so a leak could never be echoed before being scanned. It never prints sentinel values.
+- Flow covered: unauthenticated 401 checks; login with named devices; device list/rename/revoke-others and revoked-session 401; style notes; spaces plus conversation space binding/filtering; streaming chat with `seq`/reattach, non-stream idempotent retry (provider called once), drafts, UI handoff state and why-answer context; intent parsing; settings overview/preferences validation/cross-origin 403/checklist/search-cache clear; intelligence model selection and rate-limited safe provider test (no `sample` or provider text, then 429); capture status/inbox; briefings list/refresh; notification creation with secret sentinels redacted, read/dismiss/read-all; task creation, activity feed and undo; permissions, tool policy, Google status/audit; logout.
+- Leak scans: every recorded API response for configured secrets, password/hash and session material; sensitive responses for the private message/provider sentinel; all temporary log files; all 41 SQLite tables for secrets and the notification/activity/Google-audit tables for message/provider content.
+- Bundle scan: requires `dashboard/dist`, rejects external/protocol-relative references in HTML/CSS/manifest, rejects `@import` and unknown external URL hosts in JS while allowing harmless namespaces/docs/demo/loopback/Google scope strings, and requires `sw.js` to contain no network calls.
+- Optional suites (default on, skip with `--skip-suites`): backend pytest plus dashboard typecheck, lint, tests and build; suite failure output is redacted and no sentinel values are shown.
+
+Gate result: `.venv/bin/python scripts/verify_ux_e2e.py` passed all five steps. Backend **375 passed, 1 pre-existing warning**; dashboard typecheck/lint/**264 tests**/build pass (Node 26); 1 log file and 41 tables scanned with no leaks; built dashboard scan found no external asset or network requests.
+
