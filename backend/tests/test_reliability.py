@@ -107,7 +107,7 @@ def test_systemd_athena_unit_has_mount_guard_unprivileged_user_and_restart_limit
         "PrivateTmp=true",
         "ProtectHome=true",
         "ProtectSystem=strict",
-        "ReadWritePaths=/mnt/seafile/athena/data /mnt/seafile/athena/logs /mnt/seafile/athena/backups",
+        "ReadWritePaths=/mnt/seafile/athena/data /mnt/seafile/athena/logs /mnt/seafile/athena/backups /mnt/seafile/athena/credentials",
         "WantedBy=multi-user.target",
     }
     assert required <= lines

@@ -72,7 +72,7 @@ Check the actual listening address from the Pi (loopback is expected):
 ss -ltnp | grep 8000
 ```
 
-The unit uses `User=athena`, `Group=athena`, `RequiresMountsFor=/mnt/seafile`, `Restart=on-failure`, `RestartSec=5`, `StartLimitIntervalSec=300`, `StartLimitBurst=5`, `KillSignal=SIGTERM`, `TimeoutStopSec=20`, `UMask=0077`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectHome=true`, `ProtectSystem=strict` and explicit `ReadWritePaths` for data/logs/backups.
+The unit uses `User=athena`, `Group=athena`, `RequiresMountsFor=/mnt/seafile`, `Restart=on-failure`, `RestartSec=5`, `StartLimitIntervalSec=300`, `StartLimitBurst=5`, `KillSignal=SIGTERM`, `TimeoutStopSec=20`, `UMask=0077`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectHome=true`, `ProtectSystem=strict` and explicit `ReadWritePaths` for data/logs/backups/credentials. Ensure `credentials/` exists and is owned by the service user with mode `0700` so the dashboard can save the custom OpenAI-compatible provider key.
 
 ## Optional dashboard service
 

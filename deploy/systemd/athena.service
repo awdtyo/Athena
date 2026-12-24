@@ -36,7 +36,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/mnt/seafile/athena/data /mnt/seafile/athena/logs /mnt/seafile/athena/backups
+ReadWritePaths=/mnt/seafile/athena/data /mnt/seafile/athena/logs /mnt/seafile/athena/backups /mnt/seafile/athena/credentials
 
 [Install]
 WantedBy=multi-user.target
