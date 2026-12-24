@@ -78,7 +78,23 @@ Dashboard:
 - Messages show `route_reason` and successful fallback notices; new tests cover helpers, composer, and chat interactions.
 - Checks: backend 337 passed; dashboard typecheck/lint/216 tests/build pass (Node 26).
 
-## Phase 4 — Spaces, capture, vision, briefs (pending)
+## Phase 4 — Spaces, capture, vision, briefs (complete)
+
+Backend:
+- Migration v14 (`spaces_capture_vision_briefs`) adds `spaces`, nullable `space_id` on conversations and memories (indexed), `inbox_items` + `inbox_processed`, and `briefings`. Existing data is preserved.
+- `SpaceService`: name <=80 chars and instructions <=2000; `build_space_context` injects delimited space instructions (neutralizing delimiter tokens), inserted after memory and before style notes. Conversation creation uses the stored active space unless `space_id: null` clears it; `PUT /conversations/{id}/space`; `GET /conversations?space_id=`; memories are space-scoped while retrieval uses active space + global only.
+- Capture (`capture.py`): opt-in Gmail label / Drive folder pollers (default off, stored in `app_settings`), read-only and consent-gated, per-source rate limit (429 `capture_rate_limited`), processed-id tracking, summaries through the router with delimited untrusted content and no tools; inbox items never contain raw body text and are never auto-accepted.
+- Vision: `images.py` validates JPEG/PNG magic bytes, caps raw upload size (413 `image_too_large`), TTL in-memory `ImageStore`; `POST /images` returns `vision_available` and an enable hint. `MessageCreateRequest.image_ids` (max 3, duplicates/count checked, 422 `vision_not_available`) passes `requires_vision` to routing and sends OpenAI-style image content; messages store a safe `[N images attached]` marker. No enabled model declares `vision` by default.
+- Briefings: task deadlines (evening before due date, configurable hour) and calendar events (minutes before start) within a horizon; manual refresh has a 30 s cooldown (429 `briefing_rate_limited`); dismiss endpoint. Delivery hook is ready for Phase 5 notifications.
+- Tests: `backend/tests/test_ux_phase4.py` (10 tests). Full backend suite: **347 passed**.
+
+Dashboard:
+- API types/live/mock support spaces, conversation space binding, capture settings/status/poll, inbox list/update, briefing items, and raw-body image upload; demo mode covers the same flows offline and rejects image messages when vision is unavailable.
+- Workspace page: spaces create/edit/delete/select active (synced to server `/ui/state`), capture opt-in Gmail/Drive toggles and poll buttons, inbox accept/dismiss, briefing refresh/dismiss. Sidebar has an active-space selector and Workspace entry (also command palette and mobile "More" sheet).
+- Composer photo input: attach button/hidden file input, up to 3 JPEG/PNG, client decode + canvas downscale to <=1600px and EXIF-stripping re-encode, upload, chips with remove, upload/vision hint and error states; ready image ids are sent with the message and cleared.
+- PWA: manifest GET share target + shortcuts, no-op `public/sw.js` registered only in production, share params prefill the composer and are removed from the URL; `?view=workspace` shortcut opens the Workspace view.
+- Tests: helper tests (`lib/phase4Helpers.test.ts`), API tests (`api/phase4Api.test.ts`), App/Workspace/composer/share tests (`phase4App.test.tsx`).
+- Checks: dashboard typecheck/lint/tests (228)/build pass with Node 26.
 
 ## Phase 5 — Notification layer (pending)
 

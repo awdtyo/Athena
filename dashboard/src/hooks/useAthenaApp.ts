@@ -3,6 +3,9 @@ import { withViewTransition } from '../lib/motion';
 import type {
   AthenaApi,
   Briefing,
+  BriefingItem,
+  CaptureSettings,
+  CaptureStatusResponse,
   ChatStreamEvent,
   ChatToolCall,
   ChatToolSource,
@@ -24,6 +27,7 @@ import type {
   GoogleCheckResult,
   GoogleServiceId,
   GoogleStatusResponse,
+  InboxItem,
   IntelligenceResponse,
   Memory,
   MemoryCategory,
@@ -54,6 +58,8 @@ import type {
   ResearchSynthesisResponse,
   SearchUsageResponse,
   RoutingMode,
+  Space,
+  SpaceInput,
   SystemStatusResponse,
   TaskCategory,
   ToolApproval,
@@ -70,6 +76,12 @@ import type {
 } from '../api/types';
 import { browserTimezone } from '../lib/timezone';
 import { ConnectivityMonitor, formatReachability } from '../lib/connectivity';
+import { consumeShareTarget } from '../lib/shareTarget';
+import {
+  MAX_IMAGE_ATTACHMENTS,
+  prepareImageFile,
+  type PendingImageAttachment,
+} from '../lib/imageAttach';
 import {
   InMemoryOutbox,
   createIdempotencyKey,
@@ -103,6 +115,7 @@ export type DashboardView =
   | 'intelligence'
   | 'memory'
   | 'google'
+  | 'workspace'
   | 'system';
 
 export interface MemoryFilters {
@@ -273,6 +286,38 @@ export function useAthenaApp(api: AthenaApi) {
   const [chatError, setChatError] = useState<ChatErrorState | null>(null);
   const [accessError, setAccessError] = useState<AccessErrorState | null>(null);
   const [announcement, setAnnouncement] = useState('');
+
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [spacesStatus, setSpacesStatus] = useState<LoadStatus>('idle');
+  const [spacesError, setSpacesError] = useState<string | null>(null);
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const activeSpaceRef = useRef<string | null>(null);
+  const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null);
+  const [isSavingSpace, setIsSavingSpace] = useState(false);
+  const [spaceBusyId, setSpaceBusyId] = useState<string | null>(null);
+
+  const [captureStatus, setCaptureStatus] = useState<CaptureStatusResponse | null>(null);
+  const [captureLoadStatus, setCaptureLoadStatus] = useState<LoadStatus>('idle');
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const [isUpdatingCapture, setIsUpdatingCapture] = useState(false);
+  const [isPollingCapture, setIsPollingCapture] = useState(false);
+
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [inboxStatus, setInboxStatus] = useState<LoadStatus>('idle');
+  const [inboxError, setInboxError] = useState<string | null>(null);
+  const [inboxBusyId, setInboxBusyId] = useState<string | null>(null);
+
+  const [briefingItems, setBriefingItems] = useState<BriefingItem[]>([]);
+  const [briefingItemsStatus, setBriefingItemsStatus] = useState<LoadStatus>('idle');
+  const [briefingItemsError, setBriefingItemsError] = useState<string | null>(null);
+  const [isRefreshingBriefingItems, setIsRefreshingBriefingItems] = useState(false);
+  const [briefingItemsBusyId, setBriefingItemsBusyId] = useState<string | null>(null);
+
+  const [pendingImages, setPendingImages] = useState<PendingImageAttachment[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageHint, setImageHint] = useState<string | null>(null);
+  const [isPreparingImages, setIsPreparingImages] = useState(false);
 
   // Conversation tools toggle is component state only and is never persisted.
   const [toolsEnabled, setToolsEnabled] = useState(true);
@@ -486,6 +531,10 @@ export function useAthenaApp(api: AthenaApi) {
   const scrollSaveTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const messagesRequestRef = useRef(0);
+  const spacesRequestRef = useRef(0);
+  const inboxRequestRef = useRef(0);
+  const briefingItemsRequestRef = useRef(0);
+  const captureRequestRef = useRef(0);
   const intelligenceRequestRef = useRef(0);
   const customProviderRequestRef = useRef(0);
   const toolPolicyRequestRef = useRef(0);
@@ -887,6 +936,33 @@ export function useAthenaApp(api: AthenaApi) {
     setSystemStatusInfo(null);
     setSystemLoadStatus('idle');
     setSystemError(null);
+    setSpaces([]);
+    setSpacesStatus('idle');
+    setSpacesError(null);
+    setActiveSpaceId(null);
+    activeSpaceRef.current = null;
+    setWorkspaceActionError(null);
+    setIsSavingSpace(false);
+    setSpaceBusyId(null);
+    setCaptureStatus(null);
+    setCaptureLoadStatus('idle');
+    setCaptureError(null);
+    setCaptureNotice(null);
+    setIsUpdatingCapture(false);
+    setIsPollingCapture(false);
+    setInboxItems([]);
+    setInboxStatus('idle');
+    setInboxError(null);
+    setInboxBusyId(null);
+    setBriefingItems([]);
+    setBriefingItemsStatus('idle');
+    setBriefingItemsError(null);
+    setIsRefreshingBriefingItems(false);
+    setBriefingItemsBusyId(null);
+    setPendingImages([]);
+    setImageError(null);
+    setImageHint(null);
+    setIsPreparingImages(false);
   }, [resetVoiceUi, stopVoiceResources]);
 
   const handleAccessError = useCallback(
@@ -1413,6 +1489,501 @@ export function useAthenaApp(api: AthenaApi) {
     void loadConversations();
   }, [loadConversations]);
 
+  const loadSpaces = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.listSpaces) {
+        return;
+      }
+      const requestId = ++spacesRequestRef.current;
+      setSpacesStatus('loading');
+      setSpacesError(null);
+      try {
+        const items = await api.listSpaces({ signal });
+        if (requestId !== spacesRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSpaces(items);
+        setSpacesStatus('ready');
+        setActiveSpaceId((current) => {
+          const valid =
+            current && items.some((space) => space.id === current) ? current : null;
+          activeSpaceRef.current = valid;
+          return valid;
+        });
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setSpacesError(errorMessage(error));
+        setSpacesStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadCaptureStatus = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.getCaptureStatus) {
+        return;
+      }
+      const requestId = ++captureRequestRef.current;
+      setCaptureLoadStatus('loading');
+      setCaptureError(null);
+      try {
+        const status = await api.getCaptureStatus({ signal });
+        if (requestId !== captureRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setCaptureStatus(status);
+        setCaptureLoadStatus('ready');
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setCaptureError(errorMessage(error));
+        setCaptureLoadStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadInbox = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.listInbox) {
+        return;
+      }
+      const requestId = ++inboxRequestRef.current;
+      setInboxStatus('loading');
+      setInboxError(null);
+      try {
+        const response = await api.listInbox({ signal });
+        if (requestId !== inboxRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setInboxItems(response.items);
+        setInboxStatus('ready');
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setInboxError(errorMessage(error));
+        setInboxStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadBriefingItems = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.listBriefingItems) {
+        return;
+      }
+      const requestId = ++briefingItemsRequestRef.current;
+      setBriefingItemsStatus('loading');
+      setBriefingItemsError(null);
+      try {
+        const response = await api.listBriefingItems({ signal });
+        if (requestId !== briefingItemsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setBriefingItems(response.briefings);
+        setBriefingItemsStatus('ready');
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setBriefingItemsError(errorMessage(error));
+        setBriefingItemsStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSpaces(controller.signal);
+    void loadCaptureStatus(controller.signal);
+    void loadInbox(controller.signal);
+    void loadBriefingItems(controller.signal);
+    return () => controller.abort();
+  }, [authStatus, loadSpaces, loadCaptureStatus, loadInbox, loadBriefingItems]);
+
+  const selectActiveSpace = useCallback(
+    async (spaceId: string | null): Promise<void> => {
+      const previous = activeSpaceRef.current;
+      activeSpaceRef.current = spaceId;
+      setActiveSpaceId(spaceId);
+      setWorkspaceActionError(null);
+      uiStateRef.current = { ...uiStateRef.current, active_space_id: spaceId };
+      if (!api.saveUiState) {
+        return;
+      }
+      try {
+        await api.saveUiState(uiStateRef.current);
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        activeSpaceRef.current = previous;
+        setActiveSpaceId(previous);
+        uiStateRef.current = { ...uiStateRef.current, active_space_id: previous };
+        setWorkspaceActionError(errorMessage(error));
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const createSpace = useCallback(
+    async (input: SpaceInput): Promise<boolean> => {
+      if (!api.createSpace) {
+        setWorkspaceActionError('Spaces are unavailable in this mode.');
+        return false;
+      }
+      setIsSavingSpace(true);
+      setWorkspaceActionError(null);
+      try {
+        const created = await api.createSpace(input);
+        setSpaces((previous) =>
+          [...previous.filter((item) => item.id !== created.id), created].sort((a, b) =>
+            a.name.localeCompare(b.name),
+          ),
+        );
+        setSpacesStatus('ready');
+        setAnnouncement(`Space ${created.name} created.`);
+        return true;
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setWorkspaceActionError(errorMessage(error));
+        return false;
+      } finally {
+        setIsSavingSpace(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const updateSpace = useCallback(
+    async (spaceId: string, input: Partial<SpaceInput>): Promise<boolean> => {
+      if (!api.updateSpace) {
+        setWorkspaceActionError('Spaces are unavailable in this mode.');
+        return false;
+      }
+      setSpaceBusyId(spaceId);
+      setWorkspaceActionError(null);
+      try {
+        const updated = await api.updateSpace(spaceId, input);
+        setSpaces((previous) =>
+          previous
+            .map((item) => (item.id === updated.id ? updated : item))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        );
+        setAnnouncement(`Space ${updated.name} updated.`);
+        return true;
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setWorkspaceActionError(errorMessage(error));
+        return false;
+      } finally {
+        setSpaceBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const deleteSpace = useCallback(
+    async (spaceId: string): Promise<void> => {
+      if (!api.deleteSpace) {
+        setWorkspaceActionError('Spaces are unavailable in this mode.');
+        return;
+      }
+      setSpaceBusyId(spaceId);
+      setWorkspaceActionError(null);
+      try {
+        await api.deleteSpace(spaceId);
+        setSpaces((previous) => previous.filter((item) => item.id !== spaceId));
+        setConversations((previous) =>
+          previous.map((conversation) =>
+            conversation.space_id === spaceId
+              ? { ...conversation, space_id: null }
+              : conversation,
+          ),
+        );
+        if (activeSpaceRef.current === spaceId) {
+          activeSpaceRef.current = null;
+          setActiveSpaceId(null);
+          uiStateRef.current = { ...uiStateRef.current, active_space_id: null };
+          if (api.saveUiState) {
+            void api.saveUiState(uiStateRef.current).catch(() => undefined);
+          }
+        }
+        setAnnouncement('Space deleted.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setWorkspaceActionError(errorMessage(error));
+      } finally {
+        setSpaceBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const updateCaptureSettings = useCallback(
+    async (input: Partial<CaptureSettings>): Promise<void> => {
+      if (!api.updateCaptureSettings) {
+        setCaptureError('Capture is unavailable in this mode.');
+        return;
+      }
+      setIsUpdatingCapture(true);
+      setCaptureError(null);
+      try {
+        const status = await api.updateCaptureSettings(input);
+        setCaptureStatus(status);
+        setCaptureLoadStatus('ready');
+        setAnnouncement('Capture settings updated.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setCaptureError(errorMessage(error));
+      } finally {
+        setIsUpdatingCapture(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const pollCapture = useCallback(
+    async (source?: 'gmail' | 'drive'): Promise<void> => {
+      if (!api.pollCapture) {
+        setCaptureError('Capture is unavailable in this mode.');
+        return;
+      }
+      setIsPollingCapture(true);
+      setCaptureError(null);
+      setCaptureNotice(null);
+      try {
+        const result = source
+          ? await api.pollCapture({ source })
+          : await api.pollCapture({});
+        const parts = result.sources.map((entry) =>
+          entry.error
+            ? `${entry.source}: ${entry.error}`
+            : `${entry.source}: ${entry.captured} captured`,
+        );
+        setCaptureNotice(
+          `Capture finished — ${result.captured} new item${
+            result.captured === 1 ? '' : 's'
+          }${parts.length ? ` (${parts.join(' · ')})` : ''}.`,
+        );
+        await loadInbox();
+        setAnnouncement(`Capture finished with ${result.captured} new items.`);
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setCaptureError(errorMessage(error));
+      } finally {
+        setIsPollingCapture(false);
+      }
+    },
+    [api, handleAccessError, loadInbox],
+  );
+
+  const updateInboxItem = useCallback(
+    async (
+      itemId: string,
+      status: InboxItem['status'],
+    ): Promise<void> => {
+      if (!api.updateInboxItem) {
+        return;
+      }
+      setInboxBusyId(itemId);
+      setInboxError(null);
+      try {
+        const updated = await api.updateInboxItem(itemId, status);
+        setInboxItems((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setAnnouncement(status === 'accepted' ? 'Inbox item accepted.' : 'Inbox item dismissed.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setInboxError(errorMessage(error));
+      } finally {
+        setInboxBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const refreshBriefingItems = useCallback(async (): Promise<void> => {
+    if (!api.refreshBriefingItems) {
+      return;
+    }
+    setIsRefreshingBriefingItems(true);
+    setBriefingItemsError(null);
+    try {
+      await api.refreshBriefingItems();
+      await loadBriefingItems();
+      setAnnouncement('Briefings refreshed.');
+    } catch (error) {
+      if (handleAccessError(error)) {
+        return;
+      }
+      setBriefingItemsError(errorMessage(error));
+    } finally {
+      setIsRefreshingBriefingItems(false);
+    }
+  }, [api, handleAccessError, loadBriefingItems]);
+
+  const dismissBriefingItem = useCallback(
+    async (briefingId: string): Promise<void> => {
+      if (!api.dismissBriefingItem) {
+        return;
+      }
+      setBriefingItemsBusyId(briefingId);
+      setBriefingItemsError(null);
+      try {
+        const updated = await api.dismissBriefingItem(briefingId);
+        setBriefingItems((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setAnnouncement('Briefing dismissed.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setBriefingItemsError(errorMessage(error));
+      } finally {
+        setBriefingItemsBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const clearWorkspaceActionError = useCallback(() => {
+    setWorkspaceActionError(null);
+  }, []);
+
+  const clearCaptureNotice = useCallback(() => {
+    setCaptureNotice(null);
+  }, []);
+
+  const addImages = useCallback(
+    async (files: File[]): Promise<void> => {
+      if (!api.uploadImage) {
+        setImageError('Photo input is unavailable in this mode.');
+        return;
+      }
+      setImageError(null);
+      setImageHint(null);
+      let currentCount = pendingImages.length;
+      if (currentCount >= MAX_IMAGE_ATTACHMENTS) {
+        setImageError('You can attach up to 3 images.');
+        return;
+      }
+      const accepted = files.slice(0, MAX_IMAGE_ATTACHMENTS - currentCount);
+      if (files.length > accepted.length) {
+        setImageError('You can attach up to 3 images. Extra files were skipped.');
+      }
+      setIsPreparingImages(true);
+      try {
+        for (const file of accepted) {
+          if (currentCount >= MAX_IMAGE_ATTACHMENTS) {
+            break;
+          }
+          const localId = `pending-image-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 8)}`;
+          try {
+            const prepared = await prepareImageFile(file);
+            setPendingImages((previous) => [
+              ...previous,
+              {
+                id: localId,
+                name: file.name || 'image',
+                mimeType: prepared.mimeType,
+                status: 'uploading',
+              },
+            ]);
+            currentCount += 1;
+            const uploaded = await api.uploadImage(prepared.bytes, prepared.mimeType);
+            if (!uploaded.vision_available) {
+              setPendingImages((previous) =>
+                previous.filter((item) => item.id !== localId),
+              );
+              currentCount = Math.max(0, currentCount - 1);
+              setImageHint(
+                uploaded.vision_hint ??
+                  'No enabled model supports image input. Add vision capability to a model to use photos.',
+              );
+              continue;
+            }
+            setPendingImages((previous) =>
+              previous.map((item) =>
+                item.id === localId
+                  ? { ...item, status: 'ready', imageId: uploaded.image.id }
+                  : item,
+              ),
+            );
+          } catch (error) {
+            setPendingImages((previous) =>
+              previous.filter((item) => item.id !== localId),
+            );
+            if (handleAccessError(error)) {
+              return;
+            }
+            setImageError(errorMessage(error));
+          }
+        }
+      } finally {
+        setIsPreparingImages(false);
+      }
+    },
+    [api, handleAccessError, pendingImages.length],
+  );
+
+  const removePendingImage = useCallback((imageId: string) => {
+    setPendingImages((previous) => previous.filter((item) => item.id !== imageId));
+  }, []);
+
+  const clearImageMessages = useCallback(() => {
+    setImageError(null);
+    setImageHint(null);
+  }, []);
+
+  useEffect(() => {
+    const shared = consumeShareTarget();
+    if (!shared?.prefill) {
+      return;
+    }
+    setComposerDraft((current) => current || shared.prefill);
+    setAnnouncement('Shared content added to the message box.');
+  }, []);
+
+
   const loadIntelligence = useCallback(
     async (options: { silent?: boolean; signal?: AbortSignal } = {}): Promise<void> => {
       const { silent = false, signal } = options;
@@ -1878,6 +2449,11 @@ export function useAthenaApp(api: AthenaApi) {
 
   const showSystem = useCallback(() => {
     navigateTo('system');
+    setSidebarOpen(false);
+  }, [navigateTo]);
+
+  const showWorkspace = useCallback(() => {
+    navigateTo('workspace');
     setSidebarOpen(false);
   }, [navigateTo]);
 
@@ -4486,6 +5062,9 @@ export function useAthenaApp(api: AthenaApi) {
     activeConversationRef.current = null;
     setActiveConversationId(null);
     setComposerDraft('');
+    setPendingImages([]);
+    setImageError(null);
+    setImageHint(null);
     setMessages([]);
     setMessagesStatus('idle');
     uiStateRef.current = { ...uiStateRef.current, last_conversation_id: null };
@@ -4519,6 +5098,10 @@ export function useAthenaApp(api: AthenaApi) {
           return;
         }
         uiStateRef.current = state;
+        if (state.active_space_id) {
+          activeSpaceRef.current = state.active_space_id;
+          setActiveSpaceId(state.active_space_id);
+        }
         const lastId = state.last_conversation_id;
         if (
           lastId &&
@@ -4621,9 +5204,17 @@ export function useAthenaApp(api: AthenaApi) {
       const taskCategory = selectedTaskCategory;
       const temporaryOverride = temporaryModelKey;
       const requestKey = createIdempotencyKey();
+      const pendingImageIds = pendingImages
+        .filter((item) => item.status === 'ready' && item.imageId)
+        .map((item) => item.imageId as string);
       setChatError(null);
       setLogoutError(null);
       setComposerDraft('');
+      if (pendingImageIds.length > 0) {
+        setPendingImages([]);
+        setImageError(null);
+        setImageHint(null);
+      }
       if (draftSaveTimerRef.current !== null) {
         window.clearTimeout(draftSaveTimerRef.current);
         draftSaveTimerRef.current = null;
@@ -4635,7 +5226,11 @@ export function useAthenaApp(api: AthenaApi) {
       setIsStarting(true);
       try {
         if (!conversationId) {
-          const created = await api.createConversation();
+          const created = activeSpaceRef.current
+            ? await api.createConversation(undefined, {
+                spaceId: activeSpaceRef.current,
+              })
+            : await api.createConversation();
           if (operationRef.current !== operation) {
             return;
           }
@@ -4936,6 +5531,7 @@ export function useAthenaApp(api: AthenaApi) {
           temporaryModelKey: temporaryOverride,
           toolsEnabled,
           idempotencyKey: requestKey,
+          ...(pendingImageIds.length > 0 ? { imageIds: pendingImageIds } : {}),
         });
         if (operationRef.current !== operation) {
           return;
@@ -5062,6 +5658,7 @@ export function useAthenaApp(api: AthenaApi) {
       selectedTaskCategory,
       temporaryModelKey,
       toolsEnabled,
+      pendingImages,
       updateConversationAfterSend,
     ],
   );
@@ -5147,6 +5744,49 @@ export function useAthenaApp(api: AthenaApi) {
     authStatus,
     composerDraft,
     updateComposerDraft,
+    spaces,
+    spacesStatus,
+    spacesError,
+    activeSpaceId,
+    workspaceActionError,
+    clearWorkspaceActionError,
+    isSavingSpace,
+    spaceBusyId,
+    refreshSpaces: loadSpaces,
+    selectActiveSpace,
+    createSpace,
+    updateSpace,
+    deleteSpace,
+    captureStatus,
+    captureLoadStatus,
+    captureError,
+    captureNotice,
+    clearCaptureNotice,
+    isUpdatingCapture,
+    isPollingCapture,
+    refreshCaptureStatus: loadCaptureStatus,
+    updateCaptureSettings,
+    pollCapture,
+    inboxItems,
+    inboxStatus,
+    inboxError,
+    inboxBusyId,
+    refreshInbox: loadInbox,
+    updateInboxItem,
+    briefingItems,
+    briefingItemsStatus,
+    briefingItemsError,
+    isRefreshingBriefingItems,
+    briefingItemsBusyId,
+    refreshBriefingItems,
+    dismissBriefingItem,
+    pendingImages,
+    imageError,
+    imageHint,
+    isPreparingImages,
+    addImages,
+    removePendingImage,
+    clearImageMessages,
     outboxEntries,
     dismissOutboxEntry,
     retryOutboxEntry,
@@ -5359,6 +5999,7 @@ export function useAthenaApp(api: AthenaApi) {
     showResearch,
     showFiles,
     showGoogle,
+    showWorkspace,
     showSystem,
     setSelectedTaskCategory,
     selectTemporaryModel,

@@ -298,6 +298,7 @@ class MemoryService:
         subject: str | None = None,
         conversation_id: str | None = None,
         actor: str = "user",
+        space_id: str | None = None,
     ) -> dict[str, Any]:
         category = self._clean_category(category)
         content = self._clean_content(content)
@@ -306,12 +307,16 @@ class MemoryService:
         subject = self._clean_subject(subject)
         source_ref = self._clean_source_ref(source_ref)
 
-        existing = self.repository.find_exact_active(category, content)
+        existing = self.repository.find_exact_active(
+            category, content, space_id=space_id
+        )
         if existing is not None:
             return existing
         supersede_id: str | None = None
         if subject:
-            conflicting = self.repository.find_active_by_subject(category, subject)
+            conflicting = self.repository.find_active_by_subject(
+                category, subject, space_id=space_id
+            )
             if conflicting is not None:
                 if conflicting["content"] == content:
                     return conflicting
@@ -326,6 +331,7 @@ class MemoryService:
             conversation_id=conversation_id,
             actor=actor,
             supersede_id=supersede_id,
+            space_id=space_id,
         )
 
     def get(self, memory_id: str) -> dict[str, Any]:
@@ -345,6 +351,7 @@ class MemoryService:
         category: str | None = None,
         source: str | None = None,
         status: str | None = None,
+        space_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -366,6 +373,7 @@ class MemoryService:
             category=category,
             source=source,
             status=status,
+            space_id=space_id,
             limit=limit,
             offset=offset,
         )
@@ -380,6 +388,8 @@ class MemoryService:
         confidence: Any = None,
         subject: Any = None,
         subject_provided: bool = False,
+        space_id: Any = None,
+        space_id_provided: bool = False,
         actor: str = "user",
         action: str = "updated",
     ) -> dict[str, Any]:
@@ -403,9 +413,12 @@ class MemoryService:
             if subject_provided
             else current.get("subject")
         )
+        new_space_id = (
+            (space_id.strip() or None) if isinstance(space_id, str) else None
+        ) if space_id_provided else current.get("space_id")
         if new_subject:
             conflicting = self.repository.find_active_by_subject(
-                new_category, new_subject
+                new_category, new_subject, space_id=new_space_id
             )
             if conflicting is not None and conflicting["id"] != memory_id:
                 self.repository.supersede_other(
@@ -423,6 +436,7 @@ class MemoryService:
             source=new_source,
             actor=actor,
             action=action,
+            space_id=new_space_id,
         )
         if updated is None:
             raise MemoryNotFoundError(memory_id)
@@ -446,12 +460,15 @@ class MemoryService:
         query: str,
         *,
         exclude_subjects: set[str] | None = None,
+        space_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return only bounded, relevant active memories for a request."""
         tokens = tokenize_query(query)
         if not tokens:
             return []
-        candidates = self.repository.search_active(query, limit=50)
+        candidates = self.repository.search_active(
+            query, limit=50, space_id=space_id
+        )
         excluded = {item.lower() for item in (exclude_subjects or set())}
         scored: list[tuple[float, str, dict[str, Any]]] = []
         for memory in candidates:

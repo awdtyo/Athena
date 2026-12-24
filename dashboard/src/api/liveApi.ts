@@ -4,9 +4,16 @@ import type {
   Briefing,
   AuthDevice,
   BriefingOptions,
+  BriefingItem,
+  BriefingItemsResponse,
+  CapturePollInput,
+  CapturePollResponse,
+  CaptureSettings,
+  CaptureStatusResponse,
   ChatStreamEvent,
   Conversation,
   ConversationDraft,
+  CreateConversationOptions,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
@@ -48,6 +55,10 @@ import type {
   GoogleWriteFeature,
   GoogleWriteFeatureId,
   HealthResponse,
+  ImageUploadResponse,
+  InboxItem,
+  InboxListOptions,
+  InboxListResponse,
   IntelligenceResponse,
   LogoutResponse,
   Memory,
@@ -103,6 +114,8 @@ import type {
   SearchProviderUsage,
   SearchUsageResponse,
   SessionResponse,
+  Space,
+  SpaceInput,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
   SupportedFileFormat,
@@ -118,6 +131,7 @@ import type {
   ToolApprovalListResponse,
   ToolPolicy,
   UiState,
+  UploadedImage,
   VoiceCancelResponse,
   VoiceReadinessCheck,
   VoiceStreamEvent,
@@ -180,6 +194,76 @@ function isConversation(value: unknown): value is Conversation {
     isString(value.updated_at) &&
     (value.override_model_key === undefined ||
       isNullableString(value.override_model_key))
+  );
+}
+
+function isSpace(value: unknown): value is Space {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.name) &&
+    isString(value.instructions) &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
+function isCaptureStatus(value: unknown): value is CaptureStatusResponse {
+  return (
+    isRecord(value) &&
+    isRecord(value.enabled) &&
+    typeof value.enabled.gmail_enabled === 'boolean' &&
+    typeof value.enabled.drive_enabled === 'boolean' &&
+    typeof value.gmail_available === 'boolean' &&
+    typeof value.drive_available === 'boolean' &&
+    isString(value.gmail_label) &&
+    isString(value.drive_folder) &&
+    typeof value.min_poll_interval_seconds === 'number' &&
+    value.auto_accept === false
+  );
+}
+
+function isInboxItem(value: unknown): value is InboxItem {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    (value.source === 'gmail' || value.source === 'drive') &&
+    isNullableString(value.space_id) &&
+    isString(value.title) &&
+    isString(value.summary) &&
+    (value.status === 'new' ||
+      value.status === 'accepted' ||
+      value.status === 'dismissed') &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
+function isBriefingItem(value: unknown): value is BriefingItem {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    (value.kind === 'task_deadline' || value.kind === 'calendar_event') &&
+    isString(value.ref_id) &&
+    isString(value.title) &&
+    isString(value.body) &&
+    isString(value.due_at) &&
+    isString(value.deliver_at) &&
+    (value.status === 'pending' ||
+      value.status === 'delivered' ||
+      value.status === 'dismissed') &&
+    isString(value.created_at) &&
+    isNullableString(value.delivered_at)
+  );
+}
+
+function isUploadedImage(value: unknown): value is UploadedImage {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    (value.mime_type === 'image/png' || value.mime_type === 'image/jpeg') &&
+    typeof value.bytes === 'number' &&
+    isString(value.expires_at)
   );
 }
 
@@ -1939,6 +2023,281 @@ export class LiveAthenaApi implements AthenaApi {
     };
   }
 
+  async listSpaces(options: RequestOptions = {}): Promise<Space[]> {
+    const response = await this.fetchRaw('/spaces', { signal: options.signal });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !Array.isArray(payload.spaces) || !payload.spaces.every(isSpace)) {
+      throw invalidResponse();
+    }
+    return payload.spaces;
+  }
+
+  async createSpace(input: SpaceInput, options: RequestOptions = {}): Promise<Space> {
+    const response = await this.fetchRaw('/spaces', {
+      method: 'POST',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isSpace(payload.space)) {
+      throw invalidResponse();
+    }
+    return payload.space;
+  }
+
+  async updateSpace(
+    spaceId: string,
+    input: Partial<SpaceInput>,
+    options: RequestOptions = {},
+  ): Promise<Space> {
+    const response = await this.fetchRaw(`/spaces/${encodeURIComponent(spaceId)}`, {
+      method: 'PATCH',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isSpace(payload.space)) {
+      throw invalidResponse();
+    }
+    return payload.space;
+  }
+
+  async deleteSpace(
+    spaceId: string,
+    options: RequestOptions = {},
+  ): Promise<{ deleted: true; id: string }> {
+    const response = await this.fetchRaw(`/spaces/${encodeURIComponent(spaceId)}`, {
+      method: 'DELETE',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || payload.deleted !== true || !isString(payload.id)) {
+      throw invalidResponse();
+    }
+    return { deleted: true, id: payload.id };
+  }
+
+  async setConversationSpace(
+    conversationId: string,
+    spaceId: string | null,
+    options: RequestOptions = {},
+  ): Promise<Conversation> {
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/space`,
+      {
+        method: 'PUT',
+        body: { space_id: spaceId },
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isConversation(payload.conversation)) {
+      throw invalidResponse();
+    }
+    return payload.conversation;
+  }
+
+  async getCaptureStatus(options: RequestOptions = {}): Promise<CaptureStatusResponse> {
+    const response = await this.fetchRaw('/capture/status', { signal: options.signal });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isCaptureStatus(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async updateCaptureSettings(
+    input: Partial<CaptureSettings>,
+    options: RequestOptions = {},
+  ): Promise<CaptureStatusResponse> {
+    const response = await this.fetchRaw('/capture/settings', {
+      method: 'PUT',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isCaptureStatus(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async pollCapture(
+    input: CapturePollInput,
+    options: RequestOptions = {},
+  ): Promise<CapturePollResponse> {
+    const response = await this.fetchRaw('/capture/poll', {
+      method: 'POST',
+      body: input,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      typeof payload.captured !== 'number' ||
+      !Array.isArray(payload.sources)
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as CapturePollResponse;
+  }
+
+  async listInbox(options: InboxListOptions = {}): Promise<InboxListResponse> {
+    const params = new URLSearchParams();
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.source) {
+      params.set('source', options.source);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const query = params.toString();
+    const response = await this.fetchRaw(`/capture/inbox${query ? `?${query}` : ''}`, {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !Array.isArray(payload.items) ||
+      !payload.items.every(isInboxItem) ||
+      typeof payload.total !== 'number'
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as InboxListResponse;
+  }
+
+  async updateInboxItem(
+    itemId: string,
+    status: InboxItem['status'],
+    options: RequestOptions = {},
+  ): Promise<InboxItem> {
+    const response = await this.fetchRaw(`/capture/inbox/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: { status },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isInboxItem(payload.item)) {
+      throw invalidResponse();
+    }
+    return payload.item;
+  }
+
+  async listBriefingItems(
+    options: RequestOptions & { status?: BriefingItem['status'] } = {},
+  ): Promise<BriefingItemsResponse> {
+    const query = options.status ? `?status=${encodeURIComponent(options.status)}` : '';
+    const response = await this.fetchRaw(`/briefings${query}`, { signal: options.signal });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !Array.isArray(payload.briefings) ||
+      !payload.briefings.every(isBriefingItem) ||
+      typeof payload.total !== 'number'
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as BriefingItemsResponse;
+  }
+
+  async refreshBriefingItems(options: RequestOptions = {}): Promise<Record<string, unknown>> {
+    const response = await this.fetchRaw('/briefings/refresh', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async dismissBriefingItem(
+    briefingId: string,
+    options: RequestOptions = {},
+  ): Promise<BriefingItem> {
+    const response = await this.fetchRaw(
+      `/briefings/${encodeURIComponent(briefingId)}/dismiss`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isBriefingItem(payload.briefing)) {
+      throw invalidResponse();
+    }
+    return payload.briefing;
+  }
+
+  async uploadImage(
+    data: Blob | ArrayBuffer | Uint8Array,
+    mimeType: string,
+    options: RequestOptions = {},
+  ): Promise<ImageUploadResponse> {
+    const response = await this.fetchRaw('/images', {
+      method: 'POST',
+      rawBody: data as BodyInit,
+      contentType: mimeType,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !isUploadedImage(payload.image) ||
+      typeof payload.vision_available !== 'boolean' ||
+      (payload.vision_hint !== undefined && !isString(payload.vision_hint))
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as ImageUploadResponse;
+  }
+
   async listConversations(options: RequestOptions = {}): Promise<Conversation[]> {
     const response = await this.fetchRaw('/conversations?limit=50', {
       signal: options.signal,
@@ -1956,10 +2315,16 @@ export class LiveAthenaApi implements AthenaApi {
     return payload.conversations;
   }
 
-  async createConversation(title?: string, options: RequestOptions = {}): Promise<Conversation> {
-    const body: Record<string, string> = {};
+  async createConversation(
+    title?: string,
+    options: CreateConversationOptions = {},
+  ): Promise<Conversation> {
+    const body: Record<string, unknown> = {};
     if (title !== undefined) {
       body.title = title;
+    }
+    if (options.spaceId !== undefined) {
+      body.space_id = options.spaceId;
     }
     const response = await this.fetchRaw('/conversations', {
       method: 'POST',
@@ -2341,6 +2706,9 @@ export class LiveAthenaApi implements AthenaApi {
     if (options.idempotencyKey) {
       body.idempotency_key = options.idempotencyKey;
     }
+    if (options.imageIds && options.imageIds.length > 0) {
+      body.image_ids = options.imageIds;
+    }
     const response = await this.fetchRaw(
       `/conversations/${encodeURIComponent(conversationId)}/messages`,
       {
@@ -2547,9 +2915,14 @@ export class LiveAthenaApi implements AthenaApi {
         }
       }
     }
+    const activeSpace = payload.active_space_id;
+    if (activeSpace !== undefined && !isNullableString(activeSpace)) {
+      throw invalidResponse();
+    }
     return {
       last_conversation_id: last as string | null,
       scroll_offsets: offsets,
+      active_space_id: (activeSpace as string | null | undefined) ?? null,
     };
   }
 

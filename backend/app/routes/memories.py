@@ -45,6 +45,7 @@ def list_memories(
     category: str | None = Query(default=None, max_length=64),
     source: str | None = Query(default=None, max_length=64),
     status: str | None = Query(default="active", max_length=32),
+    space_id: str | None = Query(default=None, max_length=128),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     _session: dict[str, Any] = Depends(get_current_session),
@@ -56,6 +57,7 @@ def list_memories(
             category=category,
             source=source,
             status=status,
+            space_id=space_id or None,
             limit=limit,
             offset=offset,
         )
@@ -109,6 +111,13 @@ async def create_memory(
 ) -> dict[str, Any]:
     service = _service(request)
     conversation_id = payload.conversation_id
+    space_id = payload.space_id
+    if space_id is not None:
+        space_id = space_id.strip() or None
+    if space_id is not None:
+        spaces = getattr(request.app.state, "spaces", None)
+        if spaces is None or not spaces.exists(space_id):
+            raise APIError(422, "invalid_memory", "Space not found.")
     if conversation_id is not None:
         conversation = await run_in_threadpool(
             request.app.state.conversations.get_conversation, conversation_id
@@ -126,6 +135,7 @@ async def create_memory(
                 subject=payload.subject,
                 conversation_id=conversation_id,
                 actor="user",
+                space_id=space_id,
             )
         )
     except (MemoryValidationError, MemorySensitiveError) as exc:
@@ -146,6 +156,16 @@ async def update_memory(
     except MemoryNotFoundError as exc:
         raise _translate_error(exc) from exc
 
+    space_id_provided = "space_id" in payload.model_fields_set
+    if space_id_provided and payload.space_id is not None:
+        cleaned_space = payload.space_id.strip() or None
+        if cleaned_space is not None:
+            spaces = getattr(request.app.state, "spaces", None)
+            if spaces is None or not spaces.exists(cleaned_space):
+                raise APIError(422, "invalid_memory", "Space not found.")
+        payload_space_id = cleaned_space
+    else:
+        payload_space_id = None
     content_changed = (
         payload.content is not None
         and payload.content.strip() != current["content"]
@@ -164,6 +184,8 @@ async def update_memory(
                 confidence=payload.confidence,
                 subject=payload.subject,
                 subject_provided="subject" in payload.model_fields_set,
+                space_id=payload_space_id,
+                space_id_provided=space_id_provided,
                 actor="user",
                 action=action,
             )

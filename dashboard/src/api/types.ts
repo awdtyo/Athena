@@ -19,6 +19,8 @@ export interface Conversation {
   title: string;
   /** Conversation-scoped model override; null means use the global routing mode. */
   override_model_key?: string | null;
+  /** Optional workspace space binding (Phase 4). */
+  space_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -430,7 +432,13 @@ export interface StreamMessageOptions extends RequestOptions {
   temporaryModelKey?: string | null;
   toolsEnabled?: boolean;
   idempotencyKey?: string;
+  imageIds?: string[];
   onEvent: (event: ChatStreamEvent) => void;
+}
+
+export interface CreateConversationOptions extends RequestOptions {
+  /** Explicit space binding; null clears the default active space. */
+  spaceId?: string | null;
 }
 
 export interface ConversationDraft {
@@ -442,6 +450,7 @@ export interface ConversationDraft {
 export interface UiState {
   last_conversation_id: string | null;
   scroll_offsets: Record<string, number>;
+  active_space_id?: string | null;
 }
 
 export interface MessageEventsOptions extends RequestOptions {
@@ -1606,6 +1615,118 @@ export interface SystemStatusResponse {
   restart: SystemRestartInfo;
 }
 
+export interface Space {
+  id: string;
+  name: string;
+  instructions: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpaceInput {
+  name: string;
+  instructions?: string;
+}
+
+export interface SpaceListResponse {
+  spaces: Space[];
+}
+
+export interface SpaceResponse {
+  space: Space;
+}
+
+export interface CaptureSettings {
+  gmail_enabled: boolean;
+  drive_enabled: boolean;
+}
+
+export interface CaptureStatusResponse {
+  enabled: CaptureSettings;
+  gmail_available: boolean;
+  drive_available: boolean;
+  gmail_label: string;
+  drive_folder: string;
+  min_poll_interval_seconds: number;
+  auto_accept: false;
+}
+
+export interface CapturePollInput {
+  source?: 'gmail' | 'drive';
+}
+
+export interface CaptureSourceResult {
+  source: string;
+  enabled?: boolean;
+  captured: number;
+  skipped?: number;
+  folder_found?: boolean;
+  error?: string;
+}
+
+export interface CapturePollResponse {
+  captured: number;
+  sources: CaptureSourceResult[];
+}
+
+export interface InboxItem {
+  id: string;
+  source: 'gmail' | 'drive';
+  space_id: string | null;
+  title: string;
+  summary: string;
+  status: 'new' | 'accepted' | 'dismissed';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InboxListOptions extends RequestOptions {
+  status?: InboxItem['status'];
+  source?: InboxItem['source'];
+  limit?: number;
+  offset?: number;
+}
+
+export interface InboxListResponse {
+  items: InboxItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface BriefingItem {
+  id: string;
+  kind: 'task_deadline' | 'calendar_event';
+  ref_id: string;
+  title: string;
+  body: string;
+  due_at: string;
+  deliver_at: string;
+  status: 'pending' | 'delivered' | 'dismissed';
+  created_at: string;
+  delivered_at: string | null;
+}
+
+export interface BriefingItemsResponse {
+  briefings: BriefingItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface UploadedImage {
+  id: string;
+  mime_type: 'image/png' | 'image/jpeg';
+  bytes: number;
+  expires_at: string;
+}
+
+export interface ImageUploadResponse {
+  image: UploadedImage;
+  vision_available: boolean;
+  vision_hint?: string;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
@@ -1631,7 +1752,56 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<RevokeOtherDevicesResponse>;
   listConversations(options?: RequestOptions): Promise<Conversation[]>;
-  createConversation(title?: string, options?: RequestOptions): Promise<Conversation>;
+  createConversation(
+    title?: string,
+    options?: CreateConversationOptions,
+  ): Promise<Conversation>;
+  listSpaces?(options?: RequestOptions): Promise<Space[]>;
+  createSpace?(input: SpaceInput, options?: RequestOptions): Promise<Space>;
+  updateSpace?(
+    spaceId: string,
+    input: Partial<SpaceInput>,
+    options?: RequestOptions,
+  ): Promise<Space>;
+  deleteSpace?(
+    spaceId: string,
+    options?: RequestOptions,
+  ): Promise<{ deleted: true; id: string }>;
+  setConversationSpace?(
+    conversationId: string,
+    spaceId: string | null,
+    options?: RequestOptions,
+  ): Promise<Conversation>;
+  getCaptureStatus?(options?: RequestOptions): Promise<CaptureStatusResponse>;
+  updateCaptureSettings?(
+    input: Partial<CaptureSettings>,
+    options?: RequestOptions,
+  ): Promise<CaptureStatusResponse>;
+  pollCapture?(
+    input: CapturePollInput,
+    options?: RequestOptions,
+  ): Promise<CapturePollResponse>;
+  listInbox?(
+    options?: InboxListOptions,
+  ): Promise<InboxListResponse>;
+  updateInboxItem?(
+    itemId: string,
+    status: InboxItem['status'],
+    options?: RequestOptions,
+  ): Promise<InboxItem>;
+  listBriefingItems?(
+    options?: RequestOptions & { status?: BriefingItem['status'] },
+  ): Promise<BriefingItemsResponse>;
+  refreshBriefingItems?(options?: RequestOptions): Promise<Record<string, unknown>>;
+  dismissBriefingItem?(
+    briefingId: string,
+    options?: RequestOptions,
+  ): Promise<BriefingItem>;
+  uploadImage?(
+    data: Blob | ArrayBuffer | Uint8Array,
+    mimeType: string,
+    options?: RequestOptions,
+  ): Promise<ImageUploadResponse>;
   getMessages(
     conversationId: string,
     options?: RequestOptions,

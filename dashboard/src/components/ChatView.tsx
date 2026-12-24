@@ -9,6 +9,7 @@ import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner, InlineError } from './Feedback';
 import { ArrowDownIcon, BrandMark } from './Icons';
 import { Composer } from './Composer';
+import type { PendingImageAttachment } from '../lib/imageAttach';
 import { buildNextSteps } from '../lib/nextSteps';
 import { parseClarifyingQuestion } from '../lib/questions';
 import type { SmartInputTarget } from '../lib/smartInput';
@@ -58,6 +59,12 @@ interface ChatViewProps {
   onReloadChat: () => void;
   onDismissChatError: () => void;
   onNavigate?: (target: SmartInputTarget) => void;
+  pendingImages?: PendingImageAttachment[];
+  onAddImages?: (files: File[]) => void;
+  onRemoveImage?: (id: string) => void;
+  imageError?: string | null;
+  imageHint?: string | null;
+  imageBusy?: boolean;
 }
 
 export function ChatView({
@@ -91,6 +98,12 @@ export function ChatView({
   onReloadChat,
   onDismissChatError,
   onNavigate,
+  pendingImages,
+  onAddImages,
+  onRemoveImage,
+  imageError,
+  imageHint,
+  imageBusy,
 }: ChatViewProps) {
   const [localDraft, setLocalDraft] = useState('');
   const [focusNonce, setFocusNonce] = useState(0);
@@ -270,6 +283,12 @@ export function ChatView({
             modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
             focusSignal={focusNonce > 0 ? focusNonce : undefined}
             onNavigate={onNavigate}
+            pendingImages={pendingImages}
+            onAddImages={onAddImages}
+            onRemoveImage={onRemoveImage}
+            imageError={imageError}
+            imageHint={imageHint}
+            imageBusy={imageBusy}
           />
         </div>
       </div>

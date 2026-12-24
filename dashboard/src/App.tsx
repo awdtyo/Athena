@@ -49,6 +49,11 @@ const GooglePage = lazy(() =>
     default: module.GooglePage,
   })),
 );
+const WorkspacePage = lazy(() =>
+  import('./components/WorkspacePage').then((module) => ({
+    default: module.WorkspacePage,
+  })),
+);
 const IntelligencePage = lazy(() =>
   import('./components/IntelligencePage').then((module) => ({
     default: module.IntelligencePage,
@@ -103,6 +108,24 @@ export function App({ api, apiBaseUrl }: AppProps) {
     apiBaseUrl && typeof window !== 'undefined'
       ? getApiOriginWarning(apiBaseUrl, window.location.origin)
       : null;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'workspace') {
+      app.showWorkspace();
+      params.delete('view');
+      const query = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`,
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const handlePaletteKey = (event: KeyboardEvent) => {
@@ -162,6 +185,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isResearch = app.activeView === 'research';
   const isFiles = app.activeView === 'files';
   const isGoogle = app.activeView === 'google';
+  const isWorkspace = app.activeView === 'workspace';
   const isSystem = app.activeView === 'system';
   const isConversation =
     !styleguideOpen &&
@@ -172,6 +196,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
     !isResearch &&
     !isFiles &&
     !isGoogle &&
+    !isWorkspace &&
     !isSystem &&
     app.activeConversationId !== null;
   const title = styleguideOpen
@@ -190,7 +215,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
             ? 'Files'
             : isGoogle
               ? 'Google'
-              : isSystem
+              : isWorkspace
+                ? 'Workspace'
+                : isSystem
                 ? 'System'
                 : isConversation
                   ? (app.activeConversation?.title ?? 'Conversation')
@@ -211,7 +238,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
             ? 'Allowlisted files'
             : isGoogle
               ? 'Connected services'
-              : isSystem
+              : isWorkspace
+                ? 'Spaces, capture and briefings'
+                : isSystem
                 ? 'Monitoring and reliability'
                 : isConversation
                   ? 'Conversation'
@@ -268,6 +297,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
         error={app.conversationsError}
         activeView={app.activeView}
         activeConversationId={app.activeConversationId}
+        spaces={app.spaces}
+        activeSpaceId={app.activeSpaceId}
         isLoggingOut={app.isLoggingOut}
         logoutError={app.logoutError}
         onSelect={app.selectConversation}
@@ -278,6 +309,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onShowResearch={app.showResearch}
         onShowFiles={app.showFiles}
         onShowGoogle={app.showGoogle}
+        onShowWorkspace={app.showWorkspace}
+        onSelectSpace={(spaceId) => {
+          void app.selectActiveSpace(spaceId);
+        }}
         onShowIntelligence={app.showIntelligence}
         onShowMemory={app.showMemory}
         onShowSystem={app.showSystem}
@@ -565,6 +600,51 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onSummarizeDocument={app.summarizeDocument}
               onDeleteDocument={app.deleteDocument}
             />
+          ) : isWorkspace ? (
+            <WorkspacePage
+              spaces={app.spaces}
+              spacesStatus={app.spacesStatus}
+              spacesError={app.spacesError}
+              activeSpaceId={app.activeSpaceId}
+              actionError={app.workspaceActionError}
+              isSavingSpace={app.isSavingSpace}
+              spaceBusyId={app.spaceBusyId}
+              onClearActionError={app.clearWorkspaceActionError}
+              onRefreshSpaces={() => {
+                void app.refreshSpaces();
+              }}
+              onSelectActiveSpace={app.selectActiveSpace}
+              onCreateSpace={app.createSpace}
+              onUpdateSpace={app.updateSpace}
+              onDeleteSpace={app.deleteSpace}
+              captureStatus={app.captureStatus}
+              captureLoadStatus={app.captureLoadStatus}
+              captureError={app.captureError}
+              captureNotice={app.captureNotice}
+              isUpdatingCapture={app.isUpdatingCapture}
+              isPollingCapture={app.isPollingCapture}
+              onRefreshCapture={() => {
+                void app.refreshCaptureStatus();
+              }}
+              onUpdateCaptureSettings={app.updateCaptureSettings}
+              onPollCapture={app.pollCapture}
+              onClearCaptureNotice={app.clearCaptureNotice}
+              inboxItems={app.inboxItems}
+              inboxStatus={app.inboxStatus}
+              inboxError={app.inboxError}
+              inboxBusyId={app.inboxBusyId}
+              onRefreshInbox={() => {
+                void app.refreshInbox();
+              }}
+              onUpdateInboxItem={app.updateInboxItem}
+              briefingItems={app.briefingItems}
+              briefingItemsStatus={app.briefingItemsStatus}
+              briefingItemsError={app.briefingItemsError}
+              isRefreshingBriefingItems={app.isRefreshingBriefingItems}
+              briefingItemsBusyId={app.briefingItemsBusyId}
+              onRefreshBriefingItems={app.refreshBriefingItems}
+              onDismissBriefingItem={app.dismissBriefingItem}
+            />
           ) : isSystem ? (
             <SystemPage
               mode={app.mode}
@@ -711,6 +791,14 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
               onNavigate={navigateSmartInput}
+              pendingImages={app.pendingImages}
+              onAddImages={(files) => {
+                void app.addImages(files);
+              }}
+              onRemoveImage={app.removePendingImage}
+              imageError={app.imageError}
+              imageHint={app.imageHint}
+              imageBusy={app.isPreparingImages}
             />
           ) : (
             <ChatLanding
@@ -750,6 +838,14 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
               onNavigate={navigateSmartInput}
+              pendingImages={app.pendingImages}
+              onAddImages={(files) => {
+                void app.addImages(files);
+              }}
+              onRemoveImage={app.removePendingImage}
+              imageError={app.imageError}
+              imageHint={app.imageHint}
+              imageBusy={app.isPreparingImages}
             />
           )}
           </Suspense>
@@ -763,6 +859,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
           onShowResearch={app.showResearch}
           onShowFiles={app.showFiles}
           onShowGoogle={app.showGoogle}
+          onShowWorkspace={app.showWorkspace}
           onShowMemory={app.showMemory}
           onShowIntelligence={app.showIntelligence}
           onShowSystem={app.showSystem}
@@ -799,6 +896,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
               break;
             case 'google':
               app.showGoogle();
+              break;
+            case 'workspace':
+              app.showWorkspace();
               break;
             case 'memory':
               app.showMemory();

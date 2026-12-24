@@ -18,9 +18,17 @@ def _load_state(request: Request) -> dict[str, Any]:
     stored = request.app.state.chat_jobs_repo.get_ui_state(_STATE_KEY) or {}
     last_id = stored.get("last_conversation_id")
     offsets = stored.get("scroll_offsets")
+    active_space_id = stored.get("active_space_id")
+    if isinstance(active_space_id, str):
+        spaces = getattr(request.app.state, "spaces", None)
+        if spaces is None or not spaces.exists(active_space_id):
+            active_space_id = None
+    else:
+        active_space_id = None
     return {
         "last_conversation_id": last_id if isinstance(last_id, str) else None,
         "scroll_offsets": offsets if isinstance(offsets, dict) else {},
+        "active_space_id": active_space_id,
     }
 
 
@@ -48,6 +56,15 @@ def put_ui_state(
                     404, "conversation_not_found", "Conversation not found."
                 )
     state["last_conversation_id"] = last_id
+    if "active_space_id" in payload.model_fields_set:
+        active_space_id = payload.active_space_id
+        if active_space_id is not None:
+            active_space_id = active_space_id.strip() or None
+            if active_space_id is not None:
+                spaces = getattr(request.app.state, "spaces", None)
+                if spaces is None or not spaces.exists(active_space_id):
+                    raise APIError(404, "space_not_found", "Space not found.")
+        state["active_space_id"] = active_space_id
     offsets: dict[str, int] = {}
     for count, (key, value) in enumerate(payload.scroll_offsets.items()):
         if count >= 100:

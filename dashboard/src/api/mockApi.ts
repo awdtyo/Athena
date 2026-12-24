@@ -3,8 +3,15 @@ import type {
   AggregateFunction,
   Briefing,
   BriefingOptions,
+  BriefingItem,
+  BriefingItemsResponse,
+  CapturePollInput,
+  CapturePollResponse,
+  CaptureSettings,
+  CaptureStatusResponse,
   Conversation,
   DevicesResponse,
+  CreateConversationOptions,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
@@ -41,6 +48,10 @@ import type {
   GoogleWriteFeature,
   GoogleWriteFeatureId,
   HealthResponse,
+  ImageUploadResponse,
+  InboxItem,
+  InboxListOptions,
+  InboxListResponse,
   IntelligenceResponse,
   LogoutResponse,
   Memory,
@@ -92,6 +103,8 @@ import type {
   SearchProviderUsage,
   SearchUsageResponse,
   SessionResponse,
+  Space,
+  SpaceInput,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
   SupportedFileFormat,
@@ -108,6 +121,7 @@ import type {
   ToolPolicy,
   VoiceCancelResponse,
   VoiceStreamEvent,
+  UiState,
 } from './types';
 import { ApiError, createAbortError } from './errors';
 
@@ -1004,6 +1018,21 @@ export class MockAthenaApi implements AthenaApi {
   private readonly researchSources = new Map<string, ResearchSource>();
   private readonly researchRuns = new Map<string, ResearchRunDetail>();
   private readonly documents = new Map<string, ProcessedDocumentDetail>();
+  private readonly spaces = new Map<string, Space>();
+  private readonly inboxItems = new Map<string, InboxItem>();
+  private readonly briefingItems = new Map<string, BriefingItem>();
+  private activeSpaceId: string | null = null;
+  private captureSettings: CaptureSettings = {
+    gmail_enabled: false,
+    drive_enabled: false,
+  };
+  private spaceSequence = 0;
+  private inboxSequence = 0;
+  private uiState: UiState = {
+    last_conversation_id: null,
+    scroll_offsets: {},
+    active_space_id: null,
+  };
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
   private routingUpdatedAt: string | null = null;
@@ -2083,6 +2112,275 @@ export class MockAthenaApi implements AthenaApi {
     return { authenticated: false };
   }
 
+  async listSpaces(options: RequestOptions = {}): Promise<Space[]> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return [...this.spaces.values()]
+      .map((space) => ({ ...space }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async createSpace(input: SpaceInput, options: RequestOptions = {}): Promise<Space> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const name = input.name.trim().slice(0, 80);
+    if (!name) {
+      throw mockError(422, 'invalid_space', 'Space name must not be empty.');
+    }
+    this.spaceSequence += 1;
+    const timestamp = this.now().toISOString();
+    const space: Space = {
+      id: `demo-space-${this.spaceSequence}`,
+      name,
+      instructions: (input.instructions ?? '').trim().slice(0, 2000),
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.spaces.set(space.id, space);
+    return { ...space };
+  }
+
+  async updateSpace(
+    spaceId: string,
+    input: Partial<SpaceInput>,
+    options: RequestOptions = {},
+  ): Promise<Space> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const existing = this.spaces.get(spaceId);
+    if (!existing) {
+      throw mockError(404, 'space_not_found', 'Space not found.');
+    }
+    const updated: Space = {
+      ...existing,
+      name:
+        input.name === undefined
+          ? existing.name
+          : input.name.trim().slice(0, 80) || existing.name,
+      instructions:
+        input.instructions === undefined
+          ? existing.instructions
+          : input.instructions.trim().slice(0, 2000),
+      updated_at: this.now().toISOString(),
+    };
+    this.spaces.set(spaceId, updated);
+    return { ...updated };
+  }
+
+  async deleteSpace(
+    spaceId: string,
+    options: RequestOptions = {},
+  ): Promise<{ deleted: true; id: string }> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.spaces.delete(spaceId)) {
+      throw mockError(404, 'space_not_found', 'Space not found.');
+    }
+    for (const [id, conversation] of this.conversations) {
+      if (conversation.space_id === spaceId) {
+        this.conversations.set(id, { ...conversation, space_id: null });
+      }
+    }
+    if (this.activeSpaceId === spaceId) {
+      this.activeSpaceId = null;
+      this.uiState = { ...this.uiState, active_space_id: null };
+    }
+    return { deleted: true, id: spaceId };
+  }
+
+  async setConversationSpace(
+    conversationId: string,
+    spaceId: string | null,
+    options: RequestOptions = {},
+  ): Promise<Conversation> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const conversation = this.conversations.get(conversationId);
+    if (!conversation) {
+      throw mockError(404, 'conversation_not_found', 'Conversation not found.');
+    }
+    if (spaceId !== null && !this.spaces.has(spaceId)) {
+      throw mockError(404, 'space_not_found', 'Space not found.');
+    }
+    const updated = { ...conversation, space_id: spaceId };
+    this.conversations.set(conversationId, updated);
+    return { ...updated };
+  }
+
+  async getUiState(options: RequestOptions = {}): Promise<UiState> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      last_conversation_id: this.uiState.last_conversation_id,
+      scroll_offsets: { ...this.uiState.scroll_offsets },
+      active_space_id: this.activeSpaceId,
+    };
+  }
+
+  async saveUiState(state: UiState, options: RequestOptions = {}): Promise<UiState> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (state.active_space_id !== undefined) {
+      if (state.active_space_id !== null && !this.spaces.has(state.active_space_id)) {
+        throw mockError(404, 'space_not_found', 'Space not found.');
+      }
+      this.activeSpaceId = state.active_space_id;
+    }
+    this.uiState = {
+      last_conversation_id: state.last_conversation_id,
+      scroll_offsets: { ...state.scroll_offsets },
+      active_space_id: this.activeSpaceId,
+    };
+    return { ...this.uiState };
+  }
+
+  async getCaptureStatus(options: RequestOptions = {}): Promise<CaptureStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      enabled: { ...this.captureSettings },
+      gmail_available: this.googleConnected,
+      drive_available: this.googleConnected,
+      gmail_label: 'athena',
+      drive_folder: 'Athena Inbox',
+      min_poll_interval_seconds: 300,
+      auto_accept: false,
+    };
+  }
+
+  async updateCaptureSettings(
+    input: Partial<CaptureSettings>,
+    options: RequestOptions = {},
+  ): Promise<CaptureStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.captureSettings = {
+      gmail_enabled:
+        input.gmail_enabled === undefined
+          ? this.captureSettings.gmail_enabled
+          : Boolean(input.gmail_enabled),
+      drive_enabled:
+        input.drive_enabled === undefined
+          ? this.captureSettings.drive_enabled
+          : Boolean(input.drive_enabled),
+    };
+    return this.getCaptureStatus({ signal: options.signal });
+  }
+
+  async pollCapture(
+    input: CapturePollInput,
+    options: RequestOptions = {},
+  ): Promise<CapturePollResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const source = input.source;
+    if (!source || !this.captureSettings[`${source}_enabled`]) {
+      throw mockError(409, 'capture_disabled', 'Capture is disabled. Enable it first.');
+    }
+    this.inboxSequence += 1;
+    const timestamp = this.now().toISOString();
+    const item: InboxItem = {
+      id: `demo-inbox-${this.inboxSequence}`,
+      source,
+      space_id: this.activeSpaceId,
+      title: source === 'gmail' ? 'Synthetic capture email' : 'Synthetic capture file',
+      summary: 'Synthetic demo summary. No live Gmail or Drive data was read.',
+      status: 'new',
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.inboxItems.set(item.id, item);
+    return {
+      captured: 1,
+      sources: [{ source, enabled: true, captured: 1, skipped: 0 }],
+    };
+  }
+
+  async listInbox(options: InboxListOptions = {}): Promise<InboxListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    let items = [...this.inboxItems.values()];
+    if (options.status) {
+      items = items.filter((item) => item.status === options.status);
+    }
+    if (options.source) {
+      items = items.filter((item) => item.source === options.source);
+    }
+    items.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const total = items.length;
+    const offset = options.offset ?? 0;
+    const limit = options.limit ?? 50;
+    return {
+      items: items.slice(offset, offset + limit).map((item) => ({ ...item })),
+      total,
+      limit,
+      offset,
+    };
+  }
+
+  async updateInboxItem(
+    itemId: string,
+    status: InboxItem['status'],
+    options: RequestOptions = {},
+  ): Promise<InboxItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.inboxItems.get(itemId);
+    if (!item) {
+      throw mockError(404, 'inbox_item_not_found', 'Inbox item not found.');
+    }
+    const updated = { ...item, status, updated_at: this.now().toISOString() };
+    this.inboxItems.set(itemId, updated);
+    return { ...updated };
+  }
+
+  async listBriefingItems(
+    options: RequestOptions & { status?: BriefingItem['status'] } = {},
+  ): Promise<BriefingItemsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    let items = [...this.briefingItems.values()];
+    if (options.status) {
+      items = items.filter((item) => item.status === options.status);
+    }
+    items.sort((a, b) => a.deliver_at.localeCompare(b.deliver_at));
+    return { briefings: items.map((item) => ({ ...item })), total: items.length, limit: 100, offset: 0 };
+  }
+
+  async refreshBriefingItems(options: RequestOptions = {}): Promise<Record<string, unknown>> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return { enabled: true, generated_tasks: 0, generated_calendar: 0, delivered: 0, errors: [] };
+  }
+
+  async dismissBriefingItem(
+    briefingId: string,
+    options: RequestOptions = {},
+  ): Promise<BriefingItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.briefingItems.get(briefingId);
+    if (!item) {
+      throw mockError(404, 'briefing_not_found', 'Briefing not found.');
+    }
+    const updated = { ...item, status: 'dismissed' as const };
+    this.briefingItems.set(briefingId, updated);
+    return { ...updated };
+  }
+
+  async uploadImage(
+    data: Blob | ArrayBuffer | Uint8Array,
+    mimeType: string,
+    options: RequestOptions = {},
+  ): Promise<ImageUploadResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const bytes =
+      data instanceof Blob
+        ? data.size
+        : data instanceof ArrayBuffer
+          ? data.byteLength
+          : data.byteLength;
+    if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') {
+      throw mockError(422, 'unsupported_image_type', 'Only JPEG and PNG images are supported.');
+    }
+    return {
+      image: {
+        id: `demo-image-${Date.now()}`,
+        mime_type: mimeType,
+        bytes,
+        expires_at: new Date(this.now().getTime() + 10 * 60_000).toISOString(),
+      },
+      vision_available: false,
+      vision_hint:
+        "No enabled model declares vision capability. Add 'vision' to an enabled model in config/models.yaml to enable photo input.",
+    };
+  }
+
   async listConversations(options: RequestOptions = {}): Promise<Conversation[]> {
     await abortableDelay(this.latencyMs, options.signal);
     return sortConversations([...this.conversations.values()]).map(cloneConversation);
@@ -2090,7 +2388,7 @@ export class MockAthenaApi implements AthenaApi {
 
   async createConversation(
     title?: string,
-    options: RequestOptions = {},
+    options: CreateConversationOptions = {},
   ): Promise<Conversation> {
     await abortableDelay(this.latencyMs, options.signal);
     this.sequence += 1;
@@ -2099,6 +2397,12 @@ export class MockAthenaApi implements AthenaApi {
       id: `demo-conversation-${this.sequence}`,
       title: (title ?? '').trim().slice(0, 200) || 'New conversation',
       override_model_key: null,
+      space_id:
+        options.spaceId === undefined
+          ? this.activeSpaceId
+          : options.spaceId && this.spaces.has(options.spaceId)
+            ? options.spaceId
+            : null,
       created_at: timestamp,
       updated_at: timestamp,
     };
@@ -2688,6 +2992,22 @@ export class MockAthenaApi implements AthenaApi {
         status: 422,
         code: 'invalid_task_category',
         message: 'Unknown task category.',
+      });
+    }
+    const imageIds = options.imageIds ?? [];
+    if (imageIds.length > 3) {
+      throw new ApiError({
+        status: 422,
+        code: 'too_many_images',
+        message: 'At most 3 images can be attached to a message.',
+      });
+    }
+    if (imageIds.length > 0) {
+      throw new ApiError({
+        status: 422,
+        code: 'vision_not_available',
+        message:
+          "No enabled model declares vision capability. Add 'vision' to an enabled model in config/models.yaml to enable photo input.",
       });
     }
     const temporaryModelKey = options.temporaryModelKey ?? null;

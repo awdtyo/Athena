@@ -291,6 +291,24 @@ class Settings(BaseSettings):
     google_allow_drive_delete: bool = False
     google_ui_url: str | None = None
 
+    # Phase 4: capture inbox, ephemeral image input and proactive briefs.
+    capture_gmail_enabled: bool = False
+    capture_drive_enabled: bool = False
+    capture_poll_interval_seconds: int = Field(default=300, ge=30, le=86400)
+    capture_min_poll_interval_seconds: int = Field(default=30, ge=0, le=3600)
+    capture_max_items_per_poll: int = Field(default=5, ge=1, le=25)
+    capture_gmail_label: str = "athena"
+    capture_drive_folder: str = "Athena Inbox"
+    image_max_bytes: int = Field(
+        default=5 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024
+    )
+    image_max_count: int = Field(default=3, ge=1, le=6)
+    image_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    briefing_enabled: bool = True
+    briefing_calendar_minutes: int = Field(default=15, ge=1, le=240)
+    briefing_evening_hour: int = Field(default=18, ge=0, le=23)
+    briefing_horizon_hours: int = Field(default=48, ge=1, le=720)
+
     # Phase 8: monitoring, storage mount safety, logging limits and backups.
     storage_mount_path: Path | None = Path("/mnt/seafile")
     require_storage_mount: bool = False

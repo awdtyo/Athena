@@ -5,6 +5,7 @@ import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
+import type { PendingImageAttachment } from '../lib/imageAttach';
 import { LANDING_COPY } from '../lib/copy';
 import type { SmartInputTarget } from '../lib/smartInput';
 import {
@@ -62,6 +63,12 @@ interface ChatLandingProps {
   onReloadChat: () => void;
   onDismissChatError: () => void;
   onNavigate?: (target: SmartInputTarget) => void;
+  pendingImages?: PendingImageAttachment[];
+  onAddImages?: (files: File[]) => void;
+  onRemoveImage?: (id: string) => void;
+  imageError?: string | null;
+  imageHint?: string | null;
+  imageBusy?: boolean;
 }
 
 export function ChatLanding({
@@ -91,6 +98,12 @@ export function ChatLanding({
   onReloadChat,
   onDismissChatError,
   onNavigate,
+  pendingImages,
+  onAddImages,
+  onRemoveImage,
+  imageError,
+  imageHint,
+  imageBusy,
 }: ChatLandingProps) {
   const [starterFocus, setStarterFocus] = useState(0);
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
@@ -158,6 +171,12 @@ export function ChatLanding({
             onSelectModel={routing.onSelectTemporaryModel}
             modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
             onNavigate={onNavigate}
+            pendingImages={pendingImages}
+            onAddImages={onAddImages}
+            onRemoveImage={onRemoveImage}
+            imageError={imageError}
+            imageHint={imageHint}
+            imageBusy={imageBusy}
           />
         </div>
 

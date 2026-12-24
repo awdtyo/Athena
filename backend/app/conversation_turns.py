@@ -7,6 +7,7 @@ routing and bounded tool-calling pipeline so the interfaces cannot drift apart.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -23,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.app.chat_tools_repository import serialize_call
 from backend.app.errors import APIError
+from backend.app.images import ImageError, vision_hint
 from backend.app.memory import summarize_messages
 from backend.app.prompt import (
     GOOGLE_TOOL_INSTRUCTIONS,
@@ -1773,6 +1775,31 @@ class ConversationTurnService:
     # Turn preparation, completion and streaming
     # ------------------------------------------------------------------
 
+    def _take_images(self, image_ids: list[str]) -> list[Any]:
+        settings = self.settings
+        if not image_ids:
+            return []
+        if len(image_ids) > int(settings.image_max_count):
+            raise APIError(
+                422,
+                "too_many_images",
+                f"At most {settings.image_max_count} images can be attached to one message.",
+            )
+        if len(set(image_ids)) != len(image_ids):
+            raise APIError(422, "invalid_image", "Duplicate image attachment.")
+        available, _model_key, hint = self.model_router.vision_availability()
+        if not available:
+            raise APIError(422, "vision_not_available", hint or vision_hint())
+        store = getattr(self, "image_store", None)
+        if store is None:
+            raise APIError(
+                422, "invalid_image", "Image attachments are not available."
+            )
+        try:
+            return store.take(image_ids)
+        except ImageError as exc:
+            raise APIError(422, exc.code, exc.message) from exc
+
     async def prepare(
         self,
         conversation_id: str,
@@ -1782,6 +1809,7 @@ class ConversationTurnService:
         temporary_model_key: str | None,
         tools_enabled: bool = True,
         mode: str = "chat",
+        image_ids: list[str] | None = None,
     ) -> TurnContext:
         settings = self.settings
         repository = self.repository
@@ -1802,12 +1830,14 @@ class ConversationTurnService:
             if task_category == "everyday_conversation"
             else f"Explicit task category: {task_category}"
         )
+        attached_images = self._take_images(image_ids or [])
         plan = await run_in_threadpool(
             lambda: model_router.plan_request(
                 task_category=effective_task_category,
                 temporary_model_key=temporary_model_key,
                 conversation_override_key=conversation.get("override_model_key"),
                 route_reason=route_reason,
+                requires_vision=bool(attached_images),
             )
         )
 
@@ -1840,12 +1870,32 @@ class ConversationTurnService:
                         extra={"fields": {"error_type": type(exc).__name__}},
                     )
 
+        active_space_id = conversation.get("space_id")
+        space_context: str | None = None
+        space_service = getattr(self, "space_service", None)
+        if space_service is not None:
+            if active_space_id is None:
+                ui_repo = getattr(self, "ui_state_repo", None)
+                if ui_repo is not None:
+                    stored = ui_repo.get_ui_state("handoff") or {}
+                    candidate = stored.get("active_space_id")
+                    if isinstance(candidate, str) and space_service.exists(candidate):
+                        active_space_id = candidate
+            if active_space_id is not None:
+                try:
+                    space = space_service.get(active_space_id)
+                    space_context = space_service.build_space_context(space)
+                except Exception:
+                    active_space_id = None
+                    space_context = None
+
         memory_context: str | None = None
         try:
             relevant = await run_in_threadpool(
                 lambda: memory_service.retrieve_for_prompt(
                     content,
                     exclude_subjects={f"conversation_summary:{conversation_id}"},
+                    space_id=active_space_id,
                 )
             )
             memory_context = memory_service.build_memory_context(relevant)
@@ -1855,23 +1905,46 @@ class ConversationTurnService:
                 extra={"fields": {"error_type": type(exc).__name__}},
             )
 
+        current_user_content: Any = content
+        user_content_for_storage = content
+        if attached_images:
+            parts: list[dict[str, Any]] = [{"type": "text", "text": content}]
+            for item in attached_images:
+                encoded = base64.b64encode(item.data).decode("ascii")
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:{item.mime_type};base64,{encoded}"
+                        },
+                    }
+                )
+            current_user_content = parts
+            suffix = (
+                "[1 image attached]"
+                if len(attached_images) == 1
+                else f"[{len(attached_images)} images attached]"
+            )
+            user_content_for_storage = f"{content}\n\n{suffix}"
+
         llm_messages = build_llm_messages(
             identity_prompt=self.identity_prompt,
             behavior_prompt=load_system_prompt(settings),
             history=recent_history,
-            current_user_content=content,
+            current_user_content=current_user_content,
             conversation_summary=conversation_summary,
             memory_context=memory_context,
             current_time_context=build_current_time_context(
                 timezone_name=settings.timezone
             ),
             style_notes=load_style_notes(self.app_settings),
+            space_context=space_context,
         )
 
         user_message, assistant_placeholder = await run_in_threadpool(
             repository.start_user_and_assistant_turn,
             conversation_id,
-            content,
+            user_content_for_storage,
         )
         assistant_id = assistant_placeholder["id"]
         try:
@@ -2453,6 +2526,7 @@ class ConversationTurnService:
             temporary_model_key=payload.temporary_model_key,
             tools_enabled=payload.tools_enabled,
             mode="chat",
+            image_ids=list(getattr(payload, "image_ids", []) or []),
         )
         if not payload.stream:
             return await self.complete_turn(ctx)

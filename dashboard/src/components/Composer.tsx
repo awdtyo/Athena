@@ -2,12 +2,16 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import type { ModelInfo } from '../api/types';
 import {
+  MAX_IMAGE_ATTACHMENTS,
+  type PendingImageAttachment,
+} from '../lib/imageAttach';
+import {
   applySmartInput,
   findSmartInputTrigger,
   type SmartInputSuggestion,
   type SmartInputTarget,
 } from '../lib/smartInput';
-import { SendIcon, StopIcon } from './Icons';
+import { CloseIcon, SendIcon, StopIcon } from './Icons';
 
 interface ComposerProps {
   value: string;
@@ -37,6 +41,13 @@ interface ComposerProps {
   modelDisabled?: boolean;
   /** Navigate to an existing service for slash commands (memory/files/Google). */
   onNavigate?: (target: SmartInputTarget) => void;
+  /** Photos prepared and uploaded for the next message. */
+  pendingImages?: PendingImageAttachment[];
+  onAddImages?: (files: File[]) => void;
+  onRemoveImage?: (id: string) => void;
+  imageError?: string | null;
+  imageHint?: string | null;
+  imageBusy?: boolean;
 }
 
 export function Composer({
@@ -61,9 +72,17 @@ export function Composer({
   onSelectModel,
   modelDisabled = false,
   onNavigate,
+  pendingImages = [],
+  onAddImages,
+  onRemoveImage,
+  imageError = null,
+  imageHint = null,
+  imageBusy = false,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
+  const fileInputId = useId();
   const hintId = useId();
   const toolsId = useId();
   const modelId = useId();
@@ -239,6 +258,43 @@ export function Composer({
           voiceActive ? 'is-voice-active' : ''
         }`}
       >
+        {(pendingImages.length > 0 || imageError || imageHint) && (
+          <div className="composer-attachments">
+            {pendingImages.length > 0 && (
+              <ul className="attachment-chips" aria-label="Attached photos">
+                {pendingImages.map((image) => (
+                  <li key={image.id} className="attachment-chip">
+                    <span className="attachment-chip-name">{image.name}</span>
+                    <span className="attachment-chip-status">
+                      {image.status === 'uploading' ? 'Uploading…' : 'Ready'}
+                    </span>
+                    {onRemoveImage && (
+                      <button
+                        type="button"
+                        className="attachment-remove"
+                        onClick={() => onRemoveImage(image.id)}
+                        aria-label={`Remove ${image.name}`}
+                        disabled={isStreaming || isStarting}
+                      >
+                        <CloseIcon size={12} />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {imageError && (
+              <p className="attachment-message attachment-message--error" role="alert">
+                {imageError}
+              </p>
+            )}
+            {imageHint && (
+              <p className="attachment-message" role="status">
+                {imageHint}
+              </p>
+            )}
+          </div>
+        )}
         <label htmlFor={inputId} className="sr-only">
           Message ATHENA
         </label>
@@ -275,6 +331,65 @@ export function Composer({
           onSelect={(event) => syncCaret(event.currentTarget)}
         />
         <div className="composer-controls">
+          {onAddImages && (
+            <>
+              <input
+                id={fileInputId}
+                ref={fileInputRef}
+                type="file"
+                className="sr-only"
+                accept="image/jpeg,image/png"
+                multiple
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = '';
+                  if (files.length > 0) {
+                    onAddImages(files);
+                  }
+                }}
+                disabled={inputDisabled || isStreaming || isStarting || imageBusy}
+                aria-label="Choose photos to attach"
+              />
+              <button
+                type="button"
+                className="attach-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={
+                  inputDisabled ||
+                  isStreaming ||
+                  isStarting ||
+                  imageBusy ||
+                  pendingImages.length >= MAX_IMAGE_ATTACHMENTS
+                }
+                aria-label="Attach photos"
+                title={
+                  pendingImages.length >= MAX_IMAGE_ATTACHMENTS
+                    ? 'Up to 3 photos can be attached'
+                    : 'Attach a JPEG or PNG photo'
+                }
+              >
+                {imageBusy || pendingImages.some((item) => item.status === 'uploading') ? (
+                  <span className="spinner spinner--small" aria-hidden="true" />
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 7h3l1.5-2h7L17 7h3v12H4z" />
+                    <circle cx="12" cy="13" r="3.2" />
+                  </svg>
+                )}
+                <span>Photo</span>
+              </button>
+            </>
+          )}
           {voiceSlot}
           <div className="model-select">
             <label className="model-select-label" htmlFor={modelId}>

@@ -669,6 +669,69 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE messages ADD COLUMN route_reason TEXT",
         ),
     ),
+    Migration(
+        version=14,
+        name="spaces_capture_vision_briefs",
+        statements=(
+            """
+            CREATE TABLE spaces (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                instructions TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "ALTER TABLE conversations ADD COLUMN space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL",
+            "ALTER TABLE memories ADD COLUMN space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL",
+            "CREATE INDEX conversations_space_idx ON conversations (space_id)",
+            "CREATE INDEX memories_space_idx ON memories (space_id)",
+            """
+            CREATE TABLE inbox_items (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL CHECK (source IN ('gmail', 'drive')),
+                external_id TEXT NOT NULL,
+                space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new' CHECK (
+                    status IN ('new', 'accepted', 'dismissed')
+                ),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (source, external_id)
+            )
+            """,
+            "CREATE INDEX inbox_items_created_idx ON inbox_items (created_at DESC)",
+            """
+            CREATE TABLE inbox_processed (
+                source TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                item_id TEXT,
+                processed_at TEXT NOT NULL,
+                PRIMARY KEY (source, external_id)
+            )
+            """,
+            """
+            CREATE TABLE briefings (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN ('calendar_event', 'task_deadline')),
+                ref_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                due_at TEXT NOT NULL,
+                deliver_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                    status IN ('pending', 'delivered', 'dismissed')
+                ),
+                created_at TEXT NOT NULL,
+                delivered_at TEXT,
+                UNIQUE (kind, ref_id, due_at)
+            )
+            """,
+            "CREATE INDEX briefings_deliver_idx ON briefings (status, deliver_at)",
+        ),
+    ),
 )
 
 

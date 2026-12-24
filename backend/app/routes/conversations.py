@@ -14,6 +14,7 @@ from backend.app.errors import APIError
 from backend.app.schemas import (
     ConversationCreateRequest,
     ConversationOverrideRequest,
+    ConversationSpaceRequest,
     DraftUpdateRequest,
     MessageCreateRequest,
 )
@@ -69,10 +70,11 @@ def list_conversations(
     request: Request,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    space_id: str | None = Query(default=None, max_length=128),
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
     conversations = request.app.state.conversations.list_conversations(
-        limit=limit, offset=offset
+        limit=limit, offset=offset, space_id=space_id
     )
     return {"conversations": conversations}
 
@@ -83,8 +85,53 @@ def create_conversation(
     request: Request,
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
-    conversation = request.app.state.conversations.create_conversation(payload.title)
+    space_id = payload.space_id
+    if "space_id" in payload.model_fields_set:
+        if space_id is not None:
+            space_id = space_id.strip() or None
+            if space_id is not None:
+                spaces = getattr(request.app.state, "spaces", None)
+                if spaces is None or not spaces.exists(space_id):
+                    raise APIError(404, "space_not_found", "Space not found.")
+    else:
+        stored = request.app.state.chat_jobs_repo.get_ui_state("handoff") or {}
+        candidate = stored.get("active_space_id")
+        spaces = getattr(request.app.state, "spaces", None)
+        if (
+            isinstance(candidate, str)
+            and spaces is not None
+            and spaces.exists(candidate)
+        ):
+            space_id = candidate
+        else:
+            space_id = None
+    conversation = request.app.state.conversations.create_conversation(
+        payload.title, space_id=space_id
+    )
     return {"conversation": conversation}
+
+
+@router.put("/{conversation_id}/space")
+def set_conversation_space(
+    conversation_id: str,
+    payload: ConversationSpaceRequest,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    repository = request.app.state.conversations
+    if repository.get_conversation(conversation_id) is None:
+        raise APIError(404, "conversation_not_found", "Conversation not found.")
+    space_id = payload.space_id
+    if space_id is not None:
+        space_id = space_id.strip() or None
+        if space_id is not None:
+            spaces = getattr(request.app.state, "spaces", None)
+            if spaces is None or not spaces.exists(space_id):
+                raise APIError(404, "space_not_found", "Space not found.")
+    updated = repository.set_conversation_space(conversation_id, space_id)
+    if updated is None:
+        raise APIError(404, "conversation_not_found", "Conversation not found.")
+    return {"conversation": updated}
 
 
 @router.get("/{conversation_id}")

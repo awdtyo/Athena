@@ -102,6 +102,7 @@ def build_llm_messages(
     memory_context: str | None = None,
     current_time_context: str | None = None,
     style_notes: list[str] | None = None,
+    space_context: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build chat messages with identity injected for every provider/model."""
     messages: list[dict[str, Any]] = []
@@ -124,6 +125,8 @@ def build_llm_messages(
         )
     if memory_context:
         messages.append({"role": "system", "content": memory_context})
+    if space_context:
+        messages.append({"role": "system", "content": space_context})
     style_context = build_style_notes_context(style_notes)
     if style_context:
         messages.append({"role": "system", "content": style_context})

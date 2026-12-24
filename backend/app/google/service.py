@@ -968,6 +968,19 @@ class GoogleService:
             query=query, mime_type=mime_type, max_results=max_results
         )
 
+    def drive_find_folder(self, *, name: str) -> dict[str, Any] | None:
+        self._require_read("drive", "drive_find_folder")
+        result = self.drive.find_folder(name=name)
+        return result.get("folder")
+
+    def drive_list_folder_files(
+        self, *, folder_id: str, max_results: int | None = None
+    ) -> dict[str, Any]:
+        self._require_read("drive", "drive_list_folder_files")
+        return self.drive.list_folder_files(
+            folder_id=folder_id, max_results=max_results
+        )
+
     def drive_get_file(self, *, file_id: str) -> dict[str, Any]:
         self._require_read("drive", "drive_get_file")
         return self.drive.get_file(file_id=file_id)

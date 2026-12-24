@@ -43,7 +43,9 @@ class ConversationRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_conversation(self, title: str | None = None) -> dict[str, Any]:
+    def create_conversation(
+        self, title: str | None = None, *, space_id: str | None = None
+    ) -> dict[str, Any]:
         conversation_id = str(uuid4())
         now = utc_now_iso()
         clean_title = (title or "").strip()[:200] or "New conversation"
@@ -51,15 +53,17 @@ class ConversationRepository:
             with conn:
                 conn.execute(
                     """
-                    INSERT INTO conversations (id, title, created_at, updated_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO conversations
+                        (id, title, created_at, updated_at, space_id)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
-                    (conversation_id, clean_title, now, now),
+                    (conversation_id, clean_title, now, now, space_id),
                 )
         return {
             "id": conversation_id,
             "title": clean_title,
             "override_model_key": None,
+            "space_id": space_id,
             "created_at": now,
             "updated_at": now,
         }
@@ -68,7 +72,8 @@ class ConversationRepository:
         with self.database.connect() as conn:
             row = conn.execute(
                 """
-                SELECT id, title, override_model_key, created_at, updated_at
+                SELECT id, title, override_model_key, space_id, created_at,
+                       updated_at
                 FROM conversations WHERE id = ?
                 """,
                 (conversation_id,),
@@ -76,19 +81,51 @@ class ConversationRepository:
         return _row_to_dict(row)
 
     def list_conversations(
-        self, *, limit: int = 50, offset: int = 0
+        self, *, limit: int = 50, offset: int = 0, space_id: str | None = None
     ) -> list[dict[str, Any]]:
         with self.database.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, title, override_model_key, created_at, updated_at
-                FROM conversations
-                ORDER BY updated_at DESC, rowid DESC
-                LIMIT ? OFFSET ?
-                """,
-                (limit, offset),
-            ).fetchall()
+            if space_id is None:
+                rows = conn.execute(
+                    """
+                    SELECT id, title, override_model_key, space_id, created_at,
+                           updated_at
+                    FROM conversations
+                    ORDER BY updated_at DESC, rowid DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (limit, offset),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, title, override_model_key, space_id, created_at,
+                           updated_at
+                    FROM conversations
+                    WHERE space_id = ?
+                    ORDER BY updated_at DESC, rowid DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (space_id, limit, offset),
+                ).fetchall()
         return [dict(row) for row in rows]
+
+    def set_conversation_space(
+        self, conversation_id: str, space_id: str | None
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE conversations
+                    SET space_id = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (space_id, now, conversation_id),
+                )
+                if cursor.rowcount == 0:
+                    return None
+        return self.get_conversation(conversation_id)
 
     def set_conversation_override(
         self, conversation_id: str, model_key: str | None

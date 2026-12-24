@@ -23,6 +23,7 @@ interface MobileTabBarProps {
   onShowResearch: () => void;
   onShowFiles: () => void;
   onShowGoogle: () => void;
+  onShowWorkspace: () => void;
   onShowMemory: () => void;
   onShowIntelligence: () => void;
   onShowSystem: () => void;
@@ -59,6 +60,7 @@ const MORE_ITEMS: Array<{
 }> = [
   { view: 'files', label: 'Files', hint: 'Documents', icon: <FilesIcon size={19} /> },
   { view: 'google', label: 'Google', hint: 'Integrations', icon: <GoogleIcon size={19} /> },
+  { view: 'workspace', label: 'Workspace', hint: 'Spaces and capture', icon: <FilesIcon size={19} /> },
   { view: 'memory', label: 'Memory', hint: 'Long-term memory', icon: <MemoryIcon size={19} /> },
   { view: 'intelligence', label: 'Intelligence', hint: 'Models and routing', icon: <SparkIcon size={19} /> },
   { view: 'system', label: 'System', hint: 'Monitoring', icon: <SystemIcon size={19} /> },
@@ -72,6 +74,7 @@ export function MobileTabBar({
   onShowResearch,
   onShowFiles,
   onShowGoogle,
+  onShowWorkspace,
   onShowMemory,
   onShowIntelligence,
   onShowSystem,
@@ -105,6 +108,9 @@ export function MobileTabBar({
         break;
       case 'google':
         onShowGoogle();
+        break;
+      case 'workspace':
+        onShowWorkspace();
         break;
       case 'memory':
         onShowMemory();

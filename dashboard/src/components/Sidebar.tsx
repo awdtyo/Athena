@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { DashboardMode, Conversation, ReadyResponse } from '../api/types';
+import type { DashboardMode, Conversation, ReadyResponse, Space } from '../api/types';
 import type {
   ConnectionStatus,
   DashboardView,
@@ -34,6 +34,8 @@ interface SidebarProps {
   error: string | null;
   activeView: DashboardView;
   activeConversationId: string | null;
+  spaces: Space[];
+  activeSpaceId: string | null;
   isLoggingOut: boolean;
   logoutError: string | null;
   onSelect: (conversationId: string) => void;
@@ -44,6 +46,8 @@ interface SidebarProps {
   onShowResearch: () => void;
   onShowFiles: () => void;
   onShowGoogle: () => void;
+  onShowWorkspace: () => void;
+  onSelectSpace: (spaceId: string | null) => void;
   onShowIntelligence: () => void;
   onShowMemory: () => void;
   onShowSystem: () => void;
@@ -116,6 +120,8 @@ export function Sidebar({
   error,
   activeView,
   activeConversationId,
+  spaces,
+  activeSpaceId,
   isLoggingOut,
   logoutError,
   onSelect,
@@ -126,6 +132,8 @@ export function Sidebar({
   onShowResearch,
   onShowFiles,
   onShowGoogle,
+  onShowWorkspace,
+  onSelectSpace,
   onShowIntelligence,
   onShowMemory,
   onShowSystem,
@@ -185,6 +193,15 @@ export function Sidebar({
         >
           <ConversationIcon size={16} />
           <span>Chat</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'workspace' ? 'is-active' : ''}`}
+          onClick={onShowWorkspace}
+          aria-current={activeView === 'workspace' ? 'page' : undefined}
+        >
+          <FilesIcon size={16} />
+          <span>Workspace</span>
         </button>
         <button
           type="button"
@@ -255,6 +272,24 @@ export function Sidebar({
         <PlusIcon size={17} />
         <span>New conversation</span>
       </button>
+
+      {spaces.length > 0 && (
+        <label className="sidebar-space-select">
+          <span>Active space</span>
+          <select
+            value={activeSpaceId ?? ''}
+            onChange={(event) => onSelectSpace(event.target.value || null)}
+            aria-label="Active space"
+          >
+            <option value="">Global only (no space)</option>
+            {spaces.map((space) => (
+              <option key={space.id} value={space.id}>
+                {space.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       <button
         type="button"

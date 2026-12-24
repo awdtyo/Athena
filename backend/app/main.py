@@ -18,6 +18,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from backend import __version__
 from backend.app.config import Settings
 from backend.app.custom_provider import CustomProviderStore
+from backend.app.briefings import BriefingRepository, BriefingScheduler, BriefingService
+from backend.app.capture import CaptureRepository, CaptureScheduler, CaptureService
 from backend.app.chat_jobs import ChatJobManager
 from backend.app.chat_jobs_repository import ChatJobRepository
 from backend.app.chat_tools_repository import ChatToolCallsRepository
@@ -33,6 +35,7 @@ from backend.app.logging_config import (
     register_secret,
     request_id_var,
 )
+from backend.app.images import ImageStore
 from backend.app.identity import (
     IdentityConfigError,
     load_identity_config,
@@ -49,11 +52,16 @@ from backend.app.repositories import (
     ConversationRepository,
     SessionRepository,
 )
+from backend.app.spaces import SpaceRepository, SpaceService
 from backend.app.research import ResearchService
 from backend.app.research_repository import ResearchRepository
 from backend.app.routes import (
     auth,
+    briefings,
+    capture,
     conversations,
+    images,
+    spaces,
     ux,
     files,
     google,
@@ -135,7 +143,12 @@ def create_app(
         session_repository.delete_expired_sessions()
         routing_repository = RoutingRepository(database)
         memory_repository = MemoryRepository(database)
+        space_service = SpaceService(SpaceRepository(database))
         app.state.db = database
+        app.state.spaces = space_service
+        app.state.images = ImageStore(
+            ttl_seconds=settings.image_ttl_seconds
+        )
         app.state.conversations = conversation_repository
         app.state.chat_jobs_repo = chat_jobs_repository
         app.state.sessions = session_repository
@@ -207,6 +220,9 @@ def create_app(
             memory_service=app.state.memory_service,
             identity_prompt=app.state.identity_prompt,
         )
+        app.state.conversation_turns.space_service = space_service
+        app.state.conversation_turns.ui_state_repo = chat_jobs_repository
+        app.state.conversation_turns.image_store = app.state.images
         chat_jobs_manager = ChatJobManager(
             settings=settings,
             service=app.state.conversation_turns,
@@ -300,6 +316,35 @@ def create_app(
         app.state.google_repo = google_repository
         app.state.google = google_service
 
+        capture_service = CaptureService(
+            settings=settings,
+            repository=CaptureRepository(database),
+            google_service=google_service,
+            model_router=app.state.model_router,
+            app_settings=app.state.app_settings,
+        )
+        app.state.capture = capture_service
+        capture_scheduler = CaptureScheduler(
+            capture_service,
+            interval_seconds=settings.capture_poll_interval_seconds,
+            enabled=settings.scheduler_enabled,
+        )
+        app.state.capture_scheduler = capture_scheduler
+
+        briefing_service = BriefingService(
+            settings=settings,
+            repository=BriefingRepository(database),
+            productivity=productivity_service,
+            google_service=google_service,
+        )
+        app.state.briefings = briefing_service
+        briefing_scheduler = BriefingScheduler(
+            briefing_service,
+            interval_seconds=settings.scheduler_interval_seconds,
+            enabled=settings.scheduler_enabled and settings.briefing_enabled,
+        )
+        app.state.briefing_scheduler = briefing_scheduler
+
         approvals_repository = ToolApprovalsRepository(database)
         tool_context = ToolContext(
             productivity=productivity_service,
@@ -362,6 +407,8 @@ def create_app(
             },
         )
         await reminder_scheduler.start()
+        await capture_scheduler.start()
+        await briefing_scheduler.start()
         try:
             yield
         finally:
@@ -379,6 +426,22 @@ def create_app(
                     "scheduler_shutdown_failed",
                     extra={"fields": {"error_type": type(exc).__name__}},
                 )
+            for scheduler_name, scheduler in (
+                ("capture", capture_scheduler),
+                ("briefing", briefing_scheduler),
+            ):
+                try:
+                    await scheduler.stop()
+                except Exception as exc:
+                    logger.error(
+                        "scheduler_shutdown_failed",
+                        extra={
+                            "fields": {
+                                "scheduler": scheduler_name,
+                                "error_type": type(exc).__name__,
+                            }
+                        },
+                    )
             logger.info("shutdown_complete")
 
     docs_enabled = settings.environment != "production"
@@ -471,6 +534,10 @@ def create_app(
     app.include_router(conversations.router)
     app.include_router(ui_state.router)
     app.include_router(ux.router)
+    app.include_router(spaces.router)
+    app.include_router(capture.router)
+    app.include_router(images.router)
+    app.include_router(briefings.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)
