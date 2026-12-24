@@ -83,10 +83,12 @@ import type {
   ModelHealth,
   ModelInfo,
   ModelTestResult,
+  ProviderTestResult,
   NotificationListOptions,
   NotificationListResponse,
   NotificationReadAllResponse,
   PermissionSummary,
+  PreferencesResponse,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -119,10 +121,17 @@ import type {
   ResearchSynthesisResponse,
   RoutingMode,
   RoutingModeState,
+  SearchCacheClearResponse,
+  SearchCacheStats,
   SearchCircuitState,
   SearchProviderUsage,
   SearchUsageResponse,
   SessionResponse,
+  SettingsOverviewResponse,
+  SetupChecklist,
+  StyleNotesResponse,
+  UserPreferences,
+  ChecklistResponse,
   Space,
   SpaceInput,
   StreamMessageOptions,
@@ -431,6 +440,72 @@ function isModelTestResult(value: unknown): value is ModelTestResult {
     isString(value.sample) &&
     isString(value.quota) &&
     isModelHealth(value.health)
+  );
+}
+
+function isProviderTestResult(value: unknown): value is ProviderTestResult {
+  return (
+    isRecord(value) &&
+    !('sample' in value) &&
+    isString(value.model_key) &&
+    typeof value.ok === 'boolean' &&
+    isNullableString(value.code) &&
+    isString(value.message) &&
+    typeof value.latency_ms === 'number' &&
+    isFiniteNumber(value.latency_ms) &&
+    isString(value.quota) &&
+    isModelHealth(value.health)
+  );
+}
+
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isFinite(value) && value >= 0
+  );
+}
+
+function isUserPreferences(value: unknown): value is UserPreferences {
+  return (
+    isRecord(value) &&
+    (value.default_view === 'today' || value.default_view === 'chat') &&
+    typeof value.compact_mode === 'boolean'
+  );
+}
+
+function isSearchCacheStats(value: unknown): value is SearchCacheStats {
+  return (
+    isRecord(value) &&
+    isNonNegativeFiniteNumber(value.entries) &&
+    isNonNegativeFiniteNumber(value.size_chars) &&
+    isNonNegativeFiniteNumber(value.hits)
+  );
+}
+
+function isSetupChecklist(value: unknown): value is SetupChecklist {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.items) &&
+    value.items.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.id) &&
+        isString(item.label) &&
+        typeof item.complete === 'boolean' &&
+        typeof item.optional === 'boolean',
+    ) &&
+    typeof value.dismissed === 'boolean'
+  );
+}
+
+function isSettingsOverviewResponse(
+  value: unknown,
+): value is SettingsOverviewResponse {
+  return (
+    isRecord(value) &&
+    isUserPreferences(value.preferences) &&
+    isStringArray(value.style_notes) &&
+    isSetupChecklist(value.checklist) &&
+    isSearchCacheStats(value.search_cache)
   );
 }
 
@@ -4266,6 +4341,156 @@ export class LiveAthenaApi implements AthenaApi {
     }
     const payload = await this.readJson(response);
     if (!isActivityUndoResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getSettingsOverview(
+    options: RequestOptions = {},
+  ): Promise<SettingsOverviewResponse> {
+    const response = await this.fetchRaw('/settings/overview', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isSettingsOverviewResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async updatePreferences(
+    preferences: UserPreferences,
+    options: RequestOptions = {},
+  ): Promise<PreferencesResponse> {
+    const response = await this.fetchRaw('/settings/preferences', {
+      method: 'PUT',
+      body: {
+        default_view: preferences.default_view,
+        compact_mode: preferences.compact_mode,
+      },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isUserPreferences(payload.preferences)) {
+      throw invalidResponse();
+    }
+    return payload as unknown as PreferencesResponse;
+  }
+
+  async getStyleNotes(
+    options: RequestOptions = {},
+  ): Promise<StyleNotesResponse> {
+    const response = await this.fetchRaw('/style-notes', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isStringArray(payload.notes)) {
+      throw invalidResponse();
+    }
+    return { notes: payload.notes };
+  }
+
+  async saveStyleNotes(
+    notes: string[],
+    options: RequestOptions = {},
+  ): Promise<StyleNotesResponse> {
+    const response = await this.fetchRaw('/style-notes', {
+      method: 'PUT',
+      body: { notes },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isStringArray(payload.notes)) {
+      throw invalidResponse();
+    }
+    return { notes: payload.notes };
+  }
+
+  async dismissChecklist(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    const response = await this.fetchRaw('/settings/checklist/dismiss', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isSetupChecklist(payload.checklist)) {
+      throw invalidResponse();
+    }
+    return payload as unknown as ChecklistResponse;
+  }
+
+  async restoreChecklist(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    const response = await this.fetchRaw('/settings/checklist/restore', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isSetupChecklist(payload.checklist)) {
+      throw invalidResponse();
+    }
+    return payload as unknown as ChecklistResponse;
+  }
+
+  async clearSearchCache(
+    options: RequestOptions = {},
+  ): Promise<SearchCacheClearResponse> {
+    const response = await this.fetchRaw('/settings/search-cache/clear', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !isNonNegativeFiniteNumber(payload.cleared) ||
+      !isSearchCacheStats(payload.cache)
+    ) {
+      throw invalidResponse();
+    }
+    return {
+      cleared: payload.cleared,
+      cache: payload.cache,
+    };
+  }
+
+  async testProviderFromSettings(
+    modelKey: string,
+    options: RequestOptions = {},
+  ): Promise<ProviderTestResult> {
+    const response = await this.fetchRaw('/settings/provider-test', {
+      method: 'POST',
+      body: { model_key: modelKey },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isProviderTestResult(payload)) {
       throw invalidResponse();
     }
     return payload;

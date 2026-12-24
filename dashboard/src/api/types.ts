@@ -344,6 +344,65 @@ export interface ModelTestResult {
   health: ModelHealth;
 }
 
+export interface ProviderTestResult {
+  model_key: string;
+  ok: boolean;
+  code: string | null;
+  message: string;
+  latency_ms: number;
+  quota: string;
+  health: ModelHealth;
+}
+
+export type DefaultView = 'today' | 'chat';
+
+export interface UserPreferences {
+  default_view: DefaultView;
+  compact_mode: boolean;
+}
+
+export interface SetupChecklistItem {
+  id: string;
+  label: string;
+  complete: boolean;
+  optional: boolean;
+}
+
+export interface SetupChecklist {
+  items: SetupChecklistItem[];
+  dismissed: boolean;
+}
+
+export interface SearchCacheStats {
+  entries: number;
+  size_chars: number;
+  hits: number;
+}
+
+export interface SettingsOverviewResponse {
+  preferences: UserPreferences;
+  style_notes: string[];
+  checklist: SetupChecklist;
+  search_cache: SearchCacheStats;
+}
+
+export interface PreferencesResponse {
+  preferences: UserPreferences;
+}
+
+export interface ChecklistResponse {
+  checklist: SetupChecklist;
+}
+
+export interface StyleNotesResponse {
+  notes: string[];
+}
+
+export interface SearchCacheClearResponse {
+  cleared: number;
+  cache: SearchCacheStats;
+}
+
 export interface CustomProviderInfo {
   configured: boolean;
   provider_id: string;
@@ -2028,6 +2087,27 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<ActivityUndoResponse>;
   getPermissions?(options?: RequestOptions): Promise<PermissionSummary>;
+  getSettingsOverview?(
+    options?: RequestOptions,
+  ): Promise<SettingsOverviewResponse>;
+  updatePreferences?(
+    preferences: UserPreferences,
+    options?: RequestOptions,
+  ): Promise<PreferencesResponse>;
+  getStyleNotes?(options?: RequestOptions): Promise<StyleNotesResponse>;
+  saveStyleNotes?(
+    notes: string[],
+    options?: RequestOptions,
+  ): Promise<StyleNotesResponse>;
+  dismissChecklist?(options?: RequestOptions): Promise<ChecklistResponse>;
+  restoreChecklist?(options?: RequestOptions): Promise<ChecklistResponse>;
+  clearSearchCache?(
+    options?: RequestOptions,
+  ): Promise<SearchCacheClearResponse>;
+  testProviderFromSettings?(
+    modelKey: string,
+    options?: RequestOptions,
+  ): Promise<ProviderTestResult>;
   addTrustRule?(
     toolName: string,
     options?: RequestOptions,

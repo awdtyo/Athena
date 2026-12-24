@@ -20,6 +20,7 @@ import { getApiOriginWarning } from './config';
 import { useAthenaApp } from './hooks/useAthenaApp';
 import { useTheme } from './hooks/useTheme';
 import type { SmartInputTarget } from './lib/smartInput';
+import { conversationApprovals } from './lib/approvals';
 
 const TodayPage = lazy(() =>
   import('./components/TodayPage').then((module) => ({
@@ -69,6 +70,11 @@ const MemoryPage = lazy(() =>
 const PermissionsPage = lazy(() =>
   import('./components/PermissionsPage').then((module) => ({
     default: module.PermissionsPage,
+  })),
+);
+const SettingsPage = lazy(() =>
+  import('./components/SettingsPage').then((module) => ({
+    default: module.SettingsPage,
   })),
 );
 const StyleguidePage = lazy(() =>
@@ -195,6 +201,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isWorkspace = app.activeView === 'workspace';
   const isSystem = app.activeView === 'system';
   const isPermissions = app.activeView === 'permissions';
+  const isSettings = app.activeView === 'settings';
   const isConversation =
     !styleguideOpen &&
     !isToday &&
@@ -207,6 +214,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
     !isWorkspace &&
     !isSystem &&
     !isPermissions &&
+    !isSettings &&
     app.activeConversationId !== null;
   const title = styleguideOpen
     ? 'Styleguide'
@@ -230,6 +238,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 ? 'System'
                 : isPermissions
                 ? 'Permissions'
+                : isSettings
+                ? 'Settings'
                 : isConversation
                   ? (app.activeConversation?.title ?? 'Conversation')
                   : 'New conversation';
@@ -255,6 +265,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 ? 'Monitoring and reliability'
                 : isPermissions
                 ? 'Trust and control'
+                : isSettings
+                ? 'Preferences and maintenance'
                 : isConversation
                   ? 'Conversation'
                   : 'Chat';
@@ -295,7 +307,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
   };
 
   return (
-    <div className={`app-shell ${app.sidebarOpen ? 'sidebar-open' : ''}`}>
+    <div
+      className={`app-shell ${app.sidebarOpen ? 'sidebar-open' : ''} ${
+        app.settingsPreferences.compact_mode ? 'app-shell--compact' : ''
+      }`}
+    >
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
@@ -330,6 +346,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onShowMemory={app.showMemory}
         onShowSystem={app.showSystem}
         onShowPermissions={app.showPermissions}
+        onShowSettings={app.showSettings}
         onRetry={app.retryConversations}
         onClose={app.closeSidebar}
         onLogout={() => {
@@ -690,6 +707,59 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onDisconnectGoogle={app.disconnectGoogle}
               onOpenGoogle={app.showGoogle}
             />
+          ) : isSettings ? (
+            <SettingsPage
+              key={`${app.settingsPreferences.default_view}-${
+                app.settingsPreferences.compact_mode ? 'compact' : 'comfortable'
+              }-${JSON.stringify(app.styleNotes)}`}
+              mode={app.mode}
+              settingsSupported={app.settingsSupported}
+              preferences={app.settingsPreferences}
+              status={app.settingsStatus}
+              error={app.settingsError}
+              preferencesBusy={app.preferencesBusy}
+              preferencesError={app.preferencesError}
+              styleNotes={app.styleNotes}
+              styleNotesBusy={app.styleNotesBusy}
+              styleNotesError={app.styleNotesError}
+              checklist={app.checklist}
+              checklistBusy={app.checklistBusy}
+              checklistError={app.checklistError}
+              searchCache={app.searchCache}
+              isClearingSearchCache={app.isClearingSearchCache}
+              maintenanceError={app.maintenanceError}
+              maintenanceNotice={app.maintenanceNotice}
+              devices={app.devices}
+              devicesStatus={app.devicesStatus}
+              devicesError={app.devicesError}
+              devicesActionError={app.devicesActionError}
+              deviceBusyId={app.deviceBusyId}
+              isRevokingOtherDevices={app.isRevokingOtherDevices}
+              models={app.intelligence?.registry.models ?? []}
+              providerTestStates={app.providerTestStates}
+              googleConnected={
+                app.googleStatusInfo?.connected ??
+                app.permissions?.google.connected ??
+                false
+              }
+              onRefresh={app.refreshSettings}
+              onRefreshDevices={() => {
+                void app.refreshDevices();
+              }}
+              onSavePreferences={app.savePreferences}
+              onSaveStyleNotes={app.saveStyleNotes}
+              onDismissChecklist={app.dismissChecklist}
+              onRestoreChecklist={app.restoreChecklist}
+              onClearSearchCache={app.clearSearchCache}
+              onRenameDevice={app.renameDevice}
+              onRevokeDevice={app.revokeDevice}
+              onRevokeOtherDevices={app.revokeOtherDevices}
+              onTestProvider={app.runProviderTestFromSettings}
+              onOpenGoogle={app.showGoogle}
+              onOpenPermissions={app.showPermissions}
+              onOpenIntelligence={app.showIntelligence}
+              onClearMaintenanceNotice={app.clearMaintenanceNotice}
+            />
           ) : isGoogle ? (
             <GooglePage
               statusInfo={app.googleStatusInfo}
@@ -800,7 +870,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
               voice={voiceProps}
               toolsEnabled={app.toolsEnabled}
               onToggleTools={app.toggleToolsEnabled}
-              toolApprovals={app.toolApprovals}
+              toolApprovals={conversationApprovals(
+                app.toolApprovals,
+                app.messages,
+                app.activeConversationId,
+              )}
               approvalBusyId={app.approvalBusyId}
               approvalActionError={app.approvalActionError}
               onApproveApproval={(approvalId) => {
@@ -856,7 +930,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               voice={voiceProps}
               toolsEnabled={app.toolsEnabled}
               onToggleTools={app.toggleToolsEnabled}
-              toolApprovals={app.toolApprovals}
+              toolApprovals={[]}
               approvalBusyId={app.approvalBusyId}
               approvalActionError={app.approvalActionError}
               onApproveApproval={(approvalId) => {
@@ -908,6 +982,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
           onShowIntelligence={app.showIntelligence}
           onShowSystem={app.showSystem}
           onShowPermissions={app.showPermissions}
+          onShowSettings={app.showSettings}
         />
 
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -985,6 +1060,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
               break;
             case 'permissions':
               app.showPermissions();
+              break;
+            case 'settings':
+              app.showSettings();
               break;
           }
         }}

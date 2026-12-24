@@ -10,6 +10,7 @@ import {
   MemoryIcon,
   MoreIcon,
   ResearchIcon,
+  SettingsIcon,
   ShieldIcon,
   SparkIcon,
   SystemIcon,
@@ -29,6 +30,7 @@ interface MobileTabBarProps {
   onShowIntelligence: () => void;
   onShowSystem: () => void;
   onShowPermissions: () => void;
+  onShowSettings: () => void;
 }
 
 interface TabButtonProps {
@@ -66,6 +68,7 @@ const MORE_ITEMS: Array<{
   { view: 'memory', label: 'Memory', hint: 'Long-term memory', icon: <MemoryIcon size={19} /> },
   { view: 'intelligence', label: 'Intelligence', hint: 'Models and routing', icon: <SparkIcon size={19} /> },
   { view: 'permissions', label: 'Permissions', hint: 'Trust and connections', icon: <ShieldIcon size={19} /> },
+  { view: 'settings', label: 'Settings', hint: 'Preferences and maintenance', icon: <SettingsIcon size={19} /> },
   { view: 'system', label: 'System', hint: 'Monitoring', icon: <SystemIcon size={19} /> },
 ];
 
@@ -82,6 +85,7 @@ export function MobileTabBar({
   onShowIntelligence,
   onShowSystem,
   onShowPermissions,
+  onShowSettings,
 }: MobileTabBarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -124,6 +128,9 @@ export function MobileTabBar({
         break;
       case 'permissions':
         onShowPermissions();
+        break;
+      case 'settings':
+        onShowSettings();
         break;
       case 'system':
         onShowSystem();

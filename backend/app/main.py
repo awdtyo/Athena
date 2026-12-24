@@ -71,6 +71,7 @@ from backend.app.routes import (
     conversations,
     images,
     permissions,
+    settings as settings_router,
     spaces,
     ux,
     files,
@@ -94,6 +95,7 @@ from backend.app.search_repository import SearchRepository
 from backend.app.storage_guard import StorageMountError, ensure_storage_ready
 from backend.app.system_monitor import SystemMonitor
 from backend.app.tool_policy import ToolPolicyError, load_tool_policy
+from backend.app.user_settings import ProviderTestLimiter
 from backend.app.tools import ToolContext, ToolRegistry, ToolService
 from backend.app.tools_repository import (
     ToolApprovalsRepository,
@@ -519,6 +521,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.login_throttle = LoginThrottle()
+    app.state.provider_test_limiter = ProviderTestLimiter()
     app.state.custom_provider_transport = custom_provider_transport
 
     app.add_middleware(
@@ -605,6 +608,7 @@ def create_app(
     app.include_router(notifications.router)
     app.include_router(activity.router)
     app.include_router(permissions.router)
+    app.include_router(settings_router.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)

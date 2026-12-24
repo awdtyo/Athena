@@ -88,6 +88,9 @@ import type {
   ReminderListOptions,
   ReminderListResponse,
   RequestOptions,
+  ProviderTestResult,
+  PreferencesResponse,
+  ChecklistResponse,
   ResearchAskInput,
   ResearchAskOptions,
   ResearchReadResponse,
@@ -110,8 +113,14 @@ import type {
   RevokeOtherDevicesResponse,
   RoutingMode,
   RoutingModeState,
+  SearchCacheClearResponse,
+  SearchCacheStats,
   SearchProviderUsage,
   SearchUsageResponse,
+  SettingsOverviewResponse,
+  SetupChecklist,
+  StyleNotesResponse,
+  UserPreferences,
   SessionResponse,
   Space,
   SpaceInput,
@@ -1075,6 +1084,18 @@ export class MockAthenaApi implements AthenaApi {
   private readonly activityUndoers = new Map<string, () => void>();
   private activitySequence = 0;
   private readonly trustedTools = new Set<string>();
+  private preferences: UserPreferences = {
+    default_view: 'today',
+    compact_mode: false,
+  };
+  private styleNotes: string[] = [];
+  private checklistDismissed = false;
+  private searchCacheStats: SearchCacheStats = {
+    entries: 2,
+    size_chars: 420,
+    hits: 1,
+  };
+  private readonly providerTestLast = new Map<string, number>();
 
   constructor(options: MockAthenaApiOptions = {}) {
     this.latencyMs = options.latencyMs ?? 140;
@@ -5959,6 +5980,193 @@ export class MockAthenaApi implements AthenaApi {
     entry.undo_state = 'used';
     entry.undone_at = now;
     return { activity: { ...entry } };
+  }
+
+  private mockChecklist(): SetupChecklist {
+    return {
+      items: [
+        {
+          id: 'auth',
+          label: 'Password sign-in',
+          complete: true,
+          optional: false,
+        },
+        {
+          id: 'provider',
+          label: 'LLM provider',
+          complete: true,
+          optional: false,
+        },
+        {
+          id: 'search',
+          label: 'Web search',
+          complete: false,
+          optional: true,
+        },
+        {
+          id: 'style_notes',
+          label: 'Answer style notes',
+          complete: this.styleNotes.length > 0,
+          optional: true,
+        },
+        {
+          id: 'google',
+          label: 'Google account',
+          complete: this.googleConnected,
+          optional: true,
+        },
+        {
+          id: 'telegram',
+          label: 'Telegram notifications',
+          complete: false,
+          optional: true,
+        },
+      ],
+      dismissed: this.checklistDismissed,
+    };
+  }
+
+  async getSettingsOverview(
+    options: RequestOptions = {},
+  ): Promise<SettingsOverviewResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      preferences: { ...this.preferences },
+      style_notes: [...this.styleNotes],
+      checklist: this.mockChecklist(),
+      search_cache: { ...this.searchCacheStats },
+    };
+  }
+
+  async updatePreferences(
+    preferences: UserPreferences,
+    options: RequestOptions = {},
+  ): Promise<PreferencesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (
+      (preferences.default_view !== 'today' &&
+        preferences.default_view !== 'chat') ||
+      typeof preferences.compact_mode !== 'boolean'
+    ) {
+      throw mockError(
+        422,
+        'validation_error',
+        'Preferences are invalid.',
+      );
+    }
+    this.preferences = {
+      default_view: preferences.default_view,
+      compact_mode: preferences.compact_mode,
+    };
+    return { preferences: { ...this.preferences } };
+  }
+
+  private validateMockStyleNotes(notes: string[]): string[] {
+    const cleaned: string[] = [];
+    for (const item of notes) {
+      if (typeof item !== 'string') {
+        throw mockError(422, 'invalid_style_note', 'Style notes must be short strings.');
+      }
+      const text = item.trim().split(/\s+/).join(' ');
+      if (!text) {
+        continue;
+      }
+      if (text.length > 200) {
+        throw mockError(
+          422,
+          'invalid_style_note',
+          'Style notes must be at most 200 characters.',
+        );
+      }
+      cleaned.push(text);
+    }
+    if (cleaned.length > 20) {
+      throw mockError(422, 'invalid_style_note', 'At most 20 style notes are allowed.');
+    }
+    if (cleaned.some((note) => /\b(system prompt|jailbreak|developer mode)\b/i.test(note))) {
+      throw mockError(
+        422,
+        'invalid_style_note',
+        'Style notes cannot change truthfulness or safety rules.',
+      );
+    }
+    return cleaned;
+  }
+
+  async getStyleNotes(
+    options: RequestOptions = {},
+  ): Promise<StyleNotesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return { notes: [...this.styleNotes] };
+  }
+
+  async saveStyleNotes(
+    notes: string[],
+    options: RequestOptions = {},
+  ): Promise<StyleNotesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const cleaned = this.validateMockStyleNotes(notes);
+    const previous = [...this.styleNotes];
+    this.styleNotes = cleaned;
+    if (previous.join('\n') !== cleaned.join('\n')) {
+      this.recordMockActivity(
+        'settings',
+        'updated',
+        'style_notes',
+        null,
+        'Updated answer style notes.',
+        () => {
+          this.styleNotes = previous;
+        },
+      );
+    }
+    return { notes: [...this.styleNotes] };
+  }
+
+  async dismissChecklist(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.checklistDismissed = true;
+    return { checklist: this.mockChecklist() };
+  }
+
+  async restoreChecklist(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.checklistDismissed = false;
+    return { checklist: this.mockChecklist() };
+  }
+
+  async clearSearchCache(
+    options: RequestOptions = {},
+  ): Promise<SearchCacheClearResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const cleared = this.searchCacheStats.entries;
+    this.searchCacheStats = { entries: 0, size_chars: 0, hits: 0 };
+    return {
+      cleared,
+      cache: { ...this.searchCacheStats },
+    };
+  }
+
+  async testProviderFromSettings(
+    modelKey: string,
+    options: RequestOptions = {},
+  ): Promise<ProviderTestResult> {
+    const nowMs = this.now().getTime();
+    const last = this.providerTestLast.get(modelKey);
+    if (last !== undefined && nowMs - last < 60_000) {
+      throw mockError(
+        429,
+        'rate_limited',
+        'Provider test is rate limited. Try again shortly.',
+      );
+    }
+    this.providerTestLast.set(modelKey, nowMs);
+    const { sample: _sample, ...result } = await this.testModel(modelKey, options);
+    return result;
   }
 
   async getPermissions(options: RequestOptions = {}): Promise<PermissionSummary> {

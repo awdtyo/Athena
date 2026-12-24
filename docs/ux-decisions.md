@@ -61,6 +61,10 @@ Short decision log for branch `ux/seamless`. Each decision favours zero budget, 
 
 ## Phase 7
 - **Settings:** non-secret preferences + style notes + devices in-app; secrets stay in `.env`. Provider test buttons are server-side with a 1/minute-per-target limit and safe reasons. First-run checklist computed from real state, dismissible/restorable. System fix actions limited to safe ones (reconnect Google link, clear search cache, retest provider, backup only if an endpoint exists); no restarts.
+- **Preferences storage:** `ui_preferences` and `first_run_checklist_dismissed` live in `app_settings`; defaults apply if stored JSON is invalid. Preferences use the dedicated `/settings/preferences` route (strict booleans, no extra fields) instead of `/ui/state`, which remains handoff-only.
+- **Provider test privacy:** the limiter runs before outbound calls using a monotonic clock and lock; the response contains only status, safe reason, latency, quota and health — never generated text. The live dashboard validator rejects any payload with a `sample` field, and the existing intelligence test endpoint is untouched.
+- **Dashboard settings UX:** form local state is reset by a `key` remount rather than prop-sync effects (satisfies `react-hooks/set-state-in-effect`). Saved default view applies once after settings are ready only if the user has not explicitly navigated or restored a conversation (preserves `?view=` handoffs). Device revoke of the current device clears workspace state, returns to sign-in and shows a session notice.
+- **No new dependencies:** backend uses stdlib + existing FastAPI/httpx/pydantic; dashboard keeps only `athena.theme` in localStorage.
 
 ## Phase 8
 - Docs updated, end-to-end script added, full gate run. Android share/install, Telegram bot and notification buttons remain manual device checks.

@@ -14,6 +14,7 @@ import {
   PlusIcon,
   ResearchIcon,
   SearchIcon,
+  SettingsIcon,
   ShieldIcon,
   SparkIcon,
   SunIcon,
@@ -61,6 +62,7 @@ const PAGE_COMMANDS: Array<{
   { view: 'memory', label: 'Memory', hint: 'Long-term memory', keywords: 'remember notes', icon: <MemoryIcon size={16} /> },
   { view: 'intelligence', label: 'Intelligence', hint: 'Models and routing', keywords: 'model provider routing', icon: <SparkIcon size={16} /> },
   { view: 'permissions', label: 'Permissions', hint: 'Trust and connections', keywords: 'trust tools connections access secrets providers', icon: <ShieldIcon size={16} /> },
+  { view: 'settings', label: 'Settings', hint: 'Preferences, devices and maintenance', keywords: 'preferences devices compact default view style notes checklist cache provider test maintenance', icon: <SettingsIcon size={16} /> },
   { view: 'system', label: 'System', hint: 'Monitoring', keywords: 'status health host', icon: <SystemIcon size={16} /> },
 ];
 

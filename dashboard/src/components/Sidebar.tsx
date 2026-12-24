@@ -19,6 +19,7 @@ import {
   PlusIcon,
   SearchIcon,
   ResearchIcon,
+  SettingsIcon,
   ShieldIcon,
   SparkIcon,
   SystemIcon,
@@ -53,6 +54,7 @@ interface SidebarProps {
   onShowMemory: () => void;
   onShowSystem: () => void;
   onShowPermissions: () => void;
+  onShowSettings: () => void;
   onRetry: () => void;
   onClose: () => void;
   onLogout: () => void;
@@ -140,6 +142,7 @@ export function Sidebar({
   onShowMemory,
   onShowSystem,
   onShowPermissions,
+  onShowSettings,
   onRetry,
   onClose,
   onLogout,
@@ -268,6 +271,15 @@ export function Sidebar({
         >
           <ShieldIcon size={16} />
           <span>Permissions</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'settings' ? 'is-active' : ''}`}
+          onClick={onShowSettings}
+          aria-current={activeView === 'settings' ? 'page' : undefined}
+        >
+          <SettingsIcon size={16} />
+          <span>Settings</span>
         </button>
         <button
           type="button"

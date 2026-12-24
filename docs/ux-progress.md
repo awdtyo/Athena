@@ -133,6 +133,19 @@ Dashboard:
 - Tests: `dashboard/src/api/uxPhase6Api.test.ts` (live parsing/validation, mock offline activity/undo/trust/context/permissions, 10 tests) and `dashboard/src/uxPhase6Trust.test.tsx` (permissions/trust/disconnect, undo toast + auto-dismiss, why-answer open/error/Escape/focus, 5 tests).
 - Checks: dashboard typecheck/lint/**249 tests**/build pass with Node 26.
 
-## Phase 7 — In-app settings and maintenance (pending)
+## Phase 7 — In-app settings and maintenance (complete)
+
+Backend:
+- `user_settings.py` stores non-secret `ui_preferences` (`default_view` today/chat, `compact_mode`) and `first_run_checklist_dismissed` in `app_settings`; invalid stored values fall back to defaults. The checklist is derived from real state: password sign-in and LLM provider required; web search, style notes, Google account and Telegram optional.
+- `ProviderTestLimiter` enforces one test per model per 60 s before outbound calls (`429 rate_limited` with `Retry-After`).
+- Routes under `/settings` (authenticated, cross-origin state changes rejected): `GET /overview` (preferences, style notes, checklist, search-cache stats), `PUT /preferences` (strict booleans, allowed view only), `POST /checklist/dismiss`, `POST /checklist/restore`, `POST /search-cache/clear` (409 when unavailable), `POST /provider-test` (`{model_key}`) returning a safe result `{model_key, ok, code, message, latency_ms, quota, health}` with no generated text/sample. Existing `/intelligence/models/{key}/test` unchanged.
+- Secrets stay in `.env`; nothing can read or edit them in-app. Tests: `backend/tests/test_ux_phase7.py` (6 tests). Full backend suite: **375 passed** (1 pre-existing warning).
+
+Dashboard:
+- Settings page reachable from sidebar, command palette and mobile navigation: default view and compact layout (`.app-shell--compact`), style-notes editor (one per line, trimmed, validation errors shown), first-run checklist with dismiss/restore and links, device management (rename, revoke with confirm, revoke others with confirm; revoking the current device signs out to login), provider tests (disabled models disabled, safe success/failure detail, rate-limit message, no sample text), and safe maintenance (Google link, search-cache stats with clear, environment-only secrets note).
+- Settings data loads from the server into hook state; only `athena.theme` remains in localStorage. The saved default view applies after settings load only when the user has not already navigated or restored a conversation.
+- Strict live validators reject malformed payloads and any provider-test payload containing `sample`; mock/demo mode mirrors all flows in memory, including the 60 s provider cooldown.
+- Tests: `dashboard/src/api/uxPhase7Api.test.ts` (6 tests) and `dashboard/src/uxPhase7Settings.test.tsx` (7 tests).
+- Checks: dashboard typecheck/lint/**264 tests**/build pass with Node 26; backend 375 passed.
 
 ## Phase 8 — Docs and end-to-end verification (pending)

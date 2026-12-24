@@ -4,6 +4,7 @@ import type {
   ActivityEntry,
   AthenaApi,
   AthenaNotification,
+  AuthDevice,
   Briefing,
   BriefingItem,
   CaptureSettings,
@@ -43,6 +44,10 @@ import type {
   MessageContext,
   ModelTestResult,
   PermissionSummary,
+  ProviderTestResult,
+  SearchCacheStats,
+  SetupChecklist,
+  UserPreferences,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ReadyResponse,
@@ -121,7 +126,8 @@ export type DashboardView =
   | 'google'
   | 'workspace'
   | 'system'
-  | 'permissions';
+  | 'permissions'
+  | 'settings';
 
 export interface MemoryFilters {
   query: string;
@@ -145,6 +151,12 @@ const EMPTY_TASK_FILTERS: TaskFilters = {
 export interface ModelTestState {
   status: 'testing' | 'success' | 'error';
   result?: ModelTestResult;
+  error?: string;
+}
+
+export interface ProviderTestState {
+  status: 'testing' | 'success' | 'error';
+  result?: ProviderTestResult;
   error?: string;
 }
 
@@ -255,7 +267,13 @@ function applyApprovalToMessages(
         return call;
       }
       changed = true;
-      return { ...call, approval_id: approval.id, approval };
+      const status =
+        approval.status === 'pending'
+          ? 'pending_approval'
+          : approval.status === 'executed'
+            ? 'executed'
+            : approval.status;
+      return { ...call, approval_id: approval.id, approval, status };
     });
     return changed ? { ...message, tool_calls: toolCalls } : message;
   });
@@ -531,6 +549,34 @@ export function useAthenaApp(api: AthenaApi) {
   const [trustBusyTool, setTrustBusyTool] = useState<string | null>(null);
   const [trustActionError, setTrustActionError] = useState<string | null>(null);
 
+  const [settingsPreferences, setSettingsPreferences] = useState<UserPreferences>({
+    default_view: 'today',
+    compact_mode: false,
+  });
+  const [settingsStatus, setSettingsStatus] = useState<LoadStatus>('idle');
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [preferencesBusy, setPreferencesBusy] = useState(false);
+  const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [styleNotes, setStyleNotes] = useState<string[]>([]);
+  const [styleNotesBusy, setStyleNotesBusy] = useState(false);
+  const [styleNotesError, setStyleNotesError] = useState<string | null>(null);
+  const [checklist, setChecklist] = useState<SetupChecklist | null>(null);
+  const [checklistBusy, setChecklistBusy] = useState(false);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [searchCache, setSearchCache] = useState<SearchCacheStats | null>(null);
+  const [isClearingSearchCache, setIsClearingSearchCache] = useState(false);
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
+  const [maintenanceNotice, setMaintenanceNotice] = useState<string | null>(null);
+  const [devices, setDevices] = useState<AuthDevice[]>([]);
+  const [devicesStatus, setDevicesStatus] = useState<LoadStatus>('idle');
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [devicesActionError, setDevicesActionError] = useState<string | null>(null);
+  const [deviceBusyId, setDeviceBusyId] = useState<string | null>(null);
+  const [isRevokingOtherDevices, setIsRevokingOtherDevices] = useState(false);
+  const [providerTestStates, setProviderTestStates] = useState<
+    Record<string, ProviderTestState>
+  >({});
+
   const [systemStatusInfo, setSystemStatusInfo] =
     useState<SystemStatusResponse | null>(null);
   const [systemLoadStatus, setSystemLoadStatus] = useState<LoadStatus>('idle');
@@ -596,6 +642,12 @@ export function useAthenaApp(api: AthenaApi) {
   const activityRequestRef = useRef(0);
   const lastActivityIdRef = useRef<string | null>(null);
   const permissionsRequestRef = useRef(0);
+  const settingsRequestRef = useRef(0);
+  const devicesRequestRef = useRef(0);
+  const defaultViewAppliedRef = useRef(false);
+  const navigatedRef = useRef(false);
+  const uiStateSessionRef = useRef(0);
+  const [uiStateResolved, setUiStateResolved] = useState(false);
   const systemRequestRef = useRef(0);
   const researchSelectionInitializedRef = useRef(false);
   const selectedResearchSourceIdRef = useRef<string | null>(null);
@@ -990,6 +1042,34 @@ export function useAthenaApp(api: AthenaApi) {
     setTrustBusyTool(null);
     setTrustActionError(null);
     permissionsRequestRef.current += 1;
+    setSettingsPreferences({ default_view: 'today', compact_mode: false });
+    setSettingsStatus('idle');
+    setSettingsError(null);
+    setPreferencesBusy(false);
+    setPreferencesError(null);
+    setStyleNotes([]);
+    setStyleNotesBusy(false);
+    setStyleNotesError(null);
+    setChecklist(null);
+    setChecklistBusy(false);
+    setChecklistError(null);
+    setSearchCache(null);
+    setIsClearingSearchCache(false);
+    setMaintenanceError(null);
+    setMaintenanceNotice(null);
+    setDevices([]);
+    setDevicesStatus('idle');
+    setDevicesError(null);
+    setDevicesActionError(null);
+    setDeviceBusyId(null);
+    setIsRevokingOtherDevices(false);
+    setProviderTestStates({});
+    settingsRequestRef.current += 1;
+    devicesRequestRef.current += 1;
+    defaultViewAppliedRef.current = false;
+    navigatedRef.current = false;
+    uiStateSessionRef.current += 1;
+    setUiStateResolved(false);
     setSystemStatusInfo(null);
     setSystemLoadStatus('idle');
     setSystemError(null);
@@ -1945,6 +2025,409 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError, loadPermissions],
   );
 
+  const loadSettingsOverview = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.getSettingsOverview) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++settingsRequestRef.current;
+      if (!silent) {
+        setSettingsStatus('loading');
+        setSettingsError(null);
+      }
+      try {
+        const payload = await api.getSettingsOverview({ signal });
+        if (requestId !== settingsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSettingsPreferences(payload.preferences);
+        setStyleNotes(payload.style_notes);
+        setChecklist(payload.checklist);
+        setSearchCache(payload.search_cache);
+        setSettingsStatus('ready');
+        setSettingsError(null);
+      } catch (error) {
+        if (
+          requestId !== settingsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setSettingsError(errorMessage(error));
+          setSettingsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadDevices = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.listDevices) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++devicesRequestRef.current;
+      if (!silent) {
+        setDevicesStatus('loading');
+        setDevicesError(null);
+      }
+      try {
+        const payload = await api.listDevices({ signal });
+        if (requestId !== devicesRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setDevices(payload.devices);
+        setDevicesStatus('ready');
+        setDevicesError(null);
+      } catch (error) {
+        if (
+          requestId !== devicesRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setDevicesError(errorMessage(error));
+          setDevicesStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.getSettingsOverview) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSettingsOverview({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadSettingsOverview]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'settings') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSettingsOverview({ silent: true, signal: controller.signal });
+    void loadDevices({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, activeView, authStatus, loadDevices, loadSettingsOverview]);
+
+  const refreshSettings = useCallback(() => {
+    setSettingsError(null);
+    setPreferencesError(null);
+    setStyleNotesError(null);
+    setChecklistError(null);
+    setMaintenanceError(null);
+    setMaintenanceNotice(null);
+    void loadSettingsOverview();
+    void loadDevices();
+  }, [loadDevices, loadSettingsOverview]);
+
+  const savePreferences = useCallback(
+    async (preferences: UserPreferences): Promise<boolean> => {
+      if (!api.updatePreferences) {
+        return false;
+      }
+      setPreferencesBusy(true);
+      setPreferencesError(null);
+      try {
+        const response = await api.updatePreferences(preferences);
+        setSettingsPreferences(response.preferences);
+        setAnnouncement('Preferences saved.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setPreferencesError(errorMessage(error));
+        return false;
+      } finally {
+        setPreferencesBusy(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const saveStyleNotes = useCallback(
+    async (notes: string[]): Promise<boolean> => {
+      if (!api.saveStyleNotes) {
+        return false;
+      }
+      setStyleNotesBusy(true);
+      setStyleNotesError(null);
+      try {
+        const response = await api.saveStyleNotes(notes);
+        setStyleNotes(response.notes);
+        setAnnouncement('Answer style notes saved.');
+        await loadSettingsOverview({ silent: true });
+        await syncActivity();
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setStyleNotesError(errorMessage(error));
+        return false;
+      } finally {
+        setStyleNotesBusy(false);
+      }
+    },
+    [api, handleAccessError, loadSettingsOverview, syncActivity],
+  );
+
+  const dismissChecklist = useCallback(async (): Promise<boolean> => {
+    if (!api.dismissChecklist) {
+      return false;
+    }
+    setChecklistBusy(true);
+    setChecklistError(null);
+    try {
+      const response = await api.dismissChecklist();
+      setChecklist(response.checklist);
+      setAnnouncement('Setup checklist dismissed.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setChecklistError(errorMessage(error));
+      return false;
+    } finally {
+      setChecklistBusy(false);
+    }
+  }, [api, handleAccessError]);
+
+  const restoreChecklist = useCallback(async (): Promise<boolean> => {
+    if (!api.restoreChecklist) {
+      return false;
+    }
+    setChecklistBusy(true);
+    setChecklistError(null);
+    try {
+      const response = await api.restoreChecklist();
+      setChecklist(response.checklist);
+      setAnnouncement('Setup checklist restored.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setChecklistError(errorMessage(error));
+      return false;
+    } finally {
+      setChecklistBusy(false);
+    }
+  }, [api, handleAccessError]);
+
+  const clearSearchCache = useCallback(async (): Promise<boolean> => {
+    if (!api.clearSearchCache) {
+      return false;
+    }
+    setIsClearingSearchCache(true);
+    setMaintenanceError(null);
+    setMaintenanceNotice(null);
+    try {
+      const response = await api.clearSearchCache();
+      setSearchCache(response.cache);
+      const message = `Cleared ${response.cleared} cached search ${
+        response.cleared === 1 ? 'entry' : 'entries'
+      }.`;
+      setMaintenanceNotice(message);
+      setAnnouncement(message);
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setMaintenanceError(errorMessage(error));
+      return false;
+    } finally {
+      setIsClearingSearchCache(false);
+    }
+  }, [api, handleAccessError]);
+
+  const runProviderTestFromSettings = useCallback(
+    async (modelKey: string): Promise<void> => {
+      if (!api.testProviderFromSettings) {
+        return;
+      }
+      setProviderTestStates((previous) => ({
+        ...previous,
+        [modelKey]: { status: 'testing' },
+      }));
+      try {
+        const result = await api.testProviderFromSettings(modelKey);
+        setProviderTestStates((previous) => ({
+          ...previous,
+          [modelKey]: {
+            status: result.ok ? 'success' : 'error',
+            result,
+          },
+        }));
+        setAnnouncement(
+          result.ok
+            ? 'Provider test succeeded.'
+            : `Provider test failed: ${result.message}`,
+        );
+        await loadSettingsOverview({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          setProviderTestStates((previous) => {
+            const next = { ...previous };
+            delete next[modelKey];
+            return next;
+          });
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        const message =
+          error instanceof ApiError && error.code === 'rate_limited'
+            ? 'Rate limited: wait about a minute before testing this provider again.'
+            : errorMessage(error);
+        setProviderTestStates((previous) => ({
+          ...previous,
+          [modelKey]: { status: 'error', error: message },
+        }));
+      }
+    },
+    [api, handleAccessError, loadSettingsOverview],
+  );
+
+  const renameDevice = useCallback(
+    async (deviceId: string, deviceName: string): Promise<boolean> => {
+      if (!api.renameDevice) {
+        return false;
+      }
+      setDeviceBusyId(deviceId);
+      setDevicesActionError(null);
+      try {
+        const response = await api.renameDevice(deviceId, deviceName);
+        setDevices((previous) =>
+          previous.map((device) =>
+            device.id === deviceId ? response.device : device,
+          ),
+        );
+        setAnnouncement('Device renamed.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setDevicesActionError(errorMessage(error));
+        return false;
+      } finally {
+        setDeviceBusyId((current) => (current === deviceId ? null : current));
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const revokeDevice = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      if (!api.revokeDevice) {
+        return false;
+      }
+      setDeviceBusyId(deviceId);
+      setDevicesActionError(null);
+      try {
+        const response = await api.revokeDevice(deviceId);
+        if (response.current) {
+          resetWorkspace();
+          setAccessError(null);
+          setSessionNotice('This device was signed out. Sign in again to continue.');
+          setAuthStatus('unauthenticated');
+          return true;
+        }
+        setDevices((previous) =>
+          previous.filter((device) => device.id !== deviceId),
+        );
+        setAnnouncement('Device revoked.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setDevicesActionError(errorMessage(error));
+        return false;
+      } finally {
+        setDeviceBusyId((current) => (current === deviceId ? null : current));
+      }
+    },
+    [api, handleAccessError, resetWorkspace],
+  );
+
+  const revokeOtherDevices = useCallback(async (): Promise<boolean> => {
+    if (!api.revokeOtherDevices) {
+      return false;
+    }
+    setIsRevokingOtherDevices(true);
+    setDevicesActionError(null);
+    try {
+      const response = await api.revokeOtherDevices();
+      setDevices((previous) =>
+        previous.filter(
+          (device) => device.current || device.id === response.current_device_id,
+        ),
+      );
+      const message = `Signed out ${response.revoked_count} other ${
+        response.revoked_count === 1 ? 'device' : 'devices'
+      }.`;
+      setAnnouncement(message);
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setDevicesActionError(errorMessage(error));
+      return false;
+    } finally {
+      setIsRevokingOtherDevices(false);
+    }
+  }, [api, handleAccessError]);
+
   const getMessageContext = useCallback(
     async (
       conversationId: string,
@@ -2747,6 +3230,7 @@ export function useAthenaApp(api: AthenaApi) {
   }, []);
 
   const navigateTo = useCallback((view: DashboardView) => {
+    navigatedRef.current = true;
     withViewTransition(() => setActiveView(view));
   }, []);
 
@@ -2808,6 +3292,15 @@ export function useAthenaApp(api: AthenaApi) {
     }
     void loadToolPolicy({ silent: true });
   }, [api, loadPermissions, loadToolPolicy, navigateTo]);
+
+  const showSettings = useCallback(() => {
+    navigateTo('settings');
+    setSidebarOpen(false);
+  }, [navigateTo]);
+
+  const clearMaintenanceNotice = useCallback(() => {
+    setMaintenanceNotice(null);
+  }, []);
 
   const clearIntelligenceActionError = useCallback(
     () => setIntelligenceActionError(null),
@@ -5503,6 +5996,7 @@ export function useAthenaApp(api: AthenaApi) {
     }
     uiStateLoadedRef.current = true;
     let cancelled = false;
+    const uiStateSession = uiStateSessionRef.current;
     void api
       .getUiState()
       .then((state) => {
@@ -5523,11 +6017,45 @@ export function useAthenaApp(api: AthenaApi) {
           selectConversation(lastId);
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (uiStateSessionRef.current === uiStateSession) {
+          setUiStateResolved(true);
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, [api, authStatus, conversations, conversationsStatus, selectConversation]);
+
+  useEffect(() => {
+    if (
+      authStatus !== 'authenticated' ||
+      settingsStatus !== 'ready' ||
+      defaultViewAppliedRef.current
+    ) {
+      return;
+    }
+    if (api.getUiState && !uiStateResolved) {
+      return;
+    }
+    defaultViewAppliedRef.current = true;
+    if (navigatedRef.current) {
+      return;
+    }
+    if (
+      settingsPreferences.default_view === 'chat' &&
+      !activeConversationRef.current
+    ) {
+      setActiveView('chat');
+    }
+  }, [
+    api,
+    authStatus,
+    settingsPreferences.default_view,
+    settingsStatus,
+    uiStateResolved,
+  ]);
 
   const openSidebar = useCallback(() => setSidebarOpen(true), []);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
@@ -6403,6 +6931,41 @@ export function useAthenaApp(api: AthenaApi) {
     grantTrust,
     revokeTrust,
     getMessageContext,
+    settingsSupported: typeof api.getSettingsOverview === 'function',
+    settingsPreferences,
+    settingsStatus,
+    settingsError,
+    preferencesBusy,
+    preferencesError,
+    styleNotes,
+    styleNotesBusy,
+    styleNotesError,
+    checklist,
+    checklistBusy,
+    checklistError,
+    searchCache,
+    isClearingSearchCache,
+    maintenanceError,
+    maintenanceNotice,
+    clearMaintenanceNotice,
+    devices,
+    devicesStatus,
+    devicesError,
+    devicesActionError,
+    deviceBusyId,
+    isRevokingOtherDevices,
+    providerTestStates,
+    refreshSettings,
+    refreshDevices: loadDevices,
+    savePreferences,
+    saveStyleNotes,
+    dismissChecklist,
+    restoreChecklist,
+    clearSearchCache,
+    runProviderTestFromSettings,
+    renameDevice,
+    revokeDevice,
+    revokeOtherDevices,
     pendingImages,
     imageError,
     imageHint,
@@ -6625,6 +7188,7 @@ export function useAthenaApp(api: AthenaApi) {
     showWorkspace,
     showSystem,
     showPermissions,
+    showSettings,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,

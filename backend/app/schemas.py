@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class LoginRequest(BaseModel):
@@ -318,3 +318,16 @@ class UiStateUpdateRequest(BaseModel):
     last_conversation_id: str | None = Field(default=None, max_length=128)
     scroll_offsets: dict[str, int] = Field(default_factory=dict)
     active_space_id: str | None = Field(default=None, max_length=128)
+
+
+class PreferencesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_view: Literal["today", "chat"]
+    compact_mode: StrictBool
+
+
+class ProviderTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_key: str = Field(min_length=1, max_length=120)
