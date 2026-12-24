@@ -185,6 +185,24 @@ Turns and side effects are protected: the route plan is computed before the user
 
 ## Identity and persistent memory
 
+### Personality
+
+The assistant's personality is configured in `config/identity.yaml` (non-secret, overridable with `ATHENA_IDENTITY_CONFIG_FILE`). It is loaded at backend startup and rendered as a system prompt; **restart the backend** after editing it. The same persona is used for text chat, voice replies (plus a no-markdown spoken-reply rule) and cited research synthesis. Strict machine-output prompts (query planner, gap checker, external file summaries) and deterministic briefing/notification data do not receive it.
+
+Editable fields and limits (unknown keys are rejected; `version` must be `1`):
+
+- `name` ≤80 chars, `role` ≤160, `identity` ≤2000, `uncertainty` ≤1000
+- `style.tone` ≤300, `style.wit` ≤300, `style.default_length` ≤500, `style.directness` ≤400, `style.structure` ≤400
+- `traits`, `principles`, `boundaries`: 1–30 entries each, each ≤500 chars
+
+To check the personality manually against the 15 regression prompts, run from the repository root or on the Pi:
+
+```bash
+.venv/bin/python scripts/persona_check.py
+```
+
+This makes live provider calls (15 by default), consumes free-tier quota, uses temporary data/log directories, and never prints API keys. See `docs/persona-regression.md` and `docs/persona-decisions.md` for expected traits, options and decisions.
+
 ### Identity (`config/identity.yaml`)
 
 ATHENA's identity is application-owned and non-secret. `config/identity.yaml` defines tone, traits, style, uncertainty handling, principles and boundaries, and is validated with Pydantic at startup. If the file is missing, built-in safe defaults are used; malformed or invalid configuration fails startup with a clear error instead of silently falling back. The rendered identity prompt is injected as a system message for every model request, so personality stays consistent across providers, routes and model switches. Security boundaries and tool permissions remain enforced in backend code and are not delegated to the prompt.

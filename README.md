@@ -101,6 +101,28 @@ Key configuration areas:
 
 See `backend/README.md` for the complete setting reference, provider verification notes and API summary. See `docs/searxng-pi.md` for search provider order, budgets, SearXNG setup on the Pi, the research pipeline/SSE events and the chat `web_research` tool.
 
+## Personality
+
+ATHENA's personality lives in `config/identity.yaml` (non-secret). It is loaded and validated at backend startup, so edit the file and **restart the backend** for changes to take effect.
+
+The calm-butler persona applies to text chat, voice replies (with an extra no-markdown spoken-reply rule) and grounded research synthesis. It is intentionally not injected into strict machine-output prompts such as research planners, gap checkers and external file summaries; deterministic briefings and notifications have no LLM prompt.
+
+Edit fields in `config/identity.yaml` within these limits (unknown keys are rejected):
+
+- `version`: must be `1`
+- `name`: 1–80 characters; `role`: 1–160; `identity`: 1–2000
+- `traits`, `principles`, `boundaries`: 1–30 entries each, each entry at most 500 characters
+- `style.tone`: 1–300; `style.wit`: 1–300; `style.default_length`: 1–500; `style.directness`: 1–400; `style.structure`: 1–400
+- `uncertainty`: 1–1000 characters
+
+Run the manual 15-prompt regression check from the repository root (it makes live provider calls and consumes free-tier quota, uses temporary data/log directories, and never prints secrets):
+
+```bash
+.venv/bin/python scripts/persona_check.py
+```
+
+See `docs/persona-regression.md` for the prompts/expected traits and options, and `docs/persona-decisions.md` for design decisions.
+
 ## Using Google from chat
 
 Google tools are opt-in and hidden from the model unless the service is enabled, the account is connected, per-service data-sharing consent is granted, and the granted scopes cover the tool. The tool list is re-evaluated every turn, so revoking consent or disconnecting hides the tools immediately.
