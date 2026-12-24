@@ -131,7 +131,8 @@ class Settings(BaseSettings):
 
     session_cookie_name: str = "athena_session"
     session_cookie_secure: bool = False
-    session_ttl_hours: int = Field(default=168, ge=1, le=720)
+    session_ttl_days: int | None = Field(default=None, ge=1, le=90)
+    session_ttl_hours: int = Field(default=720, ge=1, le=2160)
     auth_password_hash: SecretStr | None = None
 
     llm_provider: Literal["groq"] = "groq"
@@ -681,6 +682,16 @@ class Settings(BaseSettings):
     @property
     def allowed_host_list(self) -> list[str]:
         return [item.strip() for item in self.allowed_hosts.split(",") if item.strip()]
+
+    @property
+    def effective_session_ttl_hours(self) -> int:
+        if self.session_ttl_days is not None:
+            return self.session_ttl_days * 24
+        return self.session_ttl_hours
+
+    @property
+    def effective_session_ttl_seconds(self) -> int:
+        return self.effective_session_ttl_hours * 3600
 
     @property
     def allowed_origin_list(self) -> list[str]:

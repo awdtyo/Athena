@@ -40,6 +40,7 @@ from backend.app.identity import (
 )
 from backend.app.memory import MemoryService
 from backend.app.memory_repository import MemoryRepository
+from backend.app.login_throttle import LoginThrottle
 from backend.app.middleware import OriginCheckMiddleware, RequestContextMiddleware
 from backend.app.productivity import ProductivityService, ReminderScheduler
 from backend.app.productivity_repository import ProductivityRepository
@@ -378,12 +379,17 @@ def create_app(
                 )
             logger.info("shutdown_complete")
 
+    docs_enabled = settings.environment != "production"
     app = FastAPI(
         title=settings.app_name,
         version=__version__,
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.settings = settings
+    app.state.login_throttle = LoginThrottle()
     app.state.custom_provider_transport = custom_provider_transport
 
     app.add_middleware(

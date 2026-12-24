@@ -4,6 +4,7 @@ import type {
   Briefing,
   BriefingOptions,
   Conversation,
+  DevicesResponse,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
@@ -82,7 +83,10 @@ import type {
   ResearchSourcesResponse,
   ResearchStatusResponse,
   ResearchSynthesizeInput,
+  RenameDeviceResponse,
   ResearchSynthesisResponse,
+  RevokeDeviceResponse,
+  RevokeOtherDevicesResponse,
   RoutingMode,
   RoutingModeState,
   SearchProviderUsage,
@@ -2000,7 +2004,66 @@ export class MockAthenaApi implements AthenaApi {
     return {
       authenticated: true,
       expires_at: new Date(this.now().getTime() + 7 * 24 * 60 * 60_000).toISOString(),
+      device_id: 'demo-current-device',
     };
+  }
+
+  async listDevices(options: RequestOptions = {}): Promise<DevicesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const now = this.now().toISOString();
+    return {
+      devices: [
+        {
+          id: 'demo-current-device',
+          name: 'This browser',
+          user_agent_summary: 'Demo browser',
+          ip_prefix: '127.0.0.0/24',
+          created_at: now,
+          last_seen_at: now,
+          expires_at: new Date(
+            this.now().getTime() + 30 * 24 * 60 * 60_000,
+          ).toISOString(),
+          current: true,
+        },
+      ],
+      current_device_id: 'demo-current-device',
+    };
+  }
+
+  async renameDevice(
+    deviceId: string,
+    deviceName: string,
+    options: RequestOptions = {},
+  ): Promise<RenameDeviceResponse> {
+    const devices = await this.listDevices(options);
+    const device = devices.devices.find((item) => item.id === deviceId);
+    if (!device) {
+      throw new ApiError({
+        status: 404,
+        code: 'device_not_found',
+        message: 'Device not found.',
+      });
+    }
+    return { device: { ...device, name: deviceName.trim() || device.name } };
+  }
+
+  async revokeDevice(
+    deviceId: string,
+    options: RequestOptions = {},
+  ): Promise<RevokeDeviceResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      revoked: true,
+      current: deviceId === 'demo-current-device',
+      device_id: deviceId,
+    };
+  }
+
+  async revokeOtherDevices(
+    options: RequestOptions = {},
+  ): Promise<RevokeOtherDevicesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return { revoked_count: 0, current_device_id: 'demo-current-device' };
   }
 
   async login(password: string, options: RequestOptions = {}): Promise<SessionResponse> {

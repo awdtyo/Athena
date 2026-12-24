@@ -487,21 +487,56 @@ class ConversationRepository:
 class SessionRepository:
     """Server-side opaque session storage (SHA-256 hashes only)."""
 
+    _COLUMNS = (
+        "token_hash, created_at, expires_at, device_id, device_name, "
+        "user_agent, ip_prefix, last_seen_at"
+    )
+
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_session(self, token_hash: str, expires_at: str) -> dict[str, Any]:
+    def create_session(
+        self,
+        token_hash: str,
+        expires_at: str,
+        *,
+        device_id: str | None = None,
+        device_name: str | None = None,
+        user_agent: str | None = None,
+        ip_prefix: str | None = None,
+    ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.database.connect() as conn:
             with conn:
                 conn.execute(
                     """
-                    INSERT INTO sessions (token_hash, created_at, expires_at)
-                    VALUES (?, ?, ?)
+                    INSERT INTO sessions (
+                        token_hash, created_at, expires_at, device_id,
+                        device_name, user_agent, ip_prefix, last_seen_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (token_hash, now, expires_at),
+                    (
+                        token_hash,
+                        now,
+                        expires_at,
+                        device_id,
+                        device_name,
+                        user_agent,
+                        ip_prefix,
+                        now,
+                    ),
                 )
-        return {"token_hash": token_hash, "created_at": now, "expires_at": expires_at}
+        return {
+            "token_hash": token_hash,
+            "created_at": now,
+            "expires_at": expires_at,
+            "device_id": device_id,
+            "device_name": device_name,
+            "user_agent": user_agent,
+            "ip_prefix": ip_prefix,
+            "last_seen_at": now,
+        }
 
     def get_valid_session(self, token_hash: str) -> dict[str, Any] | None:
         now = utc_now_iso()
@@ -511,8 +546,8 @@ class SessionRepository:
                     "DELETE FROM sessions WHERE expires_at <= ?", (now,)
                 )
                 row = conn.execute(
-                    """
-                    SELECT token_hash, created_at, expires_at
+                    f"""
+                    SELECT {self._COLUMNS}
                     FROM sessions
                     WHERE token_hash = ? AND expires_at > ?
                     """,
@@ -520,12 +555,92 @@ class SessionRepository:
                 ).fetchone()
         return _row_to_dict(row)
 
+    def list_valid_sessions(self) -> list[dict[str, Any]]:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    "DELETE FROM sessions WHERE expires_at <= ?", (now,)
+                )
+                rows = conn.execute(
+                    f"""
+                    SELECT {self._COLUMNS}
+                    FROM sessions
+                    WHERE expires_at > ?
+                    ORDER BY COALESCE(last_seen_at, created_at) DESC
+                    """,
+                    (now,),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def touch_session(
+        self, token_hash: str, expires_at: str, *, last_seen_at: str | None = None
+    ) -> None:
+        seen = last_seen_at or utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE sessions
+                    SET expires_at = ?, last_seen_at = ?
+                    WHERE token_hash = ?
+                    """,
+                    (expires_at, seen, token_hash),
+                )
+
+    def update_device_metadata(
+        self,
+        token_hash: str,
+        *,
+        device_id: str,
+        device_name: str | None = None,
+        ip_prefix: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE sessions
+                    SET device_id = ?,
+                        device_name = COALESCE(?, device_name),
+                        ip_prefix = COALESCE(?, ip_prefix),
+                        user_agent = COALESCE(?, user_agent)
+                    WHERE token_hash = ?
+                    """,
+                    (device_id, device_name, ip_prefix, user_agent, token_hash),
+                )
+
+    def set_device_name(self, token_hash: str, device_name: str) -> None:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    "UPDATE sessions SET device_name = ? WHERE token_hash = ?",
+                    (device_name, token_hash),
+                )
+
     def delete_session(self, token_hash: str) -> None:
         with self.database.connect() as conn:
             with conn:
                 conn.execute(
                     "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
                 )
+
+    def delete_session_if_exists(self, token_hash: str) -> bool:
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
+                )
+        return bool(cursor.rowcount)
+
+    def delete_sessions_except(self, token_hash: str) -> int:
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM sessions WHERE token_hash != ?", (token_hash,)
+                )
+        return int(cursor.rowcount)
 
     def delete_expired_sessions(self) -> int:
         now = utc_now_iso()

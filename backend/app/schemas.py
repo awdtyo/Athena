@@ -11,6 +11,13 @@ class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     password: str = Field(min_length=1, max_length=1024)
+    device_name: str | None = Field(default=None, max_length=80)
+
+
+class DeviceRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_name: str = Field(min_length=1, max_length=80)
 
 
 class ConversationCreateRequest(BaseModel):

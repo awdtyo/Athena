@@ -164,6 +164,38 @@ export interface ReadyResponse {
 export interface SessionResponse {
   authenticated: true;
   expires_at: string;
+  device_id?: string | null;
+}
+
+export interface AuthDevice {
+  id: string;
+  name: string;
+  user_agent_summary: string;
+  ip_prefix: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
+export interface DevicesResponse {
+  devices: AuthDevice[];
+  current_device_id: string;
+}
+
+export interface RenameDeviceResponse {
+  device: AuthDevice;
+}
+
+export interface RevokeDeviceResponse {
+  revoked: boolean;
+  current: boolean;
+  device_id: string;
+}
+
+export interface RevokeOtherDevicesResponse {
+  revoked_count: number;
+  current_device_id: string;
 }
 
 export interface LogoutResponse {
@@ -1578,8 +1610,25 @@ export interface AthenaApi {
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
   getReadiness(options?: RequestOptions): Promise<ReadyResponse>;
   getSession(options?: RequestOptions): Promise<SessionResponse>;
-  login(password: string, options?: RequestOptions): Promise<SessionResponse>;
+  login(
+    password: string,
+    options?: RequestOptions,
+    deviceName?: string,
+  ): Promise<SessionResponse>;
   logout(options?: RequestOptions): Promise<LogoutResponse>;
+  listDevices?(options?: RequestOptions): Promise<DevicesResponse>;
+  renameDevice?(
+    deviceId: string,
+    deviceName: string,
+    options?: RequestOptions,
+  ): Promise<RenameDeviceResponse>;
+  revokeDevice?(
+    deviceId: string,
+    options?: RequestOptions,
+  ): Promise<RevokeDeviceResponse>;
+  revokeOtherDevices?(
+    options?: RequestOptions,
+  ): Promise<RevokeOtherDevicesResponse>;
   listConversations(options?: RequestOptions): Promise<Conversation[]>;
   createConversation(title?: string, options?: RequestOptions): Promise<Conversation>;
   getMessages(

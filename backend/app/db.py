@@ -648,6 +648,20 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=12,
+        name="named_devices_and_sessions",
+        statements=(
+            "ALTER TABLE sessions ADD COLUMN device_id TEXT",
+            "ALTER TABLE sessions ADD COLUMN device_name TEXT",
+            "ALTER TABLE sessions ADD COLUMN user_agent TEXT",
+            "ALTER TABLE sessions ADD COLUMN ip_prefix TEXT",
+            "ALTER TABLE sessions ADD COLUMN last_seen_at TEXT",
+            """
+            CREATE INDEX sessions_device_id_idx ON sessions (device_id)
+            """,
+        ),
+    ),
 )
 
 

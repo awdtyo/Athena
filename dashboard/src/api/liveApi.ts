@@ -2,6 +2,7 @@ import type {
   AggregateFunction,
   AthenaApi,
   Briefing,
+  AuthDevice,
   BriefingOptions,
   ChatStreamEvent,
   Conversation,
@@ -21,6 +22,10 @@ import type {
   DocumentsResponse,
   DocumentSummarizeInput,
   DocumentSummaryResponse,
+  DevicesResponse,
+  RenameDeviceResponse,
+  RevokeDeviceResponse,
+  RevokeOtherDevicesResponse,
   FileListOptions,
   FileListResponse,
   FileProcessInput,
@@ -459,7 +464,26 @@ function isReadyResponse(value: unknown): value is ReadyResponse {
 
 function isSessionResponse(value: unknown): value is SessionResponse {
   return (
-    isRecord(value) && value.authenticated === true && isString(value.expires_at)
+    isRecord(value) &&
+    value.authenticated === true &&
+    isString(value.expires_at) &&
+    (value.device_id === undefined ||
+      value.device_id === null ||
+      isString(value.device_id))
+  );
+}
+
+function isAuthDevice(value: unknown): value is AuthDevice {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.name) &&
+    isString(value.user_agent_summary) &&
+    (value.ip_prefix === null || isString(value.ip_prefix)) &&
+    isString(value.created_at) &&
+    isString(value.last_seen_at) &&
+    isString(value.expires_at) &&
+    typeof value.current === 'boolean'
   );
 }
 
@@ -1786,10 +1810,15 @@ export class LiveAthenaApi implements AthenaApi {
     return payload;
   }
 
-  async login(password: string, options: RequestOptions = {}): Promise<SessionResponse> {
+  async login(
+    password: string,
+    options: RequestOptions = {},
+    deviceName?: string,
+  ): Promise<SessionResponse> {
+    const trimmedName = deviceName?.trim();
     const response = await this.fetchRaw('/auth/login', {
       method: 'POST',
-      body: { password },
+      body: trimmedName ? { password, device_name: trimmedName } : { password },
       signal: options.signal,
     });
     if (!response.ok) {
@@ -1815,6 +1844,99 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return { authenticated: false };
+  }
+
+  async listDevices(options: RequestOptions = {}): Promise<DevicesResponse> {
+    const response = await this.fetchRaw('/auth/devices', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !Array.isArray(payload.devices) ||
+      !payload.devices.every(isAuthDevice) ||
+      !isString(payload.current_device_id)
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as DevicesResponse;
+  }
+
+  async renameDevice(
+    deviceId: string,
+    deviceName: string,
+    options: RequestOptions = {},
+  ): Promise<RenameDeviceResponse> {
+    const response = await this.fetchRaw(
+      `/auth/devices/${encodeURIComponent(deviceId)}`,
+      {
+        method: 'PATCH',
+        body: { device_name: deviceName },
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isAuthDevice(payload.device)) {
+      throw invalidResponse();
+    }
+    return { device: payload.device };
+  }
+
+  async revokeDevice(
+    deviceId: string,
+    options: RequestOptions = {},
+  ): Promise<RevokeDeviceResponse> {
+    const response = await this.fetchRaw(
+      `/auth/devices/${encodeURIComponent(deviceId)}`,
+      { method: 'DELETE', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      typeof payload.revoked !== 'boolean' ||
+      typeof payload.current !== 'boolean' ||
+      !isString(payload.device_id)
+    ) {
+      throw invalidResponse();
+    }
+    return {
+      revoked: payload.revoked,
+      current: payload.current,
+      device_id: payload.device_id,
+    };
+  }
+
+  async revokeOtherDevices(
+    options: RequestOptions = {},
+  ): Promise<RevokeOtherDevicesResponse> {
+    const response = await this.fetchRaw('/auth/devices/revoke-others', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      typeof payload.revoked_count !== 'number' ||
+      !isString(payload.current_device_id)
+    ) {
+      throw invalidResponse();
+    }
+    return {
+      revoked_count: payload.revoked_count,
+      current_device_id: payload.current_device_id,
+    };
   }
 
   async listConversations(options: RequestOptions = {}): Promise<Conversation[]> {

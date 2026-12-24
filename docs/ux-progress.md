@@ -46,7 +46,20 @@ Dashboard:
 - Hook: reconnect-aware health pings, server draft sync, last-conversation/scroll handoff restore, reattach streaming replies, outbox enqueue on pre-start network failure, explicit Stop calls cancel endpoint; composer draft lifted and controlled.
 - Dashboard typecheck/lint/tests (191)/build pass (Node 26).
 
-## Phase 2 — Devices and sessions (pending)
+## Phase 2 — Devices and sessions (complete)
+
+Backend:
+- Migration v12 adds safe device columns to `sessions` (`device_id`, `device_name`, `user_agent`, `ip_prefix`, `last_seen_at`) with an index; legacy sessions are backfilled lazily on the next authenticated request.
+- Login throttling (`LoginThrottle`) per IP network prefix and account: after 4 free failures each further attempt waits an increasing capped delay, always returning the generic `invalid_credentials` error; successful login clears the counter.
+- Session lifetime via `ATHENA_SESSION_TTL_DAYS` (default 30, max 90); legacy `ATHENA_SESSION_TTL_HOURS` still works (default 720, max 2160). Expiry slides forward on authenticated requests and the cookie is refreshed when needed.
+- Optional `device_name` on login; safe UA summary fallback. Device ids are derived hashes; only coarse IP prefixes (/24 IPv4, /48 IPv6) are stored. No tokens or hashes are returned or logged.
+- Routes: `GET /auth/devices`, `PATCH /auth/devices/{id}`, `DELETE /auth/devices/{id}`, `POST /auth/devices/revoke-others` (all authenticated; state changes reject cross-origin; revoking the current device clears its cookie).
+- Production mode disables `/docs`, `/redoc` and `/openapi.json`.
+- Tests: `backend/tests/test_ux_phase2.py` (9 tests) plus existing auth/db suites updated to current schema version 12.
+
+Dashboard:
+- Device API types and live/mock methods (`listDevices`, `renameDevice`, `revokeDevice`, `revokeOtherDevices`) and optional device name on login; device management UI is part of the settings work in Phase 7.
+- Tests: `dashboard/src/api/phase2Api.test.ts` (3 tests).
 
 ## Phase 3 — Input, intent and answer style (pending)
 
