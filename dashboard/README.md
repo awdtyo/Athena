@@ -99,25 +99,28 @@ Open `http://127.0.0.1:4173`. Vite dev and preview bind to `127.0.0.1` by defaul
 
 ### Deploying an updated dashboard to the Pi
 
-The Pi checkout lives at `/mnt/seafile/athena` and its backend is served by `athena.service`. The dashboard is static files built on the laptop or Pi and served by the optional `athena-dashboard.service` unit (`deploy/systemd/athena-dashboard.service`), which runs Vite preview on loopback port 4173 for Tailscale Serve, or by your own static web server. Never put secrets in `VITE_*` variables — they are public in the bundle.
+The Pi checkout lives at `/mnt/seafile/athena` and its backend is served by `athena.service`. The dashboard is static files served by the optional `athena-dashboard.service` unit (`deploy/systemd/athena-dashboard.service`), which runs Python's static HTTP server on loopback port 4173 for Tailscale Serve, or by your own static web server.
+
+On Raspberry Pi 4 (Cortex-A72, ARMv8.0), `npm run build` can fail with `Illegal instruction` because Vite 8's Rolldown native binary requires newer ARMv8.1 instructions. Build the dashboard on the laptop/another machine and copy `dist/` to the Pi; the Pi only needs to serve the static files. Never put secrets in `VITE_*` variables — they are public in the bundle.
 
 ```bash
-# On the Pi, as your normal login user
-cd /mnt/seafile/athena
-git pull --ff-only
+# On the laptop, from the repository root
 cd dashboard
 npm ci
 VITE_ATHENA_API_BASE_URL=https://<your-pi-magicdns-name>.ts.net npm run build
+rsync -az --delete dist/ <user>@<pi-host>:/mnt/seafile/athena/dashboard/dist/
 
-# Option A: publish to your static web server root
-sudo rsync -a --delete dist/ "$DASHBOARD_WEB_ROOT"/
-sudo systemctl restart "$DASHBOARD_STATIC_SERVICE"
-
-# Option B: serve the built files with the included Vite preview service
-sudo install -m 0644 /mnt/seafile/athena/deploy/systemd/athena-dashboard.service /etc/systemd/system/athena-dashboard.service
+# On the Pi
+cd /mnt/seafile/athena
+git pull --ff-only
+sudo install -m 0644 deploy/systemd/athena-dashboard.service /etc/systemd/system/athena-dashboard.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now athena-dashboard.service
 sudo systemctl restart athena-dashboard.service
+
+# Option A: publish to your static web server root instead
+# sudo rsync -a --delete dashboard/dist/ "$DASHBOARD_WEB_ROOT"/
+# sudo systemctl restart "$DASHBOARD_STATIC_SERVICE"
 ```
 
 After deploying, confirm the dashboard origin and the HTTPS API origin are listed in the backend's `ATHENA_ALLOWED_ORIGINS`, clear the browser cache if an old hashed bundle is still referenced, and sign in again. Roll back by checking out the previous commit and rebuilding the same way.

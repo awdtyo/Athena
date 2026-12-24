@@ -11,7 +11,7 @@ This guide covers the Phase 8 Raspberry Pi deployment, read-only monitoring, sto
 - The backend listens on `127.0.0.1:8000` by default. Remote access should continue to use private Tailscale Serve HTTPS in front of loopback; do not enable Tailscale Funnel or router port forwarding.
 - A dedicated unprivileged system user `athena` owns the runtime data/log/backup directories.
 - The production systemd unit sets `ATHENA_REQUIRE_STORAGE_MOUNT=true` and points data, logs and backups at `/mnt/seafile/athena`.
-- The dashboard is built separately as documented in `dashboard/README.md`; the optional `athena-dashboard.service` unit in `deploy/systemd/` serves the production build with Vite preview on `127.0.0.1:4173` behind Tailscale Serve.
+- The dashboard is built separately as documented in `dashboard/README.md`; the optional `athena-dashboard.service` unit in `deploy/systemd/` serves the production build with Python's static HTTP server on `127.0.0.1:4173` behind Tailscale Serve.
 
 ## Pi-side preflight (run over SSH on the Pi)
 
@@ -76,13 +76,17 @@ The unit uses `User=athena`, `Group=athena`, `RequiresMountsFor=/mnt/seafile`, `
 
 ## Optional dashboard service
 
-The dashboard is separate static output. After building it, the included unit can serve `dist/` with Vite preview on loopback port 4173 (put it behind Tailscale Serve like the backend):
+The dashboard is separate static output. Build it on the laptop (or another machine) and copy `dist/` to the Pi; Vite 8's Rolldown native binary can fail with `Illegal instruction` on Raspberry Pi 4 Cortex-A72 because it requires ARMv8.1 instructions. The included unit serves `dist/` with Python's static HTTP server on loopback port 4173 (put it behind Tailscale Serve like the backend):
 
 ```bash
-cd /mnt/seafile/athena/dashboard
+# On the laptop, from the repository root
+cd dashboard
 VITE_ATHENA_API_BASE_URL=https://<your-pi-magicdns-name>.ts.net npm run build
+rsync -az --delete dist/ <user>@<pi-host>:/mnt/seafile/athena/dashboard/dist/
 
-sudo install -m 0644 /mnt/seafile/athena/deploy/systemd/athena-dashboard.service /etc/systemd/system/athena-dashboard.service
+# On the Pi
+cd /mnt/seafile/athena
+sudo install -m 0644 deploy/systemd/athena-dashboard.service /etc/systemd/system/athena-dashboard.service
 # If the service runs as a different user (for example theoad), set User/Group to match:
 # sudo sed -i 's/^User=.*/User=theoad/; s/^Group=.*/Group=theoad/' /etc/systemd/system/athena-dashboard.service
 sudo systemd-analyze verify /etc/systemd/system/athena-dashboard.service
@@ -91,7 +95,7 @@ sudo systemctl enable --now athena-dashboard.service
 systemctl status athena-dashboard.service --no-pager
 ```
 
-The unit runs `npm run preview` from `/mnt/seafile/athena/dashboard`. Confirm `command -v npm` is in `/usr/local/bin` or `/usr/bin`; if npm is installed under a custom path (for example nvm), edit `ExecStart` to use that absolute npm path. After rebuilding the dashboard, run `sudo systemctl restart athena-dashboard.service`. The preview binds to `127.0.0.1:4173`; check with `ss -ltnp | grep 4173`.
+The unit runs `/mnt/seafile/athena/.venv/bin/python -m http.server 4173 --bind 127.0.0.1 --directory /mnt/seafile/athena/dashboard/dist`. After updating the dashboard files, run `sudo systemctl restart athena-dashboard.service`. The server binds to `127.0.0.1:4173`; check with `ss -ltnp | grep 4173`.
 
 ## Storage mount guard
 

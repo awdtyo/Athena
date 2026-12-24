@@ -1,5 +1,5 @@
 [Unit]
-Description=ATHENA dashboard (Vite preview of the production build)
+Description=ATHENA dashboard (static production build)
 Documentation=file:/mnt/seafile/athena/docs/pi-deployment.md
 After=network-online.target athena.service
 Wants=network-online.target
@@ -12,9 +12,8 @@ Type=simple
 User=athena
 Group=athena
 WorkingDirectory=/mnt/seafile/athena/dashboard
-Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-Environment=ATHENA_DASHBOARD_HOST=127.0.0.1
-ExecStart=/usr/bin/env npm run preview
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/mnt/seafile/athena/.venv/bin/python -m http.server 4173 --bind 127.0.0.1 --directory /mnt/seafile/athena/dashboard/dist
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM

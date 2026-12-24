@@ -98,7 +98,7 @@ These are intentionally not automated because they need real hardware/services:
 
 ## Deployment and restart (manual; not executed by tests)
 
-Build/verify on the laptop first, then deploy to the Pi at `/mnt/seafile/athena` over SSH. The backend is served by `athena.service`; the dashboard is static files served separately (optionally by the included `athena-dashboard.service`, which runs Vite preview on loopback port 4173 behind Tailscale Serve).
+Build/verify on the laptop first, then deploy to the Pi at `/mnt/seafile/athena` over SSH. The backend is served by `athena.service`; the dashboard is static files served separately (optionally by the included `athena-dashboard.service`, which serves the built files with Python on loopback port 4173 behind Tailscale Serve). Build on the laptop and copy `dist/` if the Pi's ARMv8.0 CPU hits `Illegal instruction` with Vite 8/Rolldown.
 
 ```bash
 # On the laptop (from the repo root)
@@ -119,14 +119,11 @@ git pull --ff-only
 sudo systemctl restart athena.service
 sudo systemctl status athena.service --no-pager
 
-# Rebuild and publish the dashboard (if changed)
-cd /mnt/seafile/athena/dashboard
-npm ci
+# Rebuild on the laptop, copy dist/ to the Pi (if changed)
+cd dashboard
 VITE_ATHENA_API_BASE_URL=https://<your-pi-magicdns-name>.ts.net npm run build
-# Option A (static web root):
-# sudo rsync -a --delete dist/ "$DASHBOARD_WEB_ROOT"/
-# sudo systemctl restart "$DASHBOARD_STATIC_SERVICE"
-# Option B: rebuild, then restart the included Vite preview service on loopback port 4173
+rsync -az --delete dist/ <user>@<pi-host>:/mnt/seafile/athena/dashboard/dist/
+# Then on the Pi (Option B: serve the built files on loopback port 4173):
 sudo systemctl restart athena-dashboard.service
 ```
 

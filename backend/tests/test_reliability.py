@@ -147,7 +147,7 @@ def test_optional_backup_service_and_timer_units_are_safe_and_not_installed_here
     } <= timer_lines
 
 
-def test_systemd_dashboard_unit_serves_built_preview_on_loopback():
+def test_systemd_dashboard_unit_serves_built_files_on_loopback():
     lines = {
         line.strip()
         for line in _unit_text("athena-dashboard.service").splitlines()
@@ -158,8 +158,7 @@ def test_systemd_dashboard_unit_serves_built_preview_on_loopback():
         "User=athena",
         "Group=athena",
         "WorkingDirectory=/mnt/seafile/athena/dashboard",
-        "Environment=ATHENA_DASHBOARD_HOST=127.0.0.1",
-        "ExecStart=/usr/bin/env npm run preview",
+        "ExecStart=/mnt/seafile/athena/.venv/bin/python -m http.server 4173 --bind 127.0.0.1 --directory /mnt/seafile/athena/dashboard/dist",
         "Restart=on-failure",
         "RestartSec=5",
         "NoNewPrivileges=true",
