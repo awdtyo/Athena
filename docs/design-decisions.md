@@ -66,3 +66,11 @@ Short rationale for choices made during the premium UI pass. Newest phases are a
 - The level comes from the existing `level` prop, clamped and validated to 0–1, passed as the `--voice-level` custom property. CSS uses it to scale the halo and core; state classes switch the core glyph (mic, bars, dots) and colour treatment.
 - Transcript captions use the existing "Heard" label in a small uppercase sans caption above the transcript set in the display serif with an accent left rule; timings stay mono and only show while idle.
 - Under `prefers-reduced-motion: reduce` the orb ring, halo and glyph animations are disabled, while the linear meter still conveys level.
+
+
+## Phase 7 — Motion & performance
+
+- Page navigation calls `withViewTransition` from `src/lib/motion.ts`: when `document.startViewTransition` exists and reduced motion is not requested, the view state update runs inside `flushSync` so the browser can snapshot before/after; otherwise the state update runs directly. View transitions only animate root opacity (150ms); individual page content keeps its existing 4px fade-up entry (220ms).
+- Motion is limited to short fades, 4px slides and press-scale feedback on interactive elements; all animation is disabled or shortened under `prefers-reduced-motion: reduce` (including `::view-transition-*` pseudo-elements and the voice orb).
+- Content-level loading (boot screen, lazy page Suspense fallback, cards/messages/research/system/etc.) uses shimmer skeletons. Small spinners remain only inside action buttons (login, composer send, voice busy) where they indicate an in-progress action rather than page content.
+- Bundle splitting is done in `vite.config.ts` with `manualChunks`: React runtime packages go to `react-vendor` and the Markdown/sanitize/GitHub-flavoured-markdown dependency graph goes to `markdown-vendor`. This keeps every chunk below the 500 kB warning threshold and gives long-lived vendor caching without lazy-rendering Markdown or changing chat behaviour. Demo `mockApi` and lazy pages/highlight languages remain separate chunks. Total JS is roughly unchanged; the entry is about 386 kB smaller and the two vendor chunks are shared.

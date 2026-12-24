@@ -16,6 +16,13 @@
   font-size: var(--text-sm);
 }
 
+.page-loading-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(340px, 72vw);
+}
+
 .main-content {
   flex: 1;
   display: flex;
@@ -40,7 +47,7 @@
   flex-direction: column;
   gap: clamp(20px, 3.4vh, 30px);
   margin-top: -3vh;
-  animation: fadeUp 360ms ease both;
+  animation: fadeUp var(--duration-base) var(--ease-out) both;
 }
 
 .landing-hero .eyebrow {

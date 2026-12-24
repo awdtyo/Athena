@@ -14,6 +14,31 @@ const dashboardAllowedHosts =
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) {
+            return undefined;
+          }
+          if (
+            /node_modules\/(react|react-dom|scheduler)\//.test(id) ||
+            id.includes('node_modules/react/jsx-runtime')
+          ) {
+            return 'react-vendor';
+          }
+          if (
+            /react-markdown|remark-|rehype-|unified|micromark|mdast|hast-util|unist-util|vfile|property-information|markdown-table|character-entities|decode-named-character-reference|trim-lines|devlop|space-separated-tokens|comma-separated-tokens|zwitch|estree-util|longest-streak|stringify-entities|ccount/.test(
+              id,
+            )
+          ) {
+            return 'markdown-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: dashboardHost,
     port: 5173,

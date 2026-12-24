@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { withViewTransition } from '../lib/motion';
 import type {
   AthenaApi,
   Briefing,
@@ -1790,50 +1791,54 @@ export function useAthenaApp(api: AthenaApi) {
     setTemporaryModelKey(modelKey);
   }, []);
 
-  const showToday = useCallback(() => {
-    setActiveView('today');
-    setSidebarOpen(false);
+  const navigateTo = useCallback((view: DashboardView) => {
+    withViewTransition(() => setActiveView(view));
   }, []);
+
+  const showToday = useCallback(() => {
+    navigateTo('today');
+    setSidebarOpen(false);
+  }, [navigateTo]);
 
   const showChat = useCallback(() => {
-    setActiveView('chat');
+    navigateTo('chat');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showIntelligence = useCallback(() => {
-    setActiveView('intelligence');
+    navigateTo('intelligence');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showMemory = useCallback(() => {
-    setActiveView('memory');
+    navigateTo('memory');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showTasks = useCallback(() => {
-    setActiveView('tasks');
+    navigateTo('tasks');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showResearch = useCallback(() => {
-    setActiveView('research');
+    navigateTo('research');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showFiles = useCallback(() => {
-    setActiveView('files');
+    navigateTo('files');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showGoogle = useCallback(() => {
-    setActiveView('google');
+    navigateTo('google');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const showSystem = useCallback(() => {
-    setActiveView('system');
+    navigateTo('system');
     setSidebarOpen(false);
-  }, []);
+  }, [navigateTo]);
 
   const clearIntelligenceActionError = useCallback(
     () => setIntelligenceActionError(null),

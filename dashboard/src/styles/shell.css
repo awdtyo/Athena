@@ -78,7 +78,7 @@
 }
 
 .new-chat-button:active {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.98);
 }
 
 .sidebar-nav {
@@ -104,7 +104,12 @@
   transition:
     background var(--transition-fast),
     border-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.sidebar-nav-item:active {
+  transform: translateY(1px) scale(0.98);
 }
 
 .sidebar-nav-item svg {
@@ -186,7 +191,12 @@
   transition:
     background var(--transition-fast),
     border-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.conversation-item:active {
+  transform: translateY(1px) scale(0.98);
 }
 
 .conversation-item:hover {
@@ -397,7 +407,12 @@
   text-align: left;
   transition:
     border-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.sidebar-palette-trigger:active {
+  transform: translateY(1px) scale(0.99);
 }
 
 .sidebar-palette-trigger:hover {

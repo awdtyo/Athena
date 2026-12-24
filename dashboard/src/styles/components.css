@@ -29,7 +29,7 @@
 }
 
 .button:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.97);
 }
 
 .button:disabled {
@@ -82,13 +82,18 @@
   transition:
     background var(--transition-fast),
     border-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .icon-button:hover:not(:disabled) {
   border-color: var(--color-border-strong);
   background: var(--color-surface-hover);
   color: var(--color-text);
+}
+
+.icon-button:active:not(:disabled) {
+  transform: translateY(1px) scale(0.96);
 }
 
 .icon-button--small {
@@ -187,6 +192,13 @@
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--text-sm);
+}
+
+.boot-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(220px, 62vw);
 }
 
 .boot-error h1,
@@ -1129,7 +1141,7 @@
 
 .send-button:active:not(:disabled),
 .stop-button:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.96);
 }
 
 .send-button:disabled {
@@ -1320,6 +1332,10 @@
   background: var(--color-surface-hover);
 }
 
+.voice-cancel-button:active {
+  transform: translateY(1px) scale(0.97);
+}
+
 .voice-mic-button {
   display: inline-flex;
   align-items: center;
@@ -1349,7 +1365,7 @@
 }
 
 .voice-mic-button:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.97);
 }
 
 .voice-mic-button:disabled {
@@ -1979,6 +1995,13 @@
   padding: 9px 12px;
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition:
+    background var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.command-option:active {
+  transform: scale(0.99);
 }
 
 .command-option.is-active {
@@ -2126,6 +2149,14 @@
   border-radius: var(--radius-md);
   background: var(--color-surface);
   text-align: left;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.mobile-sheet-item:active {
+  transform: translateY(1px) scale(0.98);
 }
 
 .mobile-sheet-item.is-active {
@@ -2185,7 +2216,12 @@
   vertical-align: 1px;
   transition:
     background var(--transition-fast),
-    border-color var(--transition-fast);
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.citation-pill:active {
+  transform: translateY(1px) scale(0.96);
 }
 
 .citation-pill:hover,

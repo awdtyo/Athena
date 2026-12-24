@@ -15,7 +15,7 @@
   gap: 24px;
   width: min(100%, 1080px);
   margin: 0 auto;
-  animation: fadeUp 320ms ease both;
+  animation: fadeUp var(--duration-base) var(--ease-out) both;
 }
 
 .intelligence-header {
@@ -2237,7 +2237,7 @@
   gap: 28px;
   width: min(100%, 1120px);
   margin: 0 auto;
-  animation: fadeUp 320ms var(--ease-out) both;
+  animation: fadeUp var(--duration-base) var(--ease-out) both;
 }
 
 .today-hero {

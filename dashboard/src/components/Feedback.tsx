@@ -34,7 +34,11 @@ export function BootScreen({
           </div>
         ) : (
           <div className="boot-loading" role="status" aria-live="polite">
-            <span className="spinner spinner--large" aria-hidden="true" />
+            <div className="boot-skeleton" aria-hidden="true">
+              <span className="skeleton skeleton-line skeleton-line--wide" />
+              <span className="skeleton skeleton-line skeleton-line--medium" />
+              <span className="skeleton skeleton-line skeleton-line--short" />
+            </div>
             <p>Checking your workspace…</p>
           </div>
         )}

@@ -33,7 +33,7 @@
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  animation: fadeUp 220ms ease both;
+  animation: fadeUp var(--duration-base) var(--ease-out) both;
 }
 
 .message--user {

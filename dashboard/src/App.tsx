@@ -377,7 +377,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 role="status"
                 aria-live="polite"
               >
-                <span className="spinner spinner--large" aria-hidden="true" />
+                <div className="page-loading-skeleton" aria-hidden="true">
+                  <span className="skeleton skeleton-line skeleton-line--short" />
+                  <span className="skeleton skeleton-line skeleton-line--wide" />
+                  <span className="skeleton skeleton-line skeleton-line--medium" />
+                </div>
                 <p>Loading page…</p>
               </div>
             }
