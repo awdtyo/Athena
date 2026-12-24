@@ -51,6 +51,8 @@ The backend session cookie is `HttpOnly` with `SameSite=Strict`. The backend and
 
 The client sets `credentials: "include"` on every request. If a mutating request is refused with `origin_not_allowed`, check `ATHENA_ALLOWED_ORIGINS` and the backend's `ATHENA_ALLOWED_HOSTS` settings. The dashboard never stores the password, session cookie, or backend secrets in browser storage.
 
+When `VITE_ATHENA_API_BASE_URL` has a different scheme or hostname from the page origin, the login screen and post-login views show a warning banner explaining that cookies may not be sent (port differences on the same hostname are allowed). The warning does not block use.
+
 ### Tailscale HTTPS access from phone and laptop
 
 This lets the browser on Aditya's phone or laptop reach ATHENA over the internet through the private tailnet, without router port forwarding or public exposure.
@@ -95,6 +97,28 @@ npm run preview
 
 Open `http://127.0.0.1:4173`. Vite dev and preview bind to `127.0.0.1` by default. To bind another interface directly, set `ATHENA_DASHBOARD_HOST` (for example the Tailscale IP or `0.0.0.0`) and, for a custom hostname, `ATHENA_DASHBOARD_ALLOWED_HOSTS`; `.ts.net` hostnames are allowed by default for Tailscale Serve. Prefer Tailscale Serve with loopback binding over direct plain-HTTP exposure. The build output in `dist/` is gitignored.
 
+### Deploying an updated dashboard to the Pi
+
+The Pi checkout lives at `/mnt/seafile/athena` and its backend is served by `athena.service`. The dashboard is static files built on the laptop or Pi and served separately (for example by `npm run preview` under Tailscale Serve, or by your own static web server). No dashboard service unit is included in this repository, so use the static-server path and restart command for your Pi setup in place of the placeholders below. Never put secrets in `VITE_*` variables — they are public in the bundle.
+
+```bash
+# On the Pi, as your normal login user
+cd /mnt/seafile/athena
+git pull --ff-only
+cd dashboard
+npm ci
+VITE_ATHENA_API_BASE_URL=https://<your-pi-magicdns-name>.ts.net npm run build
+
+# Option A: publish to your static web server root
+sudo rsync -a --delete dist/ "$DASHBOARD_WEB_ROOT"/
+sudo systemctl restart "$DASHBOARD_STATIC_SERVICE"
+
+# Option B: serve the built files directly with Vite preview (loopback only)
+# npm run preview   # then put the preview port behind Tailscale Serve
+```
+
+After deploying, confirm the dashboard origin and the HTTPS API origin are listed in the backend's `ATHENA_ALLOWED_ORIGINS`, clear the browser cache if an old hashed bundle is still referenced, and sign in again. Roll back by checking out the previous commit and rebuilding the same way.
+
 ## Demo mode
 
 Demo mode is an explicit, isolated preview for UI work without a backend:
@@ -109,7 +133,7 @@ Or copy `.env.example` to `.env.local` (gitignored) and set `VITE_ATHENA_DEMO_MO
 Demo mode:
 
 - Uses the in-memory `MockAthenaApi` adapter only. It never contacts the backend or an LLM provider.
-- Contains synthetic conversations, long-term memories, tasks, reminders, briefings, research sources, allowlisted demo file roots/documents, routing state, model registry entries, health, model-test results, Google integration state and synthetic host/service/backup metrics that reset on page reload. The synthetic demo Google account is already connected (`demo.student@example.invalid`) with only Calendar read enabled, writes disabled, Calendar consent granted and sample audit events; connect/disconnect/consent/check actions mutate synthetic demo state only. The System page labels demo metrics as synthetic and reports wake-word status as deferred.
+- Contains synthetic conversations, long-term memories, tasks, reminders, briefings, research sources and saved research runs, allowlisted demo file roots/documents, routing state, model registry entries, health, model-test results, Google integration state and synthetic host/service/backup metrics that reset on page reload. The synthetic demo Google account is already connected (`demo.student@example.invalid`) with only Calendar read enabled, writes disabled, Calendar consent granted and sample audit events; connect/disconnect/consent/check actions mutate synthetic demo state only. The System page labels demo metrics as synthetic and reports wake-word status as deferred.
 - Is clearly marked with a `Demo mode` banner, a `Demo` status pill, a sidebar notice and synthetic reply text.
 - Does not provide a real login, provider status, search, page fetching, file access or persistent chat. Voice uses a synthetic demo recorder and synthetic stream (no real microphone capture, no backend or provider requests). It is not a fallback for live mode.
 
@@ -138,6 +162,24 @@ Run these from `dashboard/`:
 | `npm run typecheck` | Run `tsc --noEmit` in strict mode. |
 | `npm run test` | Run the offline Vitest suite once. |
 | `npm run test:watch` | Run Vitest in watch mode. |
+
+Secondary workspace pages (Tasks, Research, Files, System, Google, Intelligence and Memory) are lazy-loaded with `React.lazy` and a shared `Suspense` loading fallback. Chat, login, sidebar and topbar remain eagerly loaded.
+
+## Design system
+
+The dashboard uses a calm butler-inspired visual language: dark by default, a matching warm-paper light theme, one teal accent, serif display headings, quiet motion and short copy. The design pass is documented phase by phase in [`../docs/design-progress.md`](../docs/design-progress.md) and [`../docs/design-decisions.md`](../docs/design-decisions.md).
+
+- **Tokens:** `src/styles/tokens.css` defines typography, spacing (4/8px scale), radii, motion durations/easings, layout sizes, shadows, syntax colours and the dark/light/auto colour palettes. Dark is the default; `:root[data-theme='light']` and `:root[data-theme='auto']` (with a `prefers-color-scheme: light` block) override them. `*-soft` tokens are background surfaces and `*-ink`/strong tokens are for text on those surfaces; all text pairings meet WCAG AA.
+- **Styles:** CSS is split into `tokens.css`, `base.css`, `components.css`, `shell.css`, `landing.css`, `chat.css`, `pages.css`, `responsive.css`, `styleguide.css` and `utilities.css`, imported through cascade layers (`@layer tokens, base, components, pages, utilities;`). A `prefers-reduced-motion: reduce` block disables non-essential animation, view transitions and orb motion.
+- **Themes:** `useTheme` supports `dark`, `light` and `auto` and stores the choice only under `athena.theme` in `localStorage`. An inline head script resolves the theme before paint, and the single `theme-color` meta is kept in sync with the resolved theme (`#0c1211` dark / `#f4f3ee` light).
+- **Fonts:** Inter Variable, Newsreader Variable (display/serif) and JetBrains Mono Variable are self-hosted as Latin variable woff2 files with their OFL licences under `src/assets/fonts/`. Inter is preloaded; nothing is fetched from Google Fonts or another CDN at runtime.
+- **Brand assets:** `public/favicon.svg`, maskable PNGs under `public/icons/` and `public/manifest.webmanifest` are local files; there are no remote images, analytics or favicon services.
+- **Signature components:** the Today home page (greeting, briefing, due tasks, reminders, Google status, system vitals, search allowance), the Ctrl/⌘K command palette, the five-slot mobile tab bar with a focus-trapped More sheet, `Markdown` + `CodeBlock` (sanitised GFM, safe links, lazy highlight.js copyable code blocks), `CitationPill`/`SourceList`, friendly `ApprovalCards`, and the state-driven voice orb with a linear input meter. Motion helpers live in `src/lib/motion.ts` (View Transitions with a synchronous fallback); loading states use skeleton lines.
+- **Styleguide:** a hidden development/demo-only page at `/?styleguide` (also reachable from the command palette) shows the colour tokens, typography, controls, citation pills, source lists, activity chips, approval cards and Markdown/code rendering. It is not linked from production navigation and is not part of the live app surface.
+- **Accessibility:** landmarks, skip link, visible focus rings, labelled controls, live regions, AA contrast, `prefers-reduced-motion` and `prefers-color-scheme` support. Axe-core audits of all pages, overlays and the login screen (dark/light, desktop/mobile) report zero violations.
+- **Bundle:** Vite splits React (`react-vendor`) and Markdown/sanitise (`markdown-vendor`) into long-lived chunks, keeps secondary pages lazily loaded, and lazy-loads highlight.js languages; no chunk exceeds 500 kB. Production builds make no external network requests. Demo mode's `MockAthenaApi` is only loaded when demo mode is enabled.
+
+Screenshots from the design pass are kept locally under `dashboard/.screenshots/` (gitignored; baseline, per-phase and login captures).
 
 ## Backend API used
 
@@ -170,7 +212,8 @@ The dashboard calls only the documented backend endpoints:
 | `GET /tasks`, `POST /tasks`, `GET /tasks/{id}`, `PATCH /tasks/{id}`, `POST /tasks/{id}/complete`, `POST /tasks/{id}/archive` | Persisted task CRUD/search, completion and archival. |
 | `GET /reminders`, `POST /reminders`, `GET /reminders/deliveries`, `GET /reminders/{id}`, `POST /reminders/{id}/cancel` | Persisted reminders, upcoming/delivery history and cancellation. |
 | `GET /briefings/daily`, `GET /briefings/weekly` | Timezone-aware daily and weekly briefings. |
-| `GET /research/status`, `POST /research/search`, `POST /research/read`, `GET /research/sources`, `GET /research/sources/{id}`, `POST /research/synthesize` | Search provider status, web search, SSRF-safe page fetch/extraction, stored sources and fetched-only synthesis with citations. |
+| `GET /research/status`, `POST /research/search`, `POST /research/read`, `GET /research/sources`, `GET /research/sources/{id}`, `POST /research/synthesize`, `POST /research/ask`, `GET /research/runs`, `GET /research/runs/{id}` | Search provider status, web search, SSRF-safe page fetch/extraction, stored sources, fetched-only synthesis with citations, the streaming mode-based research pipeline (`progress`/`final`/`error` SSE events) and saved research-run history/reopen. |
+| `GET /search/usage` | Provider budgets/usage, circuit breaker state and cache stats for the Research page usage panel. |
 | `GET /files/roots`, `GET /files/list`, `POST /files/process`, `GET /files/documents`, `GET /files/documents/{id}`, `POST /files/search`, `POST /files/analyze`, `POST /files/summarize`, `POST /files/delete` | Allowlisted file browsing, local document extraction, local search, table analysis, consent-gated summaries and confirmed processed-record deletion. |
 | `GET /tools`, `POST /tools/execute`, `GET /tools/approvals`, `POST /tools/approvals`, `GET /tools/approvals/{id}`, `POST /tools/approvals/{id}/approve`, `POST /tools/approvals/{id}/reject`, `POST /tools/approvals/{id}/execute` | Tool catalog/model schemas, free-tool execution and exact-argument approval workflow (Dashboard Phase 6 pages call the productivity/research/files APIs; tool endpoints are available to backend clients). |
 | `GET /google/status`, `POST /google/oauth/start`, `POST /google/disconnect`, `PUT /google/consent`, `GET /google/audit`, `POST /google/check` | Google connection/configuration/scope status, OAuth authorization URL start (the browser navigates to Google), confirmed disconnect/revocation result, per-service data-sharing consent, safe audit history and minimal read-only service checks. No client secret or tokens are sent to the browser. |
@@ -180,7 +223,7 @@ The client validates response payloads and SSE frames before updating the UI, no
 
 ### Model routing and the Intelligence page
 
-- The sidebar switches between **Chat**, **Tasks**, **Research**, **Files**, **Google**, **Memory** and **Intelligence**.
+- The sidebar switches between **Today**, **Chat**, **Tasks**, **Research**, **Files**, **Google**, **Memory**, **Intelligence** and **System**; **Today** is the default view. On narrow screens a five-slot tab bar (Today, Chat, Tasks, Research, More) exposes the same destinations.
 - Chat landing and thread views include routing controls: choose a **Task type** (`everyday_conversation`, `reasoning`, `coding`, `research_analysis`, `summarization`, `tool_action_planning`) and an optional **This message only** model override. An active conversation also exposes a **This conversation** override. **Manage models** opens the Intelligence page.
 - Routing precedence is one-message override, then conversation override, then global mode. A temporary override is sent as `temporary_model_key`, explains that it reverts after sending, clears after the request finishes or is stopped, and is never persisted as a conversation or global setting.
 - **Auto** routing lets the backend choose an eligible enabled, configured model by task category, required capabilities, priority, health and cooldown, with ordered per-task fallback. **Manual** routing pins requests to one selected model and fails clearly if that model is unavailable instead of silently falling back.
@@ -207,7 +250,9 @@ The client validates response payloads and SSE frames before updating the UI, no
 
 ### Research page
 
-- **Research** shows the configured search provider (Tavily or Brave), configuration state, privacy note, max results and source counts from `/research/status`. If no provider is configured, it explains that search is unavailable while direct URL reading remains usable.
+- **Research** shows the configured search provider status, privacy note, max results and source counts from `/research/status`, plus a **Search budgets & cache** panel from `/search/usage` (per-provider configured state, monthly budget, day/month usage, remaining budget, soft-limit and circuit state, cache entries/hits/size and last safe error code). If no provider is configured, it explains that search is unavailable — with the exact no-provider message — while direct URL reading remains usable.
+- **Ask research** runs the mode-based pipeline via `POST /research/ask`. Choose `quick`, `standard` (default) or `deep`, then watch live SSE progress (`planning`, `searching` with provider, `reading`, `checking_gaps`, `writing`). The final card shows the answer as plain text (never rendered as HTML), `[S#]` citations and sourced cards, mode/grounding/attribution details, and errors are shown clearly without claiming success (including the `503 search_not_configured` message).
+- **Recent runs** lists saved runs from `GET /research/runs` (newest first, with status, mode, question and source/citation counts). **Open saved run** fetches `GET /research/runs/{id}` and reopens the stored answer, citations, sources and grounding without re-running searches; saved answers are rendered as plain text. Failed or cancelled runs show their safe status/error details without claiming an answer exists.
 - Running a search stores results as **unverified snippets**; each card is clearly marked as unverified and includes a source link. **Open & extract** fetches and extracts the page through the backend; only fetched sources show extracted text and can be selected for synthesis. Failed fetches are shown as not read and can never be selected or cited.
 - The sources library can be filtered by status and inspected in a detail panel. Fetched source content is labelled as untrusted external content. Synthesis sends only selected fetched source IDs; the result displays the answer, citation links, any invalid citation markers/warnings, grounding flags and model attribution from the backend. Errors are shown without fabricating a result.
 
@@ -249,11 +294,11 @@ Stop is supported by the existing backend: aborting the streaming request closes
 
 - First load in live mode checks the backend session; unauthenticated users see the sign-in screen. Session expiry (HTTP `401`) returns to sign-in with a session-ended notice.
 - Loading, empty, offline, backend-error, permission-denied, provider-not-configured, invalid-registry, no-enabled-model, retry and session-ended states are handled explicitly. Errors distinguish retryable send failures from failures that occurred after streaming started.
-- Messages are rendered as plain text (no raw HTML injection), with timestamps, streaming dots/cursor, cancelled/failed status, safe error notices and routing attribution. Replies are sent to the configured backend provider only; the browser never contacts the provider directly.
-- Light and dark themes follow the OS preference until the user toggles the theme; the explicit choice is stored under `athena.theme` in `localStorage`.
+- Messages are rendered through the safe Markdown pipeline (`react-markdown` + `remark-gfm` + `rehype-sanitize`, no raw HTML and no `dangerouslySetInnerHTML`): links are limited to `http`, `https` and `mailto`, open in a new tab with `rel="noopener noreferrer"`, and other protocols become plain text; images are shown as plain links; fenced code blocks get a copy button and lazy, token-based syntax highlighting. Messages include timestamps, streaming dots/cursor, cancelled/failed status, source citation pills, safe error notices and routing attribution. Replies are sent to the configured backend provider only; the browser never contacts the provider directly.
+- The theme defaults to dark and can be set to light, dark or auto (follow the OS) from the topbar; the explicit choice is stored under `athena.theme` in `localStorage`.
 - Semantic landmarks and buttons, a skip link, visible focus rings, labelled controls, live-region announcements, keyboard-friendly composer (`Enter` sends, `Shift+Enter` inserts a newline), Escape-to-close mobile navigation and reduced-motion support are included.
 - Phone and narrow layouts use a drawer sidebar; desktop uses a persistent conversation sidebar. The composer, routing controls, message stream, Tasks, Research, Files, Memory and Intelligence views adapt to small viewports.
-- Message text is plain text with preserved line breaks. Markdown rendering, attachments, editing conversations, settings/profile screens and onboarding are not part of Phases 2–6. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser. The Memory page edits stored memories only; it does not edit `config/identity.yaml` or conversation history. The Tasks/Research/Files pages use only the documented backend APIs and do not access the local filesystem, search providers or LLM providers directly. Voice controls disable conflicting text composer/starters while a voice turn is active and expose labelled buttons, status live regions and microphone-level/status announcements.
+- Messages use the safe Markdown renderer described above; message editing/regeneration, attachments, settings/profile screens and onboarding are not implemented because the backend exposes no endpoints for them. The Intelligence page inspects and configures routing; it does not edit `config/models.yaml` or provider credentials from the browser. The Memory page edits stored memories only; it does not edit `config/identity.yaml` or conversation history. The Tasks/Research/Files pages use only the documented backend APIs and do not access the local filesystem, search providers or LLM providers directly. Voice controls disable conflicting text composer/starters while a voice turn is active and expose labelled buttons, status live regions, a linear microphone-level meter and status announcements.
 
 ## Tests and offline validation
 
@@ -275,9 +320,9 @@ The Vitest suite runs entirely offline with mocked network calls and synthetic d
 - Demo adapter streaming, cancellation, synthetic-data labelling, synthetic registry/unknown quota, manual/auto routing, task route reorder/reset, conversation and temporary override precedence, rejected unavailable overrides with no saved turn, model-test health updates, synthetic seeded memories, memory search/filter, create/correction/supersession/history, delete/export and secret rejection.
 - Live Phase 5 voice API client: raw-audio `POST /voice/turns` request shape/query parameters/credentials, SSE voice event parsing/validation (`session`, `state`, `transcript`, `turn`, `assistant`, `speech` browser/server, `done` timings/speech_error, `error`, `cancelled`), `DELETE /voice/sessions/{id}` cancellation and malformed payload rejection.
 - Demo and live voice adapter/helper coverage: `MockAthenaApi` synthetic voice streams/cancel and voice readiness, `BrowserVoiceRecorder`/`DemoVoiceRecorder` lifecycle and permission/secure-context helpers, and `VoicePlayback` browser/server sequential playback and interruption with mocked browser APIs.
-- Live Phase 6 API client: task list filters/CRUD/complete/archive requests, reminder list/create/cancel and briefing queries, research status/search/read/source detail/synthesis bodies and responses, file roots/listing/process/document detail/search/analyze/summarize/delete requests, consent/confirmation error envelopes and malformed payload rejection.
-- Demo Phase 6 adapter: synthetic task/reminder lifecycle and filters, timezone briefings, unverified search snippets, local fetch/failure handling, fetched-only synthesis citations, allowlisted file browsing/processing, unsafe path/type/size/root rejections, table analysis, external consent gating and confirmed record deletion with no network calls.
-- App flows for Phase 6 with an injected fake API: Tasks page briefings/create/complete/archive/cancel confirmations and task error/retry; Research page provider status, search, reading results, fetched-only selection/synthesis citations and error handling without claiming success; Files page roots/browsing/processing/table preview/external consent gate/delete confirmation and processing errors.
+- Live Phase 6 API client: task list filters/CRUD/complete/archive requests, reminder list/create/cancel and briefing queries, research status/search/read/source detail/synthesis bodies and responses, research run list/detail requests with malformed payload rejection, `/search/usage` success/malformed payloads, SSE `POST /research/ask` progress/final/error/incomplete/malformed streams and 503 preflight, file roots/listing/process/document detail/search/analyze/summarize/delete requests, consent/confirmation error envelopes and malformed payload rejection.
+- Demo Phase 6 adapter: synthetic task/reminder lifecycle and filters, timezone briefings, unverified search snippets, local fetch/failure handling, fetched-only synthesis citations, saved synthetic ask runs for history/reopen, allowlisted file browsing/processing, unsafe path/type/size/root rejections, table analysis, external consent gating and confirmed record deletion with no network calls.
+- App flows for Phase 6 with an injected fake API: Tasks page briefings/create/complete/archive/cancel confirmations and task error/retry; Research page provider status, search, reading results, fetched-only selection/synthesis citations, ask mode selection, live progress, plain-text answer/script escaping, saved-run history reopen as plain text, failed saved-run status details, cited sourced cards, usage panel and clear no-provider errors; Files page roots/browsing/processing/table preview/external consent gate/delete confirmation and processing errors.
 - Live Phase 7 API client: Google status, OAuth start, disconnect, consent, audit query/body and check requests, credential inclusion, backend error envelopes and malformed payload rejection.
 - Demo Phase 7 adapter: synthetic connected Google state, disabled write features, seeded audit, consent updates, service checks, OAuth start and disconnect mutating demo state only with no network calls, plus validation errors.
 - App flows for Phase 7 with an injected fake API: Google page connection/scope/service/audit render, Calendar check, consent toggle, confirmed disconnect, non-HTTPS authorization URL refusal/reauthorization warning and status error retry.
