@@ -21,7 +21,7 @@ function IconBase({ size = 18, className, children, filled = false }: IconBasePr
       viewBox="0 0 24 24"
       fill={filled ? 'currentColor' : 'none'}
       stroke="currentColor"
-      strokeWidth={filled ? 0 : 1.7}
+      strokeWidth={filled ? 0 : 1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
     >

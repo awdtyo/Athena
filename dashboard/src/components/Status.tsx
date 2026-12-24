@@ -5,7 +5,7 @@ import type {
   IntelligenceResponse,
   ReadyResponse,
 } from '../api/types';
-import type { Theme } from '../hooks/useTheme';
+import type { ResolvedTheme } from '../hooks/useTheme';
 import { modelShortLabel } from '../lib/routing';
 import { MoonIcon, SunIcon } from './Icons';
 
@@ -159,7 +159,7 @@ export function ThemeToggle({
   theme,
   onToggle,
 }: {
-  theme: Theme;
+  theme: ResolvedTheme;
   onToggle: () => void;
 }) {
   const label = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';

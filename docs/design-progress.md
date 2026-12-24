@@ -1,0 +1,41 @@
+# Dashboard premium UI — progress log
+
+Branch: `design/premium-ui`
+Goal: calm, composed butler-assistant dashboard (dark by default, matching light theme, single teal accent, serif display headings, quiet motion, short copy).
+
+## Baseline (before any change)
+
+- Node used: `v26.13.1` (system default Node 18 cannot run Vite 8; activate nvm 26 before any command).
+- `npm test -- --run`: **150 passed / 23 files** (all green).
+- `npm run typecheck`: clean.
+- `npm run lint`: clean.
+- `npm run build`: succeeded with **one chunk-size warning** (`index-*.js` 660.14 kB / gzip 188.70 kB > 500 kB).
+  - `dist/index.html` 0.88 kB (gzip 0.49)
+  - `dist/assets/index-*.css` 84.76 kB (gzip 12.80)
+  - `dist/assets/SystemPage-*.js` 16.32 kB (gzip 4.11)
+  - `dist/assets/MemoryPage-*.js` 16.34 kB (gzip 4.63)
+  - `dist/assets/TasksPage-*.js` 19.86 kB (gzip 4.67)
+  - `dist/assets/GooglePage-*.js` 22.22 kB (gzip 5.84)
+  - `dist/assets/IntelligencePage-*.js` 25.86 kB (gzip 6.43)
+  - `dist/assets/FilesPage-*.js` 26.34 kB (gzip 6.33)
+  - `dist/assets/ResearchPage-*.js` 29.96 kB (gzip 6.52)
+  - `dist/assets/index-*.js` 660.14 kB (gzip 188.70)
+- Screenshots: `dashboard/.screenshots/baseline/` — every page at 390x844 and 1440x900, dark and light themes, demo mode (`VITE_ATHENA_DEMO_MODE=true`), reviewed.
+  - Observed baseline issues: the "light" theme currently renders dark (tokens `:root` uses dark colors), no self-hosted fonts, sidebar/topbar dense, no Today home, no command palette, no mobile bottom tabs, raw JSON approval arguments, no code-block copy/highlighting, no citation pills, no voice orb, mock API bundled into production entry.
+- Demo mode: run dev with `VITE_ATHENA_DEMO_MODE=true npm run dev` (or set it in gitignored `.env.local`). Uses `MockAthenaApi` in memory, no backend.
+- Screenshot tooling: Playwright 1.57.0 via `/tmp/pw` (not added to package.json); Chromium from existing cache.
+
+## Phases
+
+| Phase | Status | Notes | Remaining issues |
+| --- | --- | --- | --- |
+| 1 — Foundation | done | Rebuilt tokens (dark default, light, auto; 4 surfaces, spacing/type/motion scales, AA palette); self-hosted Inter/Newsreader/JetBrains Mono Latin variable woff2 with preload; split app.css into base/components/shell/landing/chat/pages/responsive/utilities under @layer; standardized Icons to 24 grid/1.6 stroke. Tests 150, typecheck/lint/build pass; screenshots reviewed in both themes and viewports. | Build chunk warning still present (addressed phase 7). Light theme now actually light. |
+| 2 — Shell & navigation | pending | | |
+| 3 — Chat | pending | | |
+| 4 — Evidence & action cards | pending | | |
+| 5 — Today home | pending | | |
+| 6 — Voice visual | pending | | |
+| 7 — Motion & performance | pending | | |
+| 8 — Brand & install readiness | pending | | |
+| 9 — Accessibility & final QA | pending | | |
+| 10 — Docs | pending | | |

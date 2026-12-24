@@ -1,44 +1,85 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type Theme = 'light' | 'dark';
+export type Theme = 'light' | 'dark' | 'auto';
+export type ResolvedTheme = 'light' | 'dark';
 
-function preferredTheme(): Theme {
+const THEME_KEY = 'athena.theme';
+const THEME_COLORS: Record<ResolvedTheme, string> = {
+  dark: '#0c1211',
+  light: '#f4f3ee',
+};
+
+function readStoredTheme(): Theme {
   try {
-    const stored = window.localStorage.getItem('athena.theme');
-    if (stored === 'light' || stored === 'dark') {
+    const stored = window.localStorage.getItem(THEME_KEY);
+    if (stored === 'light' || stored === 'dark' || stored === 'auto') {
       return stored;
     }
   } catch {
     // Ignore unavailable storage.
   }
-  if (
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  ) {
-    return 'dark';
-  }
-  return 'light';
+  return 'dark';
 }
 
-export function useTheme(): { theme: Theme; toggleTheme: () => void } {
-  const [theme, setTheme] = useState<Theme>(preferredTheme);
+function systemTheme(): ResolvedTheme {
+  if (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: light)').matches
+  ) {
+    return 'light';
+  }
+  return 'dark';
+}
+
+function resolve(theme: Theme): ResolvedTheme {
+  return theme === 'auto' ? systemTheme() : theme;
+}
+
+export function useTheme(): {
+  theme: Theme;
+  resolvedTheme: ResolvedTheme;
+  setTheme: (theme: Theme) => void;
+  toggleTheme: () => void;
+} {
+  const [theme, setThemeState] = useState<Theme>(readStoredTheme);
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
+    resolve(readStoredTheme()),
+  );
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
+    const apply = () => {
+      const next = resolve(theme);
+      setResolvedTheme(next);
+      document.documentElement.dataset.theme = theme;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute('content', THEME_COLORS[next]);
+      }
+    };
+    apply();
     try {
-      window.localStorage.setItem('athena.theme', theme);
+      window.localStorage.setItem(THEME_KEY, theme);
     } catch {
       // Theme still applies for this visit even if storage is blocked.
     }
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#101713' : '#f4f2ea');
+    if (theme !== 'auto' || typeof window.matchMedia !== 'function') {
+      return;
     }
+    const query = window.matchMedia('(prefers-color-scheme: light)');
+    query.addEventListener('change', apply);
+    return () => query.removeEventListener('change', apply);
   }, [theme]);
 
-  const toggleTheme = useCallback(() => {
-    setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
+  const setTheme = useCallback((next: Theme) => {
+    setThemeState(next);
   }, []);
 
-  return { theme, toggleTheme };
+  const toggleTheme = useCallback(() => {
+    setThemeState((current) => {
+      const currentResolved = resolve(current);
+      return currentResolved === 'dark' ? 'light' : 'dark';
+    });
+  }, []);
+
+  return { theme, resolvedTheme, setTheme, toggleTheme };
 }

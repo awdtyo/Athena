@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import type { AthenaApi } from './api/types';
 import { ChatLanding } from './components/ChatLanding';
 import { ChatView } from './components/ChatView';
@@ -9,26 +9,61 @@ import {
   NoticeBanner,
 } from './components/Feedback';
 import { SparkIcon } from './components/Icons';
-import { FilesPage } from './components/FilesPage';
-import { GooglePage } from './components/GooglePage';
-import { IntelligencePage } from './components/IntelligencePage';
 import { LoginScreen } from './components/LoginScreen';
-import { MemoryPage } from './components/MemoryPage';
-import { ResearchPage } from './components/ResearchPage';
-import { SystemPage } from './components/SystemPage';
-import { TasksPage } from './components/TasksPage';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
+import { getApiOriginWarning } from './config';
 import { useAthenaApp } from './hooks/useAthenaApp';
 import { useTheme } from './hooks/useTheme';
 
+const TasksPage = lazy(() =>
+  import('./components/TasksPage').then((module) => ({
+    default: module.TasksPage,
+  })),
+);
+const ResearchPage = lazy(() =>
+  import('./components/ResearchPage').then((module) => ({
+    default: module.ResearchPage,
+  })),
+);
+const FilesPage = lazy(() =>
+  import('./components/FilesPage').then((module) => ({
+    default: module.FilesPage,
+  })),
+);
+const SystemPage = lazy(() =>
+  import('./components/SystemPage').then((module) => ({
+    default: module.SystemPage,
+  })),
+);
+const GooglePage = lazy(() =>
+  import('./components/GooglePage').then((module) => ({
+    default: module.GooglePage,
+  })),
+);
+const IntelligencePage = lazy(() =>
+  import('./components/IntelligencePage').then((module) => ({
+    default: module.IntelligencePage,
+  })),
+);
+const MemoryPage = lazy(() =>
+  import('./components/MemoryPage').then((module) => ({
+    default: module.MemoryPage,
+  })),
+);
+
 interface AppProps {
   api: AthenaApi;
+  apiBaseUrl?: string;
 }
 
-export function App({ api }: AppProps) {
+export function App({ api, apiBaseUrl }: AppProps) {
   const app = useAthenaApp(api);
-  const { theme, toggleTheme } = useTheme();
+  const { resolvedTheme, toggleTheme } = useTheme();
+  const apiOriginWarning =
+    apiBaseUrl && typeof window !== 'undefined'
+      ? getApiOriginWarning(apiBaseUrl, window.location.origin)
+      : null;
 
   useEffect(() => {
     if (!app.sidebarOpen) {
@@ -59,6 +94,7 @@ export function App({ api }: AppProps) {
         readiness={app.readiness}
         statusError={app.statusError}
         sessionNotice={app.sessionNotice}
+        apiOriginWarning={apiOriginWarning}
         loginError={app.loginError}
         isLoggingIn={app.isLoggingIn}
         onLogin={app.login}
@@ -210,13 +246,21 @@ export function App({ api }: AppProps) {
           activeConversation={app.activeConversation}
           temporaryModelKey={app.temporaryModelKey}
           sidebarOpen={app.sidebarOpen}
-          theme={theme}
+          theme={resolvedTheme}
           onOpenSidebar={app.openSidebar}
           onToggleTheme={toggleTheme}
         />
 
         <div className="banners">
           {app.mode === 'demo' && <DemoBanner />}
+
+          {app.mode === 'live' && apiOriginWarning && (
+            <NoticeBanner
+              tone="warning"
+              title="Dashboard and API origins differ"
+              message={apiOriginWarning}
+            />
+          )}
 
           {app.mode === 'live' &&
             app.connectionStatus === 'offline' && (
@@ -272,6 +316,18 @@ export function App({ api }: AppProps) {
           </div>
 
           <main id="main-content" className="main-content" tabIndex={-1}>
+          <Suspense
+            fallback={
+              <div
+                className="page-loading"
+                role="status"
+                aria-live="polite"
+              >
+                <span className="spinner spinner--large" aria-hidden="true" />
+                <p>Loading page…</p>
+              </div>
+            }
+          >
           {app.accessError ? (
             <AccessDeniedView
               code={app.accessError.code}
@@ -331,6 +387,27 @@ export function App({ api }: AppProps) {
               selectedSourceIds={app.selectedResearchSourceIds}
               synthesis={app.researchSynthesis}
               isSynthesizing={app.isSynthesizing}
+              mode={app.researchMode}
+              askResult={app.researchAskResult}
+              askProgress={app.researchAskProgress}
+              askError={app.researchAskError}
+              isAsking={app.isAskingResearch}
+              runs={app.researchRuns}
+              runsTotal={app.researchRunsTotal}
+              runsStatus={app.researchRunsStatus}
+              runsError={app.researchRunsError}
+              openedRun={app.openedResearchRun}
+              openingRunId={app.openingResearchRunId}
+              onRefreshRuns={app.refreshResearchRuns}
+              onOpenRun={app.openResearchRun}
+              searchUsage={app.searchUsage}
+              searchUsageStatus={app.searchUsageStatus}
+              searchUsageError={app.searchUsageError}
+              onModeChange={app.updateResearchMode}
+              onClearAskError={app.clearResearchAskError}
+              onAsk={app.runResearchAsk}
+              onCancelAsk={app.cancelResearchAsk}
+              onRefreshUsage={app.refreshSearchUsage}
               onFilterChange={app.updateResearchFilter}
               onClearActionError={app.clearResearchActionError}
               onRefreshStatus={app.refreshResearchStatus}
@@ -564,6 +641,7 @@ export function App({ api }: AppProps) {
               onDismissChatError={app.dismissChatError}
             />
           )}
+          </Suspense>
         </main>
 
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">

@@ -5,7 +5,7 @@ import type {
   ReadyResponse,
 } from '../api/types';
 import type { ConnectionStatus } from '../hooks/useAthenaApp';
-import type { Theme } from '../hooks/useTheme';
+import type { ResolvedTheme } from '../hooks/useTheme';
 import { MenuIcon } from './Icons';
 import {
   ProviderBadge,
@@ -25,7 +25,7 @@ interface TopbarProps {
   activeConversation: Conversation | null;
   temporaryModelKey: string | null;
   sidebarOpen: boolean;
-  theme: Theme;
+  theme: ResolvedTheme;
   onOpenSidebar: () => void;
   onToggleTheme: () => void;
 }
