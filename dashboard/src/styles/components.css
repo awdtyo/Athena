@@ -579,18 +579,18 @@
 
 .status-dot--online {
   background: var(--color-success);
-  box-shadow: 0 0 0 3px var(--color-success-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-success) 28%, transparent);
 }
 
 .status-dot--offline {
   background: var(--color-danger);
-  box-shadow: 0 0 0 3px var(--color-danger-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 28%, transparent);
 }
 
 .status-dot--checking,
 .status-dot--warning {
   background: var(--color-warning);
-  box-shadow: 0 0 0 3px var(--color-warning-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warning) 28%, transparent);
 }
 
 .status-dot--checking {
@@ -599,7 +599,7 @@
 
 .status-dot--demo {
   background: var(--color-demo);
-  box-shadow: 0 0 0 3px var(--color-demo-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-demo) 28%, transparent);
 }
 
 .status-pill--demo {

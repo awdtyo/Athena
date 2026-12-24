@@ -438,7 +438,7 @@
   height: 22px;
   border-radius: 50%;
   background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   font-size: var(--text-2xs);
   font-weight: 700;
 }
@@ -574,7 +574,7 @@
 
 .badge--accent {
   background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 .model-facts {
@@ -791,7 +791,7 @@
   height: 36px;
   border-radius: 50%;
   background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 .memory-distinction h2 {
@@ -871,7 +871,7 @@
 .memory-input:focus,
 .memory-textarea:focus {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px var(--color-accent-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 28%, transparent);
   outline: none;
 }
 
@@ -1230,7 +1230,7 @@
 
 .p6-card.is-active {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
 
 .p6-card-head {
@@ -1509,7 +1509,7 @@
 
 .p6-root-button.is-active {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
 
 .p6-root-button:disabled {
@@ -2313,7 +2313,11 @@
 .today-card--briefing {
   grid-column: 1 / -1;
   background:
-    radial-gradient(120% 140% at 100% 0%, var(--color-accent-soft), transparent 55%),
+    radial-gradient(
+      120% 140% at 100% 0%,
+      color-mix(in srgb, var(--color-accent) 16%, transparent),
+      transparent 55%
+    ),
     var(--color-surface);
 }
 
@@ -2548,7 +2552,7 @@
 
 .today-status-dot.is-ready {
   background: var(--color-success);
-  box-shadow: 0 0 0 3px var(--color-success-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-success) 28%, transparent);
 }
 
 .today-gauges {

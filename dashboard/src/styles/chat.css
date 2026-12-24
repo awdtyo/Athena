@@ -110,7 +110,7 @@
 
 .message-status--streaming {
   background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 .message-status--cancelled {
@@ -350,7 +350,7 @@
 .attribution-pill--conversation_override,
 .attribution-pill--manual {
   background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 .attribution-pill--fallback {
