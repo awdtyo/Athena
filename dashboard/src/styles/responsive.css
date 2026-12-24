@@ -39,6 +39,9 @@
     width: min(88vw, 332px);
     height: 100vh;
     height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
     border-right: 1px solid var(--color-border);
     box-shadow: var(--shadow-lg);
     transform: translateX(-105%);
@@ -46,6 +49,12 @@
     transition:
       transform 220ms ease,
       visibility 220ms ease;
+  }
+
+  .conversation-scroll {
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow-y: visible;
   }
 
   .sidebar.is-open {
