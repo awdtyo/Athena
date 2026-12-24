@@ -63,7 +63,7 @@ Useful options:
 # Custom no-hype list
 .venv/bin/python scripts/persona_check.py --hype-words "amazing,revolutionary"
 # Only some prompts, comma-separated keys
-.venv/bin/python scripts/persona_check.py --only greeting,flawed_plan
+.venv/bin/python scripts/persona_check.py --only greeting,flawed_backup_plan
 # Machine-readable output
 .venv/bin/python scripts/persona_check.py --json
 ```
