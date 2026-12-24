@@ -574,6 +574,80 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=11,
+        name="durable_chat_jobs",
+        statements=(
+            """
+            CREATE TABLE chat_jobs (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                user_message_id TEXT NOT NULL,
+                assistant_message_id TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (
+                    status IN ('running', 'complete', 'failed', 'cancelled')
+                ),
+                error_code TEXT,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX chat_jobs_conversation_idx
+                ON chat_jobs (conversation_id)
+            """,
+            """
+            CREATE INDEX chat_jobs_assistant_message_idx
+                ON chat_jobs (assistant_message_id)
+            """,
+            """
+            CREATE TABLE chat_job_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL
+                    REFERENCES chat_jobs(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                event TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (job_id, seq)
+            )
+            """,
+            """
+            CREATE INDEX chat_job_events_job_seq_idx
+                ON chat_job_events (job_id, seq)
+            """,
+            """
+            CREATE TABLE message_idempotency (
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                idempotency_key TEXT NOT NULL,
+                user_message_id TEXT NOT NULL,
+                assistant_message_id TEXT NOT NULL,
+                job_id TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (conversation_id, idempotency_key)
+            )
+            """,
+            """
+            CREATE TABLE conversation_drafts (
+                conversation_id TEXT PRIMARY KEY
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE ui_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 

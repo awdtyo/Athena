@@ -244,6 +244,20 @@ export function parseChatStreamEvent(frame: SseMessage): ChatStreamEvent | null 
         assistant_message_id: payload.assistant_message_id,
         assistant_message: payload.assistant_message,
       };
+    case 'cancelled':
+      if (
+        !isString(payload.conversation_id) ||
+        !isString(payload.assistant_message_id) ||
+        !isMessage(payload.assistant_message)
+      ) {
+        throw invalidStream();
+      }
+      return {
+        type: 'cancelled',
+        conversation_id: payload.conversation_id,
+        assistant_message_id: payload.assistant_message_id,
+        assistant_message: payload.assistant_message,
+      };
     case 'tool_started':
     case 'tool_finished': {
       if (

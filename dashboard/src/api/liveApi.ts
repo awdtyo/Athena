@@ -5,6 +5,7 @@ import type {
   BriefingOptions,
   ChatStreamEvent,
   Conversation,
+  ConversationDraft,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
@@ -56,6 +57,7 @@ import type {
   MemoryStatus,
   MemoryUpdateInput,
   Message,
+  MessageEventsOptions,
   ModelAttribution,
   ModelHealth,
   ModelInfo,
@@ -110,6 +112,7 @@ import type {
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
   ToolPolicy,
+  UiState,
   VoiceCancelResponse,
   VoiceReadinessCheck,
   VoiceStreamEvent,
@@ -2213,6 +2216,9 @@ export class LiveAthenaApi implements AthenaApi {
     if (options.toolsEnabled !== undefined) {
       body.tools_enabled = options.toolsEnabled;
     }
+    if (options.idempotencyKey) {
+      body.idempotency_key = options.idempotencyKey;
+    }
     const response = await this.fetchRaw(
       `/conversations/${encodeURIComponent(conversationId)}/messages`,
       {
@@ -2261,7 +2267,11 @@ export class LiveAthenaApi implements AthenaApi {
       if (!event) {
         return;
       }
-      if (event.type === 'done' || event.type === 'error') {
+      if (
+        event.type === 'done' ||
+        event.type === 'error' ||
+        event.type === 'cancelled'
+      ) {
         terminal = true;
       }
       options.onEvent(event);
@@ -2341,6 +2351,210 @@ export class LiveAthenaApi implements AthenaApi {
       }
     }
   }
+  async getDraft(
+    conversationId: string,
+    options: RequestOptions = {},
+  ): Promise<ConversationDraft | null> {
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/draft`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !('draft' in payload)) {
+      throw invalidResponse();
+    }
+    if (payload.draft === null) {
+      return null;
+    }
+    const draft = payload.draft;
+    if (
+      !isRecord(draft) ||
+      !isString(draft.conversation_id) ||
+      !isString(draft.content) ||
+      !isString(draft.updated_at)
+    ) {
+      throw invalidResponse();
+    }
+    return {
+      conversation_id: draft.conversation_id,
+      content: draft.content,
+      updated_at: draft.updated_at,
+    };
+  }
+
+  async saveDraft(
+    conversationId: string,
+    content: string,
+    options: RequestOptions = {},
+  ): Promise<ConversationDraft | null> {
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/draft`,
+      {
+        method: 'PUT',
+        body: { content },
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    return this.getDraft(conversationId, options);
+  }
+
+  async getUiState(options: RequestOptions = {}): Promise<UiState> {
+    const response = await this.fetchRaw('/ui/state', { signal: options.signal });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload)) {
+      throw invalidResponse();
+    }
+    const last = payload.last_conversation_id;
+    if (last !== null && !isString(last)) {
+      throw invalidResponse();
+    }
+    const offsets: Record<string, number> = {};
+    if (isRecord(payload.scroll_offsets)) {
+      for (const [key, value] of Object.entries(payload.scroll_offsets)) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          offsets[key] = value;
+        }
+      }
+    }
+    return {
+      last_conversation_id: last as string | null,
+      scroll_offsets: offsets,
+    };
+  }
+
+  async saveUiState(
+    state: UiState,
+    options: RequestOptions = {},
+  ): Promise<UiState> {
+    const response = await this.fetchRaw('/ui/state', {
+      method: 'PUT',
+      body: state,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    return this.getUiState(options);
+  }
+
+  async cancelMessageGeneration(
+    conversationId: string,
+    messageId: string,
+    options: RequestOptions = {},
+  ): Promise<{ cancelled: boolean }> {
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/cancel`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || typeof payload.cancelled !== 'boolean') {
+      throw invalidResponse();
+    }
+    return { cancelled: payload.cancelled };
+  }
+
+  async reattachMessageEvents(
+    conversationId: string,
+    messageId: string,
+    options: MessageEventsOptions,
+  ): Promise<void> {
+    const query = options.afterSeq ? `?after_seq=${options.afterSeq}` : '';
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/events${query}`,
+      {
+        signal: options.signal,
+        accept: 'text/event-stream',
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/event-stream') || !response.body) {
+      throw invalidResponse();
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    let terminal = false;
+    let aborted = false;
+    const handleAbort = () => {
+      aborted = true;
+      void reader.cancel().catch(() => undefined);
+    };
+    if (options.signal?.aborted) {
+      handleAbort();
+    } else {
+      options.signal?.addEventListener('abort', handleAbort, { once: true });
+    }
+    const handleFrame = (frame: { event: string; data: string; id?: string }): void => {
+      if (terminal || aborted) {
+        return;
+      }
+      const event = parseChatStreamEvent(frame);
+      if (!event) {
+        return;
+      }
+      if (
+        event.type === 'done' ||
+        event.type === 'error' ||
+        event.type === 'cancelled'
+      ) {
+        terminal = true;
+      }
+      options.onEvent(event);
+    };
+    try {
+      while (!terminal && !aborted) {
+        const { done, value } = await reader.read();
+        if (aborted || options.signal?.aborted) {
+          throw createAbortError();
+        }
+        if (done) {
+          break;
+        }
+        for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
+          handleFrame(frame);
+          if (terminal || aborted) {
+            break;
+          }
+        }
+      }
+      if (!terminal && !aborted) {
+        for (const frame of parser.finish()) {
+          handleFrame(frame);
+          if (terminal) {
+            break;
+          }
+        }
+      }
+    } finally {
+      options.signal?.removeEventListener('abort', handleAbort);
+      try {
+        await reader.cancel();
+      } catch {
+        // Cleanup is best-effort.
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock-release errors.
+      }
+    }
+  }
+
   async streamVoiceTurn(options: StreamVoiceTurnOptions): Promise<void> {
     const params = new URLSearchParams();
     if (options.conversationId) {

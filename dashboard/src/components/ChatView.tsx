@@ -43,6 +43,10 @@ interface ChatViewProps {
   onRejectApproval: (approvalId: string) => void;
   onExecuteApproval: (approvalId: string) => void;
   onExpireApproval: (approvalId: string) => void;
+  draft?: string;
+  onDraftChange?: (value: string) => void;
+  initialScrollTop?: number;
+  onScrollOffset?: (offset: number) => void;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryMessages: () => void;
@@ -71,6 +75,10 @@ export function ChatView({
   onRejectApproval,
   onExecuteApproval,
   onExpireApproval,
+  draft: controlledDraft,
+  onDraftChange: setControlledDraft,
+  initialScrollTop = 0,
+  onScrollOffset,
   onSend,
   onStop,
   onRetryMessages,
@@ -78,15 +86,35 @@ export function ChatView({
   onReloadChat,
   onDismissChatError,
 }: ChatViewProps) {
-  const [draft, setDraft] = useState('');
+  const [localDraft, setLocalDraft] = useState('');
+  const draft = controlledDraft ?? localDraft;
+  const onDraftChange = setControlledDraft ?? setLocalDraft;
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
 
+  const restoredRef = useRef(false);
+
   useEffect(() => {
     const element = scrollRef.current;
-    if (element && stickToBottomRef.current) {
+    if (!element || messagesStatus !== 'ready' || restoredRef.current) {
+      return;
+    }
+    restoredRef.current = true;
+    if (initialScrollTop > 0) {
+      stickToBottomRef.current = false;
+      element.scrollTop = initialScrollTop;
+      return;
+    }
+    if (stickToBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [messages, messagesStatus, initialScrollTop]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (element && stickToBottomRef.current && messagesStatus === 'ready') {
       element.scrollTop = element.scrollHeight;
     }
   }, [messages, messagesStatus]);
@@ -100,6 +128,7 @@ export function ChatView({
       element.scrollHeight - element.scrollTop - element.clientHeight < 120;
     stickToBottomRef.current = nearBottom;
     setAtBottom(nearBottom);
+    onScrollOffset?.(element.scrollTop);
   };
 
   const jumpToLatest = () => {
@@ -117,7 +146,7 @@ export function ChatView({
   };
 
   const handleSend = (content: string) => {
-    setDraft('');
+    onDraftChange('');
     onSend(content);
   };
 
@@ -189,7 +218,7 @@ export function ChatView({
           <Composer
             variant="thread"
             value={draft}
-            onChange={setDraft}
+            onChange={onDraftChange}
             onSubmit={handleSend}
             onStop={onStop}
             isStreaming={isStreaming}

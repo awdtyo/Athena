@@ -58,6 +58,7 @@ import type {
   TaskCategory,
   ToolApproval,
   ToolPolicy,
+  UiState,
   TaskCreateInput,
   TaskItem,
   TaskPriority,
@@ -68,6 +69,12 @@ import type {
   VoiceTimings,
 } from '../api/types';
 import { browserTimezone } from '../lib/timezone';
+import { ConnectivityMonitor, formatReachability } from '../lib/connectivity';
+import {
+  InMemoryOutbox,
+  createIdempotencyKey,
+  type OutboxEntry,
+} from '../lib/outbox';
 import {
   ApiError,
   errorMessage,
@@ -255,6 +262,9 @@ export function useAthenaApp(api: AthenaApi) {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const activeConversationRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [composerDraft, setComposerDraft] = useState('');
+  const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
+  const [lastSeenAt, setLastSeenAt] = useState<number | null>(null);
   const [messagesStatus, setMessagesStatus] = useState<LoadStatus>('idle');
   const [messagesError, setMessagesError] = useState<string | null>(null);
 
@@ -464,6 +474,16 @@ export function useAthenaApp(api: AthenaApi) {
 
   const operationRef = useRef(0);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const activeStreamRef = useRef<{ conversationId: string; assistantId: string } | null>(null);
+  const outboxRef = useRef(new InMemoryOutbox());
+  const connectivityRef = useRef(new ConnectivityMonitor());
+  const uiStateRef = useRef<UiState>({
+    last_conversation_id: null,
+    scroll_offsets: {},
+  });
+  const uiStateLoadedRef = useRef(false);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const scrollSaveTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const messagesRequestRef = useRef(0);
   const intelligenceRequestRef = useRef(0);
@@ -690,7 +710,13 @@ export function useAthenaApp(api: AthenaApi) {
     memoryDetailRequestRef.current += 1;
     selectedMemoryIdRef.current = null;
     activeConversationRef.current = null;
+    activeStreamRef.current = null;
     setActiveConversationId(null);
+    setComposerDraft('');
+    outboxRef.current.clear();
+    setOutboxEntries([]);
+    uiStateLoadedRef.current = false;
+    uiStateRef.current = { last_conversation_id: null, scroll_offsets: {} };
     setMessages([]);
     setMessagesStatus('idle');
     setMessagesError(null);
@@ -1205,6 +1231,8 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(readyResponse);
         setConnectionStatus('online');
         setStatusError(null);
+        connectivityRef.current.recordSuccess();
+        setLastSeenAt(Date.now());
       } catch (error) {
         if (signal?.aborted || isAbortError(error)) {
           return;
@@ -1212,6 +1240,7 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(null);
         setConnectionStatus('offline');
         setStatusError(errorMessage(error));
+        connectivityRef.current.recordFailure();
       }
     },
     [fetchStatusSnapshot],
@@ -1228,6 +1257,8 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(readyResponse);
         setConnectionStatus('online');
         setStatusError(null);
+        connectivityRef.current.recordSuccess();
+        setLastSeenAt(Date.now());
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {
           return;
@@ -1235,6 +1266,7 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(null);
         setConnectionStatus('offline');
         setStatusError(errorMessage(error));
+        connectivityRef.current.recordFailure();
       }
     };
     void syncStatus();
@@ -1247,18 +1279,27 @@ export function useAthenaApp(api: AthenaApi) {
       setReadiness(null);
       setStatusError('This device appears to be offline.');
     };
-    const handleInterval = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshStatus({ silent: true });
-      }
+    let timerId = 0;
+    const scheduleNext = () => {
+      const delay =
+        connectivityRef.current.failures > 0
+          ? connectivityRef.current.delayMs()
+          : 30_000;
+      timerId = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') {
+          void refreshStatus({ silent: true }).finally(scheduleNext);
+        } else {
+          scheduleNext();
+        }
+      }, delay);
     };
+    scheduleNext();
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    const intervalId = window.setInterval(handleInterval, 30_000);
     return () => {
       controller.abort();
-      window.clearInterval(intervalId);
+      window.clearTimeout(timerId);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -3430,6 +3471,206 @@ export function useAthenaApp(api: AthenaApi) {
     [api, clearSelectedDocument, handleAccessError, loadDocuments],
   );
 
+  const updateComposerDraft = useCallback((value: string) => {
+    setComposerDraft(value);
+  }, []);
+
+  useEffect(() => {
+    if (!activeConversationId || !api.saveDraft) {
+      return;
+    }
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+    }
+    const conversationId = activeConversationId;
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      if (activeConversationRef.current !== conversationId) {
+        return;
+      }
+      void api.saveDraft?.(conversationId, composerDraft).catch(() => undefined);
+    }, 500);
+    return () => {
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+    };
+  }, [api, activeConversationId, composerDraft]);
+
+  useEffect(() => {
+    if (!activeConversationId || !api.getDraft) {
+      return;
+    }
+    let cancelled = false;
+    const conversationId = activeConversationId;
+    void api
+      .getDraft(conversationId)
+      .then((draft) => {
+        if (cancelled || activeConversationRef.current !== conversationId) {
+          return;
+        }
+        setComposerDraft(draft?.content ?? '');
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, activeConversationId]);
+
+  const saveScrollOffset = useCallback(
+    (offset: number) => {
+      const conversationId = activeConversationRef.current;
+      if (!conversationId || !api.saveUiState) {
+        return;
+      }
+      const bounded = Math.max(0, Math.min(Math.round(offset), 5_000_000));
+      uiStateRef.current = {
+        ...uiStateRef.current,
+        last_conversation_id: conversationId,
+        scroll_offsets: {
+          ...uiStateRef.current.scroll_offsets,
+          [conversationId]: bounded,
+        },
+      };
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+      }
+      scrollSaveTimerRef.current = window.setTimeout(() => {
+        scrollSaveTimerRef.current = null;
+        void api.saveUiState?.(uiStateRef.current).catch(() => undefined);
+      }, 800);
+    },
+    [api],
+  );
+
+  const followStreamingMessage = useCallback(
+    async (conversationId: string, assistantId: string): Promise<void> => {
+      if (!api.reattachMessageEvents) {
+        return;
+      }
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+      activeStreamRef.current = { conversationId, assistantId };
+      busyRef.current = true;
+      setIsStreaming(true);
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === assistantId
+            ? { ...message, content: '', status: 'streaming' }
+            : message,
+        ),
+      );
+      try {
+        await api.reattachMessageEvents(conversationId, assistantId, {
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (activeConversationRef.current !== conversationId) {
+              return;
+            }
+            switch (event.type) {
+              case 'start':
+                activeStreamRef.current = {
+                  conversationId,
+                  assistantId: event.assistant_message_id,
+                };
+                break;
+              case 'delta':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? {
+                          ...message,
+                          content: message.content + event.text,
+                          updated_at: new Date().toISOString(),
+                        }
+                      : message,
+                  ),
+                );
+                break;
+              case 'sources':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? {
+                          ...message,
+                          sources: mergeToolSources(message.sources, event.sources),
+                        }
+                      : message,
+                  ),
+                );
+                break;
+              case 'notice':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? { ...message, notice: event.message }
+                      : message,
+                  ),
+                );
+                break;
+              case 'done':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? event.assistant_message
+                      : message,
+                  ),
+                );
+                setAnnouncement('Response complete.');
+                break;
+              case 'error':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? { ...event.assistant_message, notice: event.message }
+                      : message,
+                  ),
+                );
+                setChatError({
+                  message: event.message,
+                  code: event.code,
+                  canReload: true,
+                });
+                break;
+              case 'cancelled':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? event.assistant_message
+                      : message,
+                  ),
+                );
+                setAnnouncement('Generation stopped.');
+                break;
+              default:
+                break;
+            }
+          },
+        });
+      } catch (error) {
+        if (!isAbortError(error) && !handleAccessError(error)) {
+          void api
+            .getMessages(conversationId)
+            .then((result) => {
+              if (activeConversationRef.current === conversationId) {
+                setMessages(result.messages);
+              }
+            })
+            .catch(() => undefined);
+        }
+      } finally {
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+          activeStreamRef.current = null;
+          busyRef.current = false;
+          setIsStreaming(false);
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
   const loadMessages = useCallback(
     async (conversationId: string, showLoading = true): Promise<void> => {
       const requestId = ++messagesRequestRef.current;
@@ -3448,6 +3689,13 @@ export function useAthenaApp(api: AthenaApi) {
         setMessages(result.messages);
         setMessagesStatus('ready');
         setMessagesError(null);
+        const running = result.messages.find(
+          (message) =>
+            message.role === 'assistant' && message.status === 'streaming',
+        );
+        if (running && api.reattachMessageEvents) {
+          void followStreamingMessage(conversationId, running.id);
+        }
         setConversations((previous) =>
           sortConversations(
             previous.map((conversation) =>
@@ -3472,7 +3720,7 @@ export function useAthenaApp(api: AthenaApi) {
         setMessagesStatus('error');
       }
     },
-    [api, handleAccessError],
+    [api, handleAccessError, followStreamingMessage],
   );
 
   const resolveToolApproval = useCallback(
@@ -4206,13 +4454,21 @@ export function useAthenaApp(api: AthenaApi) {
       abortActiveStream();
       activeConversationRef.current = conversationId;
       setActiveConversationId(conversationId);
+      setComposerDraft('');
       setMessages([]);
       setMessagesStatus('loading');
       setMessagesError(null);
       setChatError(null);
+      uiStateRef.current = {
+        ...uiStateRef.current,
+        last_conversation_id: conversationId,
+      };
+      if (uiStateLoadedRef.current && api.saveUiState) {
+        void api.saveUiState(uiStateRef.current).catch(() => undefined);
+      }
       void loadMessages(conversationId, true);
     },
-    [abortActiveStream, loadMessages],
+    [abortActiveStream, api, loadMessages],
   );
 
   const reloadActiveConversation = useCallback(() => {
@@ -4229,15 +4485,54 @@ export function useAthenaApp(api: AthenaApi) {
     messagesRequestRef.current += 1;
     activeConversationRef.current = null;
     setActiveConversationId(null);
+    setComposerDraft('');
     setMessages([]);
     setMessagesStatus('idle');
+    uiStateRef.current = { ...uiStateRef.current, last_conversation_id: null };
+    if (uiStateLoadedRef.current && api.saveUiState) {
+      void api.saveUiState(uiStateRef.current).catch(() => undefined);
+    }
     setMessagesError(null);
     setChatError(null);
     setOverrideError(null);
     setSidebarOpen(false);
     setActiveView('chat');
     setFocusComposerNonce((nonce) => nonce + 1);
-  }, [abortActiveStream]);
+  }, [abortActiveStream, api]);
+
+  // Restore handoff state from the server (never localStorage).
+  useEffect(() => {
+    if (
+      authStatus !== 'authenticated' ||
+      conversationsStatus !== 'ready' ||
+      uiStateLoadedRef.current ||
+      !api.getUiState
+    ) {
+      return;
+    }
+    uiStateLoadedRef.current = true;
+    let cancelled = false;
+    void api
+      .getUiState()
+      .then((state) => {
+        if (cancelled) {
+          return;
+        }
+        uiStateRef.current = state;
+        const lastId = state.last_conversation_id;
+        if (
+          lastId &&
+          !activeConversationRef.current &&
+          conversations.some((conversation) => conversation.id === lastId)
+        ) {
+          selectConversation(lastId);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, authStatus, conversations, conversationsStatus, selectConversation]);
 
   const openSidebar = useCallback(() => setSidebarOpen(true), []);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
@@ -4325,8 +4620,14 @@ export function useAthenaApp(api: AthenaApi) {
       const operation = ++operationRef.current;
       const taskCategory = selectedTaskCategory;
       const temporaryOverride = temporaryModelKey;
+      const requestKey = createIdempotencyKey();
       setChatError(null);
       setLogoutError(null);
+      setComposerDraft('');
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
 
       let conversationId = activeConversationRef.current;
       let createdConversation = false;
@@ -4408,6 +4709,10 @@ export function useAthenaApp(api: AthenaApi) {
       setMessagesStatus('ready');
       setMessagesError(null);
       setIsStreaming(true);
+      activeStreamRef.current = {
+        conversationId: targetConversationId,
+        assistantId: localAssistantId,
+      };
       updateConversationAfterSend(targetConversationId, content);
       setAnnouncement(
         createdConversation ? 'New conversation started. ATHENA is responding.' : 'ATHENA is responding.',
@@ -4430,6 +4735,10 @@ export function useAthenaApp(api: AthenaApi) {
           case 'start':
             started = true;
             assistantId = event.assistant_message_id;
+            activeStreamRef.current = {
+              conversationId: targetConversationId,
+              assistantId: event.assistant_message_id,
+            };
             setMessages((previous) =>
               previous.map((message) => {
                 if (message.id === localUserId) {
@@ -4605,6 +4914,17 @@ export function useAthenaApp(api: AthenaApi) {
             streamAbortRef.current = null;
             setAnnouncement(`Response failed: ${event.message}`);
             break;
+          case 'cancelled':
+            terminal = true;
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId ? event.assistant_message : message,
+              ),
+            );
+            setIsStreaming(false);
+            streamAbortRef.current = null;
+            setAnnouncement('Generation stopped.');
+            break;
         }
       };
 
@@ -4615,6 +4935,7 @@ export function useAthenaApp(api: AthenaApi) {
           taskCategory,
           temporaryModelKey: temporaryOverride,
           toolsEnabled,
+          idempotencyKey: requestKey,
         });
         if (operationRef.current !== operation) {
           return;
@@ -4662,6 +4983,22 @@ export function useAthenaApp(api: AthenaApi) {
                 item.id !== assistantId,
             ),
           );
+          const isNetworkFailure =
+            !(error instanceof ApiError) || error.status >= 500;
+          if (isNetworkFailure) {
+            outboxRef.current.enqueue(
+              {
+                conversationId: targetConversationId,
+                content,
+                taskCategory,
+                temporaryModelKey: temporaryOverride,
+                toolsEnabled,
+                idempotencyKey: requestKey,
+              },
+              Date.now(),
+            );
+            setOutboxEntries(outboxRef.current.list());
+          }
           setChatError({
             message: errorMessage(error),
             code: error instanceof ApiError ? error.code : undefined,
@@ -4692,6 +5029,7 @@ export function useAthenaApp(api: AthenaApi) {
       } finally {
         if (operationRef.current === operation) {
           streamAbortRef.current = null;
+          activeStreamRef.current = null;
           busyRef.current = false;
           setIsStreaming(false);
           setIsStarting(false);
@@ -4733,11 +5071,41 @@ export function useAthenaApp(api: AthenaApi) {
     if (!controller) {
       return;
     }
+    const active = activeStreamRef.current;
+    if (active && api.cancelMessageGeneration) {
+      void api
+        .cancelMessageGeneration(active.conversationId, active.assistantId)
+        .catch(() => undefined);
+    }
     setAnnouncement('Stopping generation.');
     controller.abort();
-  }, []);
+  }, [api]);
 
   const dismissChatError = useCallback(() => setChatError(null), []);
+
+  const dismissOutboxEntry = useCallback((id: string) => {
+    outboxRef.current.remove(id);
+    setOutboxEntries(outboxRef.current.list());
+  }, []);
+
+  const retryOutboxEntry = useCallback(async (id: string): Promise<void> => {
+    const entry = outboxRef.current.list().find((item) => item.id === id);
+    if (!entry) {
+      return;
+    }
+    outboxRef.current.markQueued(id);
+    setOutboxEntries(outboxRef.current.list());
+    if (
+      entry.conversationId &&
+      entry.conversationId !== activeConversationRef.current &&
+      conversations.some((item) => item.id === entry.conversationId)
+    ) {
+      selectConversation(entry.conversationId);
+    }
+    outboxRef.current.remove(id);
+    setOutboxEntries(outboxRef.current.list());
+    await sendMessage(entry.content);
+  }, [conversations, selectConversation, sendMessage]);
 
   const retryChatMessage = useCallback(() => {
     if (chatError?.retryContent) {
@@ -4766,9 +5134,26 @@ export function useAthenaApp(api: AthenaApi) {
   const activeConversation =
     conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
 
+  const reachabilityMessage = formatReachability(
+    connectionStatus === 'online',
+    lastSeenAt,
+  );
+  const restoredScrollTop = activeConversationId
+    ? (uiStateRef.current.scroll_offsets[activeConversationId] ?? 0)
+    : 0;
+
   return {
     mode: api.mode,
     authStatus,
+    composerDraft,
+    updateComposerDraft,
+    outboxEntries,
+    dismissOutboxEntry,
+    retryOutboxEntry,
+    reachabilityMessage,
+    lastSeenAt,
+    restoredScrollTop,
+    saveScrollOffset,
     sessionNotice,
     reconnectNotice,
     dismissReconnectNotice,

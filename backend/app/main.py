@@ -18,6 +18,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from backend import __version__
 from backend.app.config import Settings
 from backend.app.custom_provider import CustomProviderStore
+from backend.app.chat_jobs import ChatJobManager
+from backend.app.chat_jobs_repository import ChatJobRepository
 from backend.app.chat_tools_repository import ChatToolCallsRepository
 from backend.app.conversation_turns import ConversationTurnService
 from backend.app.db import Database
@@ -61,6 +63,7 @@ from backend.app.routes import (
     search,
     system,
     tools,
+    ui_state,
     voice,
 )
 from backend.app.routing import ModelRouter
@@ -122,6 +125,7 @@ def create_app(
         database.initialize()
         conversation_repository = ConversationRepository(database)
         conversation_repository.recover_interrupted_messages()
+        chat_jobs_repository = ChatJobRepository(database)
         chat_tool_calls_repository = ChatToolCallsRepository(database)
         chat_tool_calls_repository.recover_interrupted_calls()
         app.state.chat_tool_calls = chat_tool_calls_repository
@@ -131,6 +135,7 @@ def create_app(
         memory_repository = MemoryRepository(database)
         app.state.db = database
         app.state.conversations = conversation_repository
+        app.state.chat_jobs_repo = chat_jobs_repository
         app.state.sessions = session_repository
         app.state.app_settings = AppSettingsRepository(database)
         app.state.routing_repo = routing_repository
@@ -200,6 +205,14 @@ def create_app(
             memory_service=app.state.memory_service,
             identity_prompt=app.state.identity_prompt,
         )
+        chat_jobs_manager = ChatJobManager(
+            settings=settings,
+            service=app.state.conversation_turns,
+            repository=conversation_repository,
+            jobs_repository=chat_jobs_repository,
+        )
+        chat_jobs_manager.recover_stale_jobs()
+        app.state.chat_jobs = chat_jobs_manager
         app.state.voice_stt = (
             voice_stt_adapter
             if voice_stt_adapter is not None
@@ -350,6 +363,13 @@ def create_app(
             yield
         finally:
             try:
+                await chat_jobs_manager.shutdown()
+            except Exception as exc:
+                logger.error(
+                    "chat_jobs_shutdown_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+            try:
                 await reminder_scheduler.stop()
             except Exception as exc:
                 logger.error(
@@ -441,6 +461,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(conversations.router)
+    app.include_router(ui_state.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)

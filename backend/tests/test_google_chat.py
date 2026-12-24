@@ -882,8 +882,8 @@ def test_google_calendar_timezone_and_naive_past_rejected(
                         arguments=json.dumps(
                             {
                                 "summary": "Synthetic exam",
-                                "start": "2026-12-23T09:00:00+05:30",
-                                "end": "2026-12-23T10:00:00+05:30",
+                                "start": "2099-12-23T09:00:00+05:30",
+                                "end": "2099-12-23T10:00:00+05:30",
                             }
                         ),
                     )
@@ -898,8 +898,8 @@ def test_google_calendar_timezone_and_naive_past_rejected(
                         arguments=json.dumps(
                             {
                                 "summary": "Naive",
-                                "start": "2026-12-24T09:00:00",
-                                "end": "2026-12-24T10:00:00",
+                                "start": "2099-12-24T09:00:00",
+                                "end": "2099-12-24T10:00:00",
                             }
                         ),
                     )

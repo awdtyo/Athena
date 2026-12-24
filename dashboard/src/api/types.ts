@@ -316,6 +316,13 @@ export interface MessageStreamErrorEvent {
   assistant_message: Message;
 }
 
+export interface MessageStreamCancelledEvent {
+  type: 'cancelled';
+  conversation_id: string;
+  assistant_message_id: string;
+  assistant_message: Message;
+}
+
 export interface MessageStreamToolStartedEvent {
   type: 'tool_started';
   conversation_id: string;
@@ -374,6 +381,7 @@ export type ChatStreamEvent =
   | MessageStreamDeltaEvent
   | MessageStreamDoneEvent
   | MessageStreamErrorEvent
+  | MessageStreamCancelledEvent
   | MessageStreamToolStartedEvent
   | MessageStreamToolFinishedEvent
   | MessageStreamApprovalRequiredEvent
@@ -388,6 +396,23 @@ export interface StreamMessageOptions extends RequestOptions {
   taskCategory?: TaskCategory;
   temporaryModelKey?: string | null;
   toolsEnabled?: boolean;
+  idempotencyKey?: string;
+  onEvent: (event: ChatStreamEvent) => void;
+}
+
+export interface ConversationDraft {
+  conversation_id: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface UiState {
+  last_conversation_id: string | null;
+  scroll_offsets: Record<string, number>;
+}
+
+export interface MessageEventsOptions extends RequestOptions {
+  afterSeq?: number;
   onEvent: (event: ChatStreamEvent) => void;
 }
 
@@ -1570,6 +1595,27 @@ export interface AthenaApi {
     conversationId: string,
     content: string,
     options: StreamMessageOptions,
+  ): Promise<void>;
+  getDraft?(
+    conversationId: string,
+    options?: RequestOptions,
+  ): Promise<ConversationDraft | null>;
+  saveDraft?(
+    conversationId: string,
+    content: string,
+    options?: RequestOptions,
+  ): Promise<ConversationDraft | null>;
+  getUiState?(options?: RequestOptions): Promise<UiState>;
+  saveUiState?(state: UiState, options?: RequestOptions): Promise<UiState>;
+  cancelMessageGeneration?(
+    conversationId: string,
+    messageId: string,
+    options?: RequestOptions,
+  ): Promise<{ cancelled: boolean }>;
+  reattachMessageEvents?(
+    conversationId: string,
+    messageId: string,
+    options: MessageEventsOptions,
   ): Promise<void>;
   streamVoiceTurn(options: StreamVoiceTurnOptions): Promise<void>;
   cancelVoiceSession(

@@ -29,7 +29,22 @@ Capability inventory:
 
 Open issues: none blocking; baseline test time-bomb above.
 
-## Phase 1 — Resilience (pending)
+## Phase 1 — Resilience (complete)
+
+Backend:
+- Migration v11 adds `chat_jobs`, `chat_job_events`, `message_idempotency`, `conversation_drafts`, `ui_state`.
+- `ChatJobManager` runs streaming turns in background asyncio tasks independent of HTTP; events persisted with monotonic `seq`; assistant text saved incrementally.
+- SSE frames keep existing event names and add `id: <seq>` + `seq` in data.
+- `GET /conversations/{id}/messages/{message_id}/events?after_seq=N` (honours `Last-Event-ID`) reattaches; `POST .../cancel` explicitly cancels.
+- Concurrency cap (`ATHENA_CHAT_MAX_CONCURRENT_GENERATIONS`, default 2, 429 `generation_limit_reached`), wall-clock timeout (`ATHENA_CHAT_GENERATION_TIMEOUT_SECONDS`, default 600), startup stale-job failure with `generation_interrupted` event.
+- Optional `idempotency_key` on message creation (<=128) replays the same turn/job; drafts endpoints `GET/PUT /conversations/{id}/draft` cleared on send; `GET/PUT /ui/state` server handoff (last conversation + bounded scroll offsets).
+- Tests: `backend/tests/test_ux_phase1.py` (6 tests: reattach/seq, idempotency, drafts/ui state, concurrency/cancel, stale recovery, incremental partial text). Also fixed the pre-existing date-sensitive Google calendar test by using a far-future year without weakening assertions.
+
+Dashboard:
+- `lib/connectivity.ts` (backoff ping + last-seen text) and `lib/outbox.ts` (in-memory queued/sending/failed with stable idempotency key) with unit tests.
+- Live API: drafts, UI state, cancel, reattach SSE, `idempotency_key`; cancelled stream event parsed.
+- Hook: reconnect-aware health pings, server draft sync, last-conversation/scroll handoff restore, reattach streaming replies, outbox enqueue on pre-start network failure, explicit Stop calls cancel endpoint; composer draft lifted and controlled.
+- Dashboard typecheck/lint/tests (191)/build pass (Node 26).
 
 ## Phase 2 — Devices and sessions (pending)
 

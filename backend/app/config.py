@@ -193,6 +193,10 @@ class Settings(BaseSettings):
 
     scheduler_enabled: bool = True
     scheduler_interval_seconds: int = Field(default=15, ge=1, le=3600)
+    chat_max_concurrent_generations: int = Field(default=2, ge=1, le=20)
+    chat_generation_timeout_seconds: float = Field(
+        default=600.0, ge=1.0, le=3600.0
+    )
 
     search_provider: Literal["tavily", "brave"] = "tavily"
     search_provider_order: str = "tavily,exa,searxng"

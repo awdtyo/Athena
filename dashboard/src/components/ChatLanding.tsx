@@ -53,6 +53,8 @@ interface ChatLandingProps {
   onExecuteApproval: (approvalId: string) => void;
   onExpireApproval: (approvalId: string) => void;
   focusSignal: number;
+  draft: string;
+  onDraftChange: (value: string) => void;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryChat: () => void;
@@ -79,23 +81,24 @@ export function ChatLanding({
   onExecuteApproval,
   onExpireApproval,
   focusSignal,
+  draft,
+  onDraftChange,
   onSend,
   onStop,
   onRetryChat,
   onReloadChat,
   onDismissChatError,
 }: ChatLandingProps) {
-  const [draft, setDraft] = useState('');
   const [starterFocus, setStarterFocus] = useState(0);
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
 
   const handleSend = (content: string) => {
-    setDraft('');
+    onDraftChange('');
     onSend(content);
   };
 
   const chooseStarter = (prompt: string) => {
-    setDraft(prompt);
+    onDraftChange(prompt);
     setStarterFocus((nonce) => nonce + 1);
   };
 
@@ -134,7 +137,7 @@ export function ChatLanding({
           <Composer
             variant="hero"
             value={draft}
-            onChange={setDraft}
+            onChange={onDraftChange}
             onSubmit={handleSend}
             onStop={onStop}
             isStreaming={isStreaming}

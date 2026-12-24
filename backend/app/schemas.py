@@ -35,6 +35,7 @@ class MessageCreateRequest(BaseModel):
     )
     temporary_model_key: str | None = Field(default=None, max_length=120)
     tools_enabled: bool = True
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class ModeUpdateRequest(BaseModel):
@@ -252,3 +253,17 @@ class SystemRestartRequest(BaseModel):
 
     service: str = Field(min_length=1, max_length=128)
     confirm: bool = False
+
+
+
+class DraftUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(default="", max_length=100000)
+
+
+class UiStateUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    last_conversation_id: str | None = Field(default=None, max_length=128)
+    scroll_offsets: dict[str, int] = Field(default_factory=dict)

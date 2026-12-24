@@ -688,6 +688,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onExpireApproval={(approvalId) => {
                 void app.expireToolApproval(approvalId);
               }}
+              draft={app.composerDraft}
+              onDraftChange={app.updateComposerDraft}
+              initialScrollTop={app.restoredScrollTop}
+              onScrollOffset={app.saveScrollOffset}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -725,6 +729,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 void app.expireToolApproval(approvalId);
               }}
               focusSignal={app.focusComposerNonce}
+              draft={app.composerDraft}
+              onDraftChange={app.updateComposerDraft}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
