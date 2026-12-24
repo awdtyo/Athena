@@ -39,6 +39,11 @@ function pushEvent(payload: unknown) {
 }
 
 describe('ATHENA service worker Web Push handling', () => {
+  it('registers no no-op fetch handler so navigation has no extra overhead', () => {
+    const { listeners } = loadWorker();
+    expect(listeners.has('fetch')).toBe(false);
+  });
+
   it('shows notifications with the server payload and safe navigation data', async () => {
     const { context, listeners } = loadWorker();
     const push = pushEvent({

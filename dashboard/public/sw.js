@@ -13,10 +13,6 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener('fetch', () => {
-  // Intentionally empty: let the browser handle every request normally.
-});
-
 function sanitizePushTarget(value) {
   return typeof value === 'string' && PUSH_TARGET_PATTERN.test(value)
     ? value
