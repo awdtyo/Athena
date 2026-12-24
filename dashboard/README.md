@@ -99,7 +99,7 @@ Open `http://127.0.0.1:4173`. Vite dev and preview bind to `127.0.0.1` by defaul
 
 ### Deploying an updated dashboard to the Pi
 
-The Pi checkout lives at `/mnt/seafile/athena` and its backend is served by `athena.service`. The dashboard is static files built on the laptop or Pi and served separately (for example by `npm run preview` under Tailscale Serve, or by your own static web server). No dashboard service unit is included in this repository, so use the static-server path and restart command for your Pi setup in place of the placeholders below. Never put secrets in `VITE_*` variables — they are public in the bundle.
+The Pi checkout lives at `/mnt/seafile/athena` and its backend is served by `athena.service`. The dashboard is static files built on the laptop or Pi and served by the optional `athena-dashboard.service` unit (`deploy/systemd/athena-dashboard.service`), which runs Vite preview on loopback port 4173 for Tailscale Serve, or by your own static web server. Never put secrets in `VITE_*` variables — they are public in the bundle.
 
 ```bash
 # On the Pi, as your normal login user
@@ -113,8 +113,11 @@ VITE_ATHENA_API_BASE_URL=https://<your-pi-magicdns-name>.ts.net npm run build
 sudo rsync -a --delete dist/ "$DASHBOARD_WEB_ROOT"/
 sudo systemctl restart "$DASHBOARD_STATIC_SERVICE"
 
-# Option B: serve the built files directly with Vite preview (loopback only)
-# npm run preview   # then put the preview port behind Tailscale Serve
+# Option B: serve the built files with the included Vite preview service
+sudo install -m 0644 /mnt/seafile/athena/deploy/systemd/athena-dashboard.service /etc/systemd/system/athena-dashboard.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now athena-dashboard.service
+sudo systemctl restart athena-dashboard.service
 ```
 
 After deploying, confirm the dashboard origin and the HTTPS API origin are listed in the backend's `ATHENA_ALLOWED_ORIGINS`, clear the browser cache if an old hashed bundle is still referenced, and sign in again. Roll back by checking out the previous commit and rebuilding the same way.

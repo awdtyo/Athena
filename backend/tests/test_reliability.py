@@ -147,6 +147,29 @@ def test_optional_backup_service_and_timer_units_are_safe_and_not_installed_here
     } <= timer_lines
 
 
+def test_systemd_dashboard_unit_serves_built_preview_on_loopback():
+    lines = {
+        line.strip()
+        for line in _unit_text("athena-dashboard.service").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert {
+        "RequiresMountsFor=/mnt/seafile",
+        "User=athena",
+        "Group=athena",
+        "WorkingDirectory=/mnt/seafile/athena/dashboard",
+        "Environment=ATHENA_DASHBOARD_HOST=127.0.0.1",
+        "ExecStart=/usr/bin/env npm run preview",
+        "Restart=on-failure",
+        "RestartSec=5",
+        "NoNewPrivileges=true",
+        "PrivateTmp=true",
+        "ProtectSystem=strict",
+        "WantedBy=multi-user.target",
+    } <= lines
+    assert not any(line.startswith("User=root") for line in lines)
+
+
 def test_wake_word_extension_point_is_deferred_and_never_listens(tmp_path):
     settings = make_settings(tmp_path, wake_word_enabled=True)
     detector = build_wake_word_detector(settings)

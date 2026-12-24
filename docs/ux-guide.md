@@ -98,7 +98,7 @@ These are intentionally not automated because they need real hardware/services:
 
 ## Deployment and restart (manual; not executed by tests)
 
-Build/verify on the laptop first, then deploy to the Pi at `/mnt/seafile/athena` over SSH. The backend is served by `athena.service`; the dashboard is static files served separately (for example a static server behind Tailscale Serve, or Vite preview).
+Build/verify on the laptop first, then deploy to the Pi at `/mnt/seafile/athena` over SSH. The backend is served by `athena.service`; the dashboard is static files served separately (optionally by the included `athena-dashboard.service`, which runs Vite preview on loopback port 4173 behind Tailscale Serve).
 
 ```bash
 # On the laptop (from the repo root)
@@ -126,7 +126,8 @@ VITE_ATHENA_API_BASE_URL=https://<your-pi-magicdns-name>.ts.net npm run build
 # Option A (static web root):
 # sudo rsync -a --delete dist/ "$DASHBOARD_WEB_ROOT"/
 # sudo systemctl restart "$DASHBOARD_STATIC_SERVICE"
-# Option B: serve dist via npm run preview behind Tailscale Serve (loopback only)
+# Option B: rebuild, then restart the included Vite preview service on loopback port 4173
+sudo systemctl restart athena-dashboard.service
 ```
 
 Roll back by checking out the previous commit, rebuilding the dashboard and restarting the backend. Never force-push. See `docs/pi-deployment.md` for mount guard, backup and Tailscale details.
