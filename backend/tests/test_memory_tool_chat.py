@@ -8,7 +8,12 @@ from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
 from backend.app.prompt import MEMORY_TOOL_INSTRUCTIONS
-from backend.llm.base import TextDelta, ToolCall, ToolCallEvent
+from backend.llm.base import (
+    ProviderRateLimitError,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
+)
 from backend.llm.registry import ModelRegistry
 from backend.tests.helpers import DEFAULT_API_KEY, MockProvider, login, make_settings
 
@@ -195,6 +200,77 @@ def test_chat_model_autonomously_searches_memory_streaming(tmp_path):
         ]
         payload = _tool_payload(tool_messages[0])
         assert payload["result"]["memories"][0]["subject"] == "short biodata"
+
+
+def test_chat_retries_tool_round_after_short_rate_limit_with_retry_after(tmp_path):
+    provider = MockProvider(
+        responses=[
+            [
+                ToolCallEvent(
+                    ToolCall(
+                        id="call_1",
+                        name="search_memories",
+                        arguments='{"query": "biodata"}',
+                    )
+                )
+            ],
+            [ProviderRateLimitError(retry_after=0)],
+            [TextDelta("Recovered after the tool round.")],
+        ]
+    )
+    app = create_app(settings=make_settings(tmp_path), provider=provider)
+    with TestClient(app) as client:
+        assert login(client).status_code == 200
+        _seed_memory(client)
+        conversation_id = _conversation(client)
+        response = _send(
+            client,
+            conversation_id,
+            "what have you saved about me",
+        )
+        assert response.status_code == 200
+        assistant = response.json()["assistant_message"]
+        assert assistant["content"] == "Recovered after the tool round."
+        assert assistant["status"] == "complete"
+        assert len(provider.calls) == 3
+        assert [
+            message
+            for message in provider.calls[2]["messages"]
+            if message["role"] == "tool"
+        ]
+
+
+def test_chat_does_not_block_on_long_rate_limit_wait(tmp_path):
+    provider = MockProvider(
+        responses=[
+            [
+                ToolCallEvent(
+                    ToolCall(
+                        id="call_1",
+                        name="search_memories",
+                        arguments='{"query": "biodata"}',
+                    )
+                )
+            ],
+            [ProviderRateLimitError(retry_after=300)],
+        ]
+    )
+    app = create_app(settings=make_settings(tmp_path), provider=provider)
+    with TestClient(app) as client:
+        assert login(client).status_code == 200
+        _seed_memory(client)
+        conversation_id = _conversation(client)
+        response = _send(
+            client,
+            conversation_id,
+            "what have you saved about me",
+            stream=True,
+        )
+        assert response.status_code == 200
+        events = _parse_sse(response.text)
+        assert events[-1][0] == "error"
+        assert events[-1][1]["code"] == "provider_rate_limited"
+        assert len(provider.calls) == 2
 
 
 def test_chat_ordinary_message_does_not_force_a_tool_call(tmp_path):

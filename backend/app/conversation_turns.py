@@ -48,6 +48,7 @@ from backend.app.tools import ToolError
 from backend.app.web_research import UrlNotAllowedError, validate_public_url
 from backend.llm.base import (
     ProviderNotConfiguredError,
+    ProviderRateLimitError,
     ProviderResponseError,
     TextDelta,
     ToolCall,
@@ -83,6 +84,9 @@ _TOOL_ACTIVITY_LABELS = {
     "list_processed_documents": "Checking documents",
     "research_status": "Checking research status",
 }
+
+_RATE_LIMIT_MAX_RETRIES = 1
+_RATE_LIMIT_MAX_WAIT_SECONDS = 15.0
 
 _SEARCH_NOTICE_CODES = frozenset(
     {
@@ -589,6 +593,25 @@ async def _next_or_cancel(
                 task.cancel()
                 with suppress(BaseException):
                     await task
+
+
+async def _sleep_or_cancel(
+    seconds: float, cancel_event: asyncio.Event | None
+) -> None:
+    if seconds <= 0:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TurnCancelled()
+        return
+    if cancel_event is None:
+        await asyncio.sleep(seconds)
+        return
+    if cancel_event.is_set():
+        raise TurnCancelled()
+    try:
+        await asyncio.wait_for(cancel_event.wait(), timeout=seconds)
+    except asyncio.TimeoutError:
+        return
+    raise TurnCancelled()
 
 
 class ConversationTurnService:
@@ -1737,41 +1760,65 @@ class ConversationTurnService:
             )
             round_text: list[str] = []
             round_calls: list[ToolCall] = []
-            try:
-                async with asyncio.timeout(
-                    min(float(target.model.timeout_seconds), remaining)
-                ):
-                    iterator = target.provider.stream_chat_events(
-                        messages,
-                        tools=round_tools or None,
-                        max_output_tokens=settings.llm_max_output_tokens,
-                        temperature=settings.llm_temperature,
-                    ).__aiter__()
-                    while True:
-                        try:
-                            event = await _next_or_cancel(
-                                iterator, cancel_event
-                            )
-                        except StopAsyncIteration:
-                            break
-                        if isinstance(event, TextDelta):
-                            if event.text:
-                                round_text.append(event.text)
-                                state["has_text"] = True
-                                yield ("delta", {"text": event.text})
-                        elif isinstance(event, ToolCallEvent):
-                            round_calls.append(event.call)
-            except asyncio.TimeoutError:
-                if time.monotonic() >= deadline:
-                    for event in self._stop_notice_events(
-                        ctx,
-                        state,
-                        "The turn time limit was reached.",
-                        "turn_timeout",
+            rate_limit_retries = 0
+            while True:
+                round_text = []
+                round_calls = []
+                streamed_text = False
+                remaining = deadline - time.monotonic()
+                try:
+                    async with asyncio.timeout(
+                        min(float(target.model.timeout_seconds), remaining)
                     ):
-                        yield event
-                    return
-                raise
+                        iterator = target.provider.stream_chat_events(
+                            messages,
+                            tools=round_tools or None,
+                            max_output_tokens=settings.llm_max_output_tokens,
+                            temperature=settings.llm_temperature,
+                        ).__aiter__()
+                        while True:
+                            try:
+                                event = await _next_or_cancel(
+                                    iterator, cancel_event
+                                )
+                            except StopAsyncIteration:
+                                break
+                            if isinstance(event, TextDelta):
+                                if event.text:
+                                    streamed_text = True
+                                    round_text.append(event.text)
+                                    state["has_text"] = True
+                                    yield ("delta", {"text": event.text})
+                            elif isinstance(event, ToolCallEvent):
+                                round_calls.append(event.call)
+                    break
+                except asyncio.TimeoutError:
+                    if time.monotonic() >= deadline:
+                        for event in self._stop_notice_events(
+                            ctx,
+                            state,
+                            "The turn time limit was reached.",
+                            "turn_timeout",
+                        ):
+                            yield event
+                        return
+                    raise
+                except ProviderRateLimitError as exc:
+                    retry_after = getattr(exc, "retry_after", None)
+                    remaining_retry = deadline - time.monotonic()
+                    can_retry = (
+                        not streamed_text
+                        and not round_calls
+                        and rate_limit_retries < _RATE_LIMIT_MAX_RETRIES
+                        and isinstance(retry_after, (int, float))
+                        and not isinstance(retry_after, bool)
+                        and 0 <= float(retry_after) <= _RATE_LIMIT_MAX_WAIT_SECONDS
+                        and float(retry_after) < remaining_retry
+                    )
+                    if not can_retry:
+                        raise
+                    await _sleep_or_cancel(float(retry_after), cancel_event)
+                    rate_limit_retries += 1
             if not round_calls:
                 return
             if not round_tools:

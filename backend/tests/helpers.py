@@ -141,6 +141,8 @@ class MockProvider:
             for event in events:
                 if isinstance(event, str):
                     yield TextDelta(event)
+                elif isinstance(event, Exception):
+                    raise event
                 elif isinstance(event, (TextDelta, ToolCallEvent)):
                     yield event
                 else:
