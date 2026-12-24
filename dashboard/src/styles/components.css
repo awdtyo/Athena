@@ -3799,3 +3799,70 @@
     scroll-behavior: auto;
   }
 }
+
+/* ---------- Onboarding checklist groups ---------- */
+
+.settings-checklist-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.settings-checklist-group:last-child {
+  margin-bottom: 0;
+}
+
+.settings-checklist-group-title {
+  margin: 2px 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.settings-checklist li {
+  align-items: flex-start;
+}
+
+.settings-checklist-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-checklist-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-checklist-top .settings-checklist-label {
+  flex: 0 1 auto;
+}
+
+.settings-checklist-description {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.settings-checklist-detail {
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.settings-checklist li > .button {
+  flex: 0 0 auto;
+}
+
+.settings-section:focus {
+  outline: none;
+}

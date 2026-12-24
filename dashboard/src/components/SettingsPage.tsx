@@ -1,6 +1,11 @@
-import { useId, useState } from 'react';
-import type { AuthDevice, DefaultView, ModelInfo, SearchCacheStats, SetupChecklist, UserPreferences } from '../api/types';
+import { useEffect, useId, useState } from 'react';
+import type { AuthDevice, DefaultView, ModelInfo, SearchCacheStats, SetupChecklist, SetupChecklistItem, UserPreferences } from '../api/types';
 import type { LoadStatus, ProviderTestState } from '../hooks/useAthenaApp';
+import {
+  CHECKLIST_GROUP_LABELS,
+  CHECKLIST_GROUP_ORDER,
+  checklistActionLabel,
+} from '../lib/onboarding';
 import { formatRelativeDate, fullTimestamp } from '../lib/time';
 import { InlineError, NoticeBanner } from './Feedback';
 import {
@@ -26,6 +31,8 @@ interface SettingsPageProps {
   checklist: SetupChecklist | null;
   checklistBusy: boolean;
   checklistError: string | null;
+  settingsFocusSection: string | null;
+  settingsFocusNonce: number;
   searchCache: SearchCacheStats | null;
   isClearingSearchCache: boolean;
   maintenanceError: string | null;
@@ -45,6 +52,9 @@ interface SettingsPageProps {
   onSaveStyleNotes: (notes: string[]) => Promise<boolean>;
   onDismissChecklist: () => Promise<boolean>;
   onRestoreChecklist: () => Promise<boolean>;
+  onChecklistAction: (item: SetupChecklistItem) => void;
+  onClearSettingsFocus: () => void;
+  onConnectGoogle: () => void;
   onClearSearchCache: () => Promise<boolean>;
   onRenameDevice: (deviceId: string, name: string) => Promise<boolean>;
   onRevokeDevice: (deviceId: string) => Promise<boolean>;
@@ -70,6 +80,8 @@ export function SettingsPage({
   checklist,
   checklistBusy,
   checklistError,
+  settingsFocusSection,
+  settingsFocusNonce,
   searchCache,
   isClearingSearchCache,
   maintenanceError,
@@ -89,6 +101,9 @@ export function SettingsPage({
   onSaveStyleNotes,
   onDismissChecklist,
   onRestoreChecklist,
+  onChecklistAction,
+  onClearSettingsFocus,
+  onConnectGoogle,
   onClearSearchCache,
   onRenameDevice,
   onRevokeDevice,
@@ -109,9 +124,47 @@ export function SettingsPage({
   const [renameValue, setRenameValue] = useState('');
   const [confirmDeviceId, setConfirmDeviceId] = useState<string | null>(null);
   const [confirmRevokeOthers, setConfirmRevokeOthers] = useState(false);
+  const [clockNow, setClockNow] = useState<number | null>(null);
 
   const otherDeviceCount = devices.filter((device) => !device.current).length;
   const loading = status === 'loading' && checklist === null;
+  const hasRetryAt = Object.values(providerTestStates).some(
+    (state) => typeof state.retryAt === 'number',
+  );
+  const telegramItem = checklist?.items.find((item) => item.id === 'telegram');
+
+  useEffect(() => {
+    if (!hasRetryAt) {
+      return;
+    }
+    const syncTimer = window.setTimeout(() => {
+      setClockNow(Date.now());
+    }, 0);
+    const timer = window.setInterval(() => {
+      setClockNow(Date.now());
+    }, 1000);
+    return () => {
+      window.clearTimeout(syncTimer);
+      window.clearInterval(timer);
+    };
+  }, [hasRetryAt, providerTestStates]);
+
+  useEffect(() => {
+    if (!settingsFocusSection) {
+      return;
+    }
+    const targetId =
+      settingsFocusSection === 'style-notes'
+        ? 'settings-style-notes'
+        : `settings-${settingsFocusSection}`;
+    const target = document.getElementById(targetId);
+    if (!target) {
+      return;
+    }
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    target.focus?.({ preventScroll: true });
+    onClearSettingsFocus();
+  }, [settingsFocusSection, settingsFocusNonce, onClearSettingsFocus]);
 
   return (
     <section className="page settings-page" aria-label="Settings">
@@ -220,7 +273,12 @@ export function SettingsPage({
             </form>
           </section>
 
-          <section className="settings-section" aria-labelledby="settings-style-heading">
+          <section
+            className="settings-section"
+            id="settings-style-notes"
+            tabIndex={-1}
+            aria-labelledby="settings-style-heading"
+          >
             <div className="settings-section-head">
               <div>
                 <h2 id="settings-style-heading">Answer style notes</h2>
@@ -274,13 +332,17 @@ export function SettingsPage({
             </form>
           </section>
 
-          <section className="settings-section" aria-labelledby="settings-checklist-heading">
+          <section
+            className="settings-section"
+            id="settings-checklist"
+            aria-labelledby="settings-checklist-heading"
+          >
             <div className="settings-section-head">
               <div>
                 <h2 id="settings-checklist-heading">First-run checklist</h2>
                 <p>
-                  Derived from real backend configuration. Optional items can be
-                  skipped.
+                  Derived from real backend configuration. Required steps get
+                  Athena ready; recommended and optional steps can be skipped.
                 </p>
               </div>
               {checklist && (
@@ -299,8 +361,8 @@ export function SettingsPage({
                   {checklistBusy
                     ? 'Updating…'
                     : checklist.dismissed
-                      ? 'Restore checklist'
-                      : 'Dismiss checklist'}
+                      ? 'Show on Today'
+                      : 'Hide from Today'}
                 </button>
               )}
             </div>
@@ -309,27 +371,67 @@ export function SettingsPage({
                 <>
                   {checklist.dismissed && (
                     <p className="settings-note">
-                      The checklist is hidden from Today. Restore it when you want
-                      the setup steps back.
+                      Hidden from Today. Setup steps stay available here in
+                      Settings.
                     </p>
                   )}
-                  <ul className="settings-checklist" aria-label="Setup checklist">
-                    {checklist.items.map((item) => (
-                      <li
-                        key={item.id}
-                        className={item.complete ? 'is-complete' : ''}
-                      >
-                        <span className="settings-check" aria-hidden="true">
-                          {item.complete ? <CheckIcon size={14} /> : null}
-                        </span>
-                        <span className="settings-checklist-label">{item.label}</span>
-                        <span className="settings-checklist-meta">
-                          {item.optional ? 'Optional' : 'Required'} ·{' '}
-                          {item.complete ? 'Done' : 'To do'}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  {CHECKLIST_GROUP_ORDER.map((group) => {
+                    const items = checklist.items
+                      .filter((item) => item.group === group)
+                      .sort((a, b) => a.step - b.step);
+                    if (items.length === 0) {
+                      return null;
+                    }
+                    const groupLabel = CHECKLIST_GROUP_LABELS[group];
+                    return (
+                      <div className="settings-checklist-group" key={group}>
+                        <h3 className="settings-checklist-group-title">
+                          {groupLabel}
+                        </h3>
+                        <ul
+                          className="settings-checklist"
+                          aria-label={`${groupLabel} setup steps`}
+                        >
+                          {items.map((item) => (
+                            <li
+                              key={item.id}
+                              className={item.complete ? 'is-complete' : ''}
+                            >
+                              <span className="settings-check" aria-hidden="true">
+                                {item.complete ? <CheckIcon size={14} /> : null}
+                              </span>
+                              <div className="settings-checklist-copy">
+                                <div className="settings-checklist-top">
+                                  <span className="settings-checklist-label">
+                                    {item.label}
+                                  </span>
+                                  <span className="settings-checklist-meta">
+                                    {groupLabel} ·{' '}
+                                    {item.complete ? 'Done' : 'To do'}
+                                  </span>
+                                </div>
+                                <p className="settings-checklist-description">
+                                  {item.description}
+                                </p>
+                                <p className="settings-checklist-detail">
+                                  {item.detail}
+                                </p>
+                              </div>
+                              {!item.complete && (
+                                <button
+                                  type="button"
+                                  className="button button--small"
+                                  onClick={() => onChecklistAction(item)}
+                                >
+                                  {checklistActionLabel(item)}
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
                 </>
               ) : (
                 <p className="settings-note">Checklist unavailable.</p>
@@ -594,7 +696,12 @@ export function SettingsPage({
             </div>
           </section>
 
-          <section className="settings-section" aria-labelledby="settings-provider-heading">
+          <section
+            className="settings-section"
+            id="settings-provider"
+            tabIndex={-1}
+            aria-labelledby="settings-provider-heading"
+          >
             <div className="settings-section-head">
               <div>
                 <h2 id="settings-provider-heading">Provider tests</h2>
@@ -614,10 +721,17 @@ export function SettingsPage({
                 <ul className="settings-provider-list" aria-label="Provider models">
                   {models.map((model) => {
                     const testState = providerTestStates[model.key];
+                    const retryRemaining =
+                      typeof testState?.retryAt === 'number' &&
+                      clockNow !== null &&
+                      testState.retryAt > clockNow
+                        ? Math.ceil((testState.retryAt - clockNow) / 1000)
+                        : 0;
                     const canTest =
                       model.configured &&
                       model.available &&
-                      testState?.status !== 'testing';
+                      testState?.status !== 'testing' &&
+                      retryRemaining === 0;
                     return (
                       <li key={model.key} className="settings-provider">
                         <div className="settings-provider-copy">
@@ -661,7 +775,14 @@ export function SettingsPage({
                                 </span>
                               </>
                             ) : (
-                              <strong>{testState.error ?? 'Test failed.'}</strong>
+                              <>
+                                <strong>
+                                  {testState.error ?? 'Test failed.'}
+                                </strong>
+                                {retryRemaining > 0 && (
+                                  <span>Retry in {retryRemaining}s.</span>
+                                )}
+                              </>
                             )}
                           </div>
                         )}
@@ -673,7 +794,39 @@ export function SettingsPage({
             </div>
           </section>
 
-          <section className="settings-section" aria-labelledby="settings-maintenance-heading">
+          <section
+            className="settings-section"
+            id="settings-notifications"
+            tabIndex={-1}
+            aria-labelledby="settings-notifications-heading"
+          >
+            <div className="settings-section-head">
+              <div>
+                <h2 id="settings-notifications-heading">Notifications</h2>
+                <p>
+                  Telegram reminders and briefings are configured in the backend
+                  environment so bot tokens never reach the browser.
+                </p>
+              </div>
+            </div>
+            <div className="settings-card">
+              <p className="settings-note">
+                {telegramItem?.detail ??
+                  'Telegram bot token and chat ID are configured in the backend .env.'}
+              </p>
+              <p className="settings-note">
+                Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in the backend .env to
+                enable Telegram delivery.
+              </p>
+            </div>
+          </section>
+
+          <section
+            className="settings-section"
+            id="settings-integrations"
+            tabIndex={-1}
+            aria-labelledby="settings-maintenance-heading"
+          >
             <div className="settings-section-head">
               <div>
                 <h2 id="settings-maintenance-heading">Safe maintenance</h2>
@@ -696,7 +849,7 @@ export function SettingsPage({
                 <button
                   type="button"
                   className="button button--small"
-                  onClick={onOpenGoogle}
+                  onClick={onConnectGoogle}
                 >
                   <GoogleIcon size={14} />
                   {googleConnected ? 'Reconnect Google' : 'Connect Google'}

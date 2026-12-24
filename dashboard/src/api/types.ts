@@ -361,16 +361,37 @@ export interface UserPreferences {
   compact_mode: boolean;
 }
 
+export type SetupChecklistGroup = 'required' | 'recommended' | 'optional';
+
+export interface SetupChecklistAction {
+  kind: 'navigate' | 'focus' | 'command';
+  target: string;
+}
+
 export interface SetupChecklistItem {
   id: string;
   label: string;
+  description: string;
+  group: SetupChecklistGroup;
   complete: boolean;
   optional: boolean;
+  step: number;
+  action: SetupChecklistAction;
+  detail: string;
 }
 
 export interface SetupChecklist {
   items: SetupChecklistItem[];
   dismissed: boolean;
+  onboarding_completed: boolean;
+  onboarding_completed_at: string | null;
+  onboarding_version: number;
+  onboarding_current_version: number;
+  required_complete: boolean;
+  ready: boolean;
+  completed_count: number;
+  total_count: number;
+  required_remaining: number;
 }
 
 export interface SearchCacheStats {
@@ -391,6 +412,11 @@ export interface PreferencesResponse {
 }
 
 export interface ChecklistResponse {
+  checklist: SetupChecklist;
+}
+
+export interface TimezoneConfirmResponse {
+  timezone_confirmed: boolean;
   checklist: SetupChecklist;
 }
 
@@ -2101,6 +2127,8 @@ export interface AthenaApi {
   ): Promise<StyleNotesResponse>;
   dismissChecklist?(options?: RequestOptions): Promise<ChecklistResponse>;
   restoreChecklist?(options?: RequestOptions): Promise<ChecklistResponse>;
+  completeOnboarding?(options?: RequestOptions): Promise<ChecklistResponse>;
+  confirmTimezone?(options?: RequestOptions): Promise<TimezoneConfirmResponse>;
   clearSearchCache?(
     options?: RequestOptions,
   ): Promise<SearchCacheClearResponse>;

@@ -28,14 +28,105 @@ const baseUrl = 'http://127.0.0.1:8000';
 
 const checklist = {
   items: [
-    { id: 'auth', label: 'Password sign-in', complete: true, optional: false },
-    { id: 'provider', label: 'LLM provider', complete: true, optional: false },
-    { id: 'search', label: 'Web search', complete: false, optional: true },
-    { id: 'style_notes', label: 'Answer style notes', complete: true, optional: true },
-    { id: 'google', label: 'Google account', complete: false, optional: true },
-    { id: 'telegram', label: 'Telegram notifications', complete: false, optional: true },
+    {
+      id: 'auth',
+      label: 'Password sign-in',
+      description: 'Protect this install with the configured password sign-in.',
+      group: 'required',
+      complete: true,
+      optional: false,
+      step: 1,
+      action: { kind: 'navigate', target: 'settings' },
+      detail: 'Password sign-in is configured.',
+    },
+    {
+      id: 'provider',
+      label: 'LLM provider',
+      description: 'Connect a model provider so Athena can answer and use tools.',
+      group: 'required',
+      complete: true,
+      optional: false,
+      step: 2,
+      action: { kind: 'command', target: 'test-provider' },
+      detail: 'Configured. Run a provider test to confirm the model responds.',
+    },
+    {
+      id: 'timezone',
+      label: 'Confirm timezone',
+      description: 'Check that reminders and briefings use your local timezone.',
+      group: 'recommended',
+      complete: false,
+      optional: true,
+      step: 3,
+      action: { kind: 'command', target: 'confirm-timezone' },
+      detail: 'App timezone is UTC. Confirm it or update TIMEZONE in .env.',
+    },
+    {
+      id: 'search',
+      label: 'Web search',
+      description: 'Add a search provider for research and current information.',
+      group: 'recommended',
+      complete: false,
+      optional: true,
+      step: 4,
+      action: { kind: 'navigate', target: 'research' },
+      detail: 'No web search provider is configured.',
+    },
+    {
+      id: 'first_action',
+      label: 'Create your first item',
+      description: 'Add a task, reminder or memory to make Athena useful right away.',
+      group: 'recommended',
+      complete: true,
+      optional: true,
+      step: 5,
+      action: { kind: 'navigate', target: 'tasks:new' },
+      detail: 'You already have a task, reminder or memory saved.',
+    },
+    {
+      id: 'style_notes',
+      label: 'Answer style notes',
+      description: 'Shape tone, length and formatting for future answers.',
+      group: 'optional',
+      complete: true,
+      optional: true,
+      step: 6,
+      action: { kind: 'focus', target: 'settings:style-notes' },
+      detail: '1 saved style note.',
+    },
+    {
+      id: 'google',
+      label: 'Google account',
+      description: 'Connect Google for read-only Gmail, Calendar, Drive and Tasks.',
+      group: 'optional',
+      complete: false,
+      optional: true,
+      step: 7,
+      action: { kind: 'command', target: 'connect-google' },
+      detail: 'Google is not connected. Optional.',
+    },
+    {
+      id: 'telegram',
+      label: 'Telegram notifications',
+      description: 'Send reminders and briefings through a Telegram bot.',
+      group: 'optional',
+      complete: false,
+      optional: true,
+      step: 8,
+      action: { kind: 'focus', target: 'settings:notifications' },
+      detail: 'Telegram bot token and chat ID are not configured. Optional.',
+    },
   ],
   dismissed: false,
+  onboarding_completed: false,
+  onboarding_completed_at: null,
+  onboarding_version: 0,
+  onboarding_current_version: 1,
+  required_complete: true,
+  ready: true,
+  completed_count: 4,
+  total_count: 8,
+  required_remaining: 0,
 };
 
 const overview = {
@@ -83,7 +174,9 @@ describe('LiveAthenaApi UX Phase 7 settings', () => {
       compact_mode: false,
     });
     expect(result.style_notes).toEqual(['Keep answers concise.']);
-    expect(result.checklist.items).toHaveLength(6);
+    expect(result.checklist.items).toHaveLength(8);
+    expect(result.checklist.total_count).toBe(8);
+    expect(result.checklist.ready).toBe(true);
     expect(result.search_cache.entries).toBe(2);
     expect(calls[0].url).toBe(`${baseUrl}/settings/overview`);
     expect(calls[0].init.credentials).toBe('include');
@@ -175,6 +268,27 @@ describe('LiveAthenaApi UX Phase 7 settings', () => {
       if (url.endsWith('/settings/checklist/restore') && init.method === 'POST') {
         return jsonResponse({ checklist: { ...checklist, dismissed: false } });
       }
+      if (url.endsWith('/settings/checklist/complete') && init.method === 'POST') {
+        return jsonResponse({
+          checklist: {
+            ...checklist,
+            onboarding_completed: true,
+            onboarding_completed_at: '2026-12-24T10:05:00.000Z',
+            onboarding_version: 1,
+          },
+        });
+      }
+      if (url.endsWith('/settings/timezone/confirm') && init.method === 'POST') {
+        return jsonResponse({
+          timezone_confirmed: true,
+          checklist: {
+            ...checklist,
+            items: checklist.items.map((item) =>
+              item.id === 'timezone' ? { ...item, complete: true } : item,
+            ),
+          },
+        });
+      }
       if (url.endsWith('/settings/search-cache/clear') && init.method === 'POST') {
         return jsonResponse({
           cleared: 2,
@@ -186,12 +300,22 @@ describe('LiveAthenaApi UX Phase 7 settings', () => {
     const api = new LiveAthenaApi({ baseUrl, fetchImpl });
     expect((await api.dismissChecklist()).checklist.dismissed).toBe(true);
     expect((await api.restoreChecklist()).checklist.dismissed).toBe(false);
+    expect((await api.completeOnboarding()).checklist.onboarding_completed).toBe(
+      true,
+    );
+    const confirmed = await api.confirmTimezone();
+    expect(confirmed.timezone_confirmed).toBe(true);
+    expect(
+      confirmed.checklist.items.find((item) => item.id === 'timezone')?.complete,
+    ).toBe(true);
     const cleared = await api.clearSearchCache();
     expect(cleared.cleared).toBe(2);
     expect(cleared.cache.entries).toBe(0);
     expect(calls.map((call) => call.url)).toEqual([
       `${baseUrl}/settings/checklist/dismiss`,
       `${baseUrl}/settings/checklist/restore`,
+      `${baseUrl}/settings/checklist/complete`,
+      `${baseUrl}/settings/timezone/confirm`,
       `${baseUrl}/settings/search-cache/clear`,
     ]);
   });
@@ -277,6 +401,28 @@ describe('MockAthenaApi UX Phase 7 settings', () => {
 
     expect((await api.dismissChecklist()).checklist.dismissed).toBe(true);
     expect((await api.restoreChecklist()).checklist.dismissed).toBe(false);
+    const initialChecklist = await api.getSettingsOverview();
+    expect(initialChecklist.checklist.items).toHaveLength(8);
+    expect(initialChecklist.checklist.onboarding_completed).toBe(false);
+    expect(
+      initialChecklist.checklist.items.find((item) => item.id === 'timezone')
+        ?.complete,
+    ).toBe(false);
+    const confirmed = await api.confirmTimezone();
+    expect(confirmed.checklist.items.find((item) => item.id === 'timezone')?.complete).toBe(
+      true,
+    );
+    const completed = await api.completeOnboarding();
+    expect(completed.checklist.onboarding_completed).toBe(true);
+    expect(completed.checklist.onboarding_completed_at).toBe(
+      '2026-12-24T10:00:00.000Z',
+    );
+    expect(completed.checklist.onboarding_version).toBe(1);
+    await api.testProviderFromSettings('demo-balanced');
+    const tested = await api.getSettingsOverview();
+    expect(
+      tested.checklist.items.find((item) => item.id === 'provider')?.detail,
+    ).toBe('Configured and tested successfully.');
     const cleared = await api.clearSearchCache();
     expect(cleared.cleared).toBe(2);
     expect(cleared.cache.entries).toBe(0);

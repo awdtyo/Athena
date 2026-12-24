@@ -15,7 +15,9 @@ import type {
   SearchCacheClearResponse,
   SettingsOverviewResponse,
   SetupChecklist,
+  SetupChecklistItem,
   StyleNotesResponse,
+  TimezoneConfirmResponse,
   UserPreferences,
 } from './api/types';
 import {
@@ -43,26 +45,113 @@ function makeChecklist(
   styleNotes: string[],
   dismissed = false,
 ): SetupChecklist {
+  const items: SetupChecklistItem[] = [
+    {
+      id: 'auth',
+      label: 'Password sign-in',
+      description: 'Protect this install with the configured password sign-in.',
+      group: 'required',
+      complete: true,
+      optional: false,
+      step: 1,
+      action: { kind: 'navigate', target: 'settings' },
+      detail: 'Password sign-in is configured.',
+    },
+    {
+      id: 'provider',
+      label: 'LLM provider',
+      description: 'Connect a model provider so Athena can answer and use tools.',
+      group: 'required',
+      complete: true,
+      optional: false,
+      step: 2,
+      action: { kind: 'command', target: 'test-provider' },
+      detail: 'Configured. Run a provider test to confirm the model responds.',
+    },
+    {
+      id: 'timezone',
+      label: 'Confirm timezone',
+      description: 'Check that reminders and briefings use your local timezone.',
+      group: 'recommended',
+      complete: false,
+      optional: true,
+      step: 3,
+      action: { kind: 'command', target: 'confirm-timezone' },
+      detail: 'App timezone is UTC. Confirm it or update TIMEZONE in .env.',
+    },
+    {
+      id: 'search',
+      label: 'Web search',
+      description: 'Add a search provider for research and current information.',
+      group: 'recommended',
+      complete: false,
+      optional: true,
+      step: 4,
+      action: { kind: 'navigate', target: 'research' },
+      detail: 'No web search provider is configured.',
+    },
+    {
+      id: 'first_action',
+      label: 'Create your first item',
+      description: 'Add a task, reminder or memory to make Athena useful right away.',
+      group: 'recommended',
+      complete: true,
+      optional: true,
+      step: 5,
+      action: { kind: 'navigate', target: 'tasks:new' },
+      detail: 'You already have a task, reminder or memory saved.',
+    },
+    {
+      id: 'style_notes',
+      label: 'Answer style notes',
+      description: 'Shape tone, length and formatting for future answers.',
+      group: 'optional',
+      complete: styleNotes.length > 0,
+      optional: true,
+      step: 6,
+      action: { kind: 'focus', target: 'settings:style-notes' },
+      detail:
+        styleNotes.length > 0
+          ? `${styleNotes.length} saved style note.`
+          : 'No style notes saved yet. Optional.',
+    },
+    {
+      id: 'google',
+      label: 'Google account',
+      description: 'Connect Google for read-only Gmail, Calendar, Drive and Tasks.',
+      group: 'optional',
+      complete: false,
+      optional: true,
+      step: 7,
+      action: { kind: 'command', target: 'connect-google' },
+      detail: 'Google is not connected. Optional.',
+    },
+    {
+      id: 'telegram',
+      label: 'Telegram notifications',
+      description: 'Send reminders and briefings through a Telegram bot.',
+      group: 'optional',
+      complete: false,
+      optional: true,
+      step: 8,
+      action: { kind: 'focus', target: 'settings:notifications' },
+      detail: 'Telegram bot token and chat ID are not configured. Optional.',
+    },
+  ];
+  const required = items.filter((item) => item.group === 'required');
+  const requiredComplete = required.every((item) => item.complete);
   return {
-    items: [
-      { id: 'auth', label: 'Password sign-in', complete: true, optional: false },
-      { id: 'provider', label: 'LLM provider', complete: true, optional: false },
-      { id: 'search', label: 'Web search', complete: false, optional: true },
-      {
-        id: 'style_notes',
-        label: 'Answer style notes',
-        complete: styleNotes.length > 0,
-        optional: true,
-      },
-      { id: 'google', label: 'Google account', complete: false, optional: true },
-      {
-        id: 'telegram',
-        label: 'Telegram notifications',
-        complete: false,
-        optional: true,
-      },
-    ],
+    items,
     dismissed,
+    onboarding_completed: false,
+    onboarding_completed_at: null,
+    onboarding_version: 0,
+    onboarding_current_version: 1,
+    required_complete: requiredComplete,
+    ready: requiredComplete,
+    completed_count: items.filter((item) => item.complete).length,
+    total_count: items.length,
+    required_remaining: required.filter((item) => !item.complete).length,
   };
 }
 
@@ -97,9 +186,28 @@ class Phase7FakeApi extends FakeAthenaApi {
 
   private checklistSnapshot(): SetupChecklist {
     return {
-      items: this.checklist.items.map((item) => ({ ...item })),
-      dismissed: this.checklist.dismissed,
+      ...this.checklist,
+      items: this.checklist.items.map((item) => ({
+        ...item,
+        action: { ...item.action },
+      })),
     };
+  }
+
+  private withItems(items: SetupChecklistItem[]): SetupChecklist {
+    const required = items.filter((item) => item.group === 'required');
+    const requiredComplete = required.every((item) => item.complete);
+    const next: SetupChecklist = {
+      ...this.checklist,
+      items,
+      required_complete: requiredComplete,
+      ready: requiredComplete,
+      completed_count: items.filter((item) => item.complete).length,
+      total_count: items.length,
+      required_remaining: required.filter((item) => !item.complete).length,
+    };
+    this.checklist = next;
+    return next;
   }
 
   getSettingsOverview = vi.fn(
@@ -130,22 +238,56 @@ class Phase7FakeApi extends FakeAthenaApi {
         .map((line) => line.trim())
         .filter((line) => line.length > 0);
       this.styleNotes = normalized;
-      this.checklist = makeChecklist(
-        this.styleNotes,
-        this.checklist.dismissed,
+      this.withItems(
+        this.checklist.items.map((item) =>
+          item.id === 'style_notes'
+            ? {
+                ...item,
+                complete: normalized.length > 0,
+                detail:
+                  normalized.length > 0
+                    ? `${normalized.length} saved style note.`
+                    : 'No style notes saved yet. Optional.',
+              }
+            : item,
+        ),
       );
       return { notes: [...this.styleNotes] };
     },
   );
 
   dismissChecklist = vi.fn(async (): Promise<ChecklistResponse> => {
-    this.checklist = makeChecklist(this.styleNotes, true);
+    this.checklist = { ...this.checklist, dismissed: true };
     return { checklist: this.checklistSnapshot() };
   });
 
   restoreChecklist = vi.fn(async (): Promise<ChecklistResponse> => {
-    this.checklist = makeChecklist(this.styleNotes, false);
+    this.checklist = { ...this.checklist, dismissed: false };
     return { checklist: this.checklistSnapshot() };
+  });
+
+  completeOnboarding = vi.fn(async (): Promise<ChecklistResponse> => {
+    this.checklist = {
+      ...this.checklist,
+      onboarding_completed: true,
+      onboarding_completed_at: NOW_ISO,
+      onboarding_version: this.checklist.onboarding_current_version,
+    };
+    return { checklist: this.checklistSnapshot() };
+  });
+
+  confirmTimezone = vi.fn(async (): Promise<TimezoneConfirmResponse> => {
+    this.withItems(
+      this.checklist.items.map((item) =>
+        item.id === 'timezone'
+          ? { ...item, complete: true, detail: 'Timezone confirmed: UTC.' }
+          : item,
+      ),
+    );
+    return {
+      timezone_confirmed: true,
+      checklist: this.checklistSnapshot(),
+    };
   });
 
   clearSearchCache = vi.fn(async (): Promise<SearchCacheClearResponse> => {
@@ -216,15 +358,28 @@ class Phase7FakeApi extends FakeAthenaApi {
   );
 
   testProviderFromSettings = vi.fn(
-    async (modelKey: string): Promise<ProviderTestResult> => ({
-      model_key: modelKey,
-      ok: true,
-      code: null,
-      message: 'Model test succeeded.',
-      latency_ms: 12,
-      quota: 'unknown',
-      health: makeModelHealth(modelKey),
-    }),
+    async (modelKey: string): Promise<ProviderTestResult> => {
+      this.withItems(
+        this.checklist.items.map((item) =>
+          item.id === 'provider'
+            ? {
+                ...item,
+                complete: true,
+                detail: 'Configured and tested successfully.',
+              }
+            : item,
+        ),
+      );
+      return {
+        model_key: modelKey,
+        ok: true,
+        code: null,
+        message: 'Model test succeeded.',
+        latency_ms: 12,
+        quota: 'unknown',
+        health: makeModelHealth(modelKey),
+      };
+    },
   );
 }
 
@@ -493,22 +648,31 @@ describe('UX Phase 7 settings page', () => {
     await openSettings(user);
 
     expect(await screen.findByText('Password sign-in')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Required' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Recommended' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Optional' }),
+    ).toBeInTheDocument();
     await user.click(
-      screen.getByRole('button', { name: 'Dismiss checklist' }),
+      screen.getByRole('button', { name: 'Hide from Today' }),
     );
     await waitFor(() => expect(api.dismissChecklist).toHaveBeenCalled());
     expect(
       await screen.findByText(
-        'The checklist is hidden from Today. Restore it when you want the setup steps back.',
+        'Hidden from Today. Setup steps stay available here in Settings.',
       ),
     ).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole('button', { name: 'Restore checklist' }),
+      screen.getByRole('button', { name: 'Show on Today' }),
     );
     await waitFor(() => expect(api.restoreChecklist).toHaveBeenCalled());
     expect(
-      await screen.findByRole('button', { name: 'Dismiss checklist' }),
+      await screen.findByRole('button', { name: 'Hide from Today' }),
     ).toBeInTheDocument();
 
     expect(

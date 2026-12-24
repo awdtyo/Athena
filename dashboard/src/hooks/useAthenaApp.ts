@@ -47,6 +47,7 @@ import type {
   ProviderTestResult,
   SearchCacheStats,
   SetupChecklist,
+  SetupChecklistItem,
   UserPreferences,
   ProcessedDocument,
   ProcessedDocumentDetail,
@@ -158,6 +159,7 @@ export interface ProviderTestState {
   status: 'testing' | 'success' | 'error';
   result?: ProviderTestResult;
   error?: string;
+  retryAt?: number;
 }
 
 export interface ChatErrorState {
@@ -563,6 +565,11 @@ export function useAthenaApp(api: AthenaApi) {
   const [checklist, setChecklist] = useState<SetupChecklist | null>(null);
   const [checklistBusy, setChecklistBusy] = useState(false);
   const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<string | null>(
+    null,
+  );
+  const [settingsFocusNonce, setSettingsFocusNonce] = useState(0);
+  const [taskFocusNonce, setTaskFocusNonce] = useState(0);
   const [searchCache, setSearchCache] = useState<SearchCacheStats | null>(null);
   const [isClearingSearchCache, setIsClearingSearchCache] = useState(false);
   const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
@@ -1127,6 +1134,50 @@ export function useAthenaApp(api: AthenaApi) {
     [resetWorkspace],
   );
 
+  const loadSettingsOverview = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.getSettingsOverview) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++settingsRequestRef.current;
+      if (!silent) {
+        setSettingsStatus('loading');
+        setSettingsError(null);
+      }
+      try {
+        const payload = await api.getSettingsOverview({ signal });
+        if (requestId !== settingsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSettingsPreferences(payload.preferences);
+        setStyleNotes(payload.style_notes);
+        setChecklist(payload.checklist);
+        setSearchCache(payload.search_cache);
+        setSettingsStatus('ready');
+        setSettingsError(null);
+      } catch (error) {
+        if (
+          requestId !== settingsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setSettingsError(errorMessage(error));
+          setSettingsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
   const loadGoogleStatus = useCallback(
     async (
       options: { silent?: boolean; signal?: AbortSignal } = {},
@@ -1237,6 +1288,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement(message);
         await loadGoogleStatus({ silent: true });
         await loadGoogleAudit({ silent: true });
+        await loadSettingsOverview({ silent: true });
         return true;
       }
       let target: URL;
@@ -1269,7 +1321,13 @@ export function useAthenaApp(api: AthenaApi) {
     } finally {
       setIsStartingGoogleOAuth(false);
     }
-  }, [api, handleAccessError, loadGoogleAudit, loadGoogleStatus]);
+  }, [
+    api,
+    handleAccessError,
+    loadGoogleAudit,
+    loadGoogleStatus,
+    loadSettingsOverview,
+  ]);
 
   const disconnectGoogle = useCallback(async (): Promise<boolean> => {
     setIsDisconnectingGoogle(true);
@@ -1282,6 +1340,7 @@ export function useAthenaApp(api: AthenaApi) {
       setGoogleCheckResults({});
       await loadGoogleStatus({ silent: true });
       await loadGoogleAudit({ silent: true });
+      await loadSettingsOverview({ silent: true });
       return true;
     } catch (error) {
       if (isAbortError(error)) {
@@ -1295,7 +1354,13 @@ export function useAthenaApp(api: AthenaApi) {
     } finally {
       setIsDisconnectingGoogle(false);
     }
-  }, [api, handleAccessError, loadGoogleAudit, loadGoogleStatus]);
+  }, [
+    api,
+    handleAccessError,
+    loadGoogleAudit,
+    loadGoogleStatus,
+    loadSettingsOverview,
+  ]);
 
   const updateGoogleConsent = useCallback(
     async (service: GoogleServiceId, granted: boolean): Promise<boolean> => {
@@ -2025,50 +2090,6 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError, loadPermissions],
   );
 
-  const loadSettingsOverview = useCallback(
-    async (
-      options: { silent?: boolean; signal?: AbortSignal } = {},
-    ): Promise<void> => {
-      if (!api.getSettingsOverview) {
-        return;
-      }
-      const { silent = false, signal } = options;
-      const requestId = ++settingsRequestRef.current;
-      if (!silent) {
-        setSettingsStatus('loading');
-        setSettingsError(null);
-      }
-      try {
-        const payload = await api.getSettingsOverview({ signal });
-        if (requestId !== settingsRequestRef.current || signal?.aborted) {
-          return;
-        }
-        setSettingsPreferences(payload.preferences);
-        setStyleNotes(payload.style_notes);
-        setChecklist(payload.checklist);
-        setSearchCache(payload.search_cache);
-        setSettingsStatus('ready');
-        setSettingsError(null);
-      } catch (error) {
-        if (
-          requestId !== settingsRequestRef.current ||
-          signal?.aborted ||
-          isAbortError(error)
-        ) {
-          return;
-        }
-        if (handleAccessError(error)) {
-          return;
-        }
-        if (!silent) {
-          setSettingsError(errorMessage(error));
-          setSettingsStatus('error');
-        }
-      }
-    },
-    [api, handleAccessError],
-  );
-
   const loadDevices = useCallback(
     async (
       options: { silent?: boolean; signal?: AbortSignal } = {},
@@ -2117,6 +2138,17 @@ export function useAthenaApp(api: AthenaApi) {
     const controller = new AbortController();
     void loadSettingsOverview({ signal: controller.signal });
     return () => controller.abort();
+  }, [api, authStatus, loadSettingsOverview]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.getSettingsOverview) {
+      return;
+    }
+    const handleFocus = () => {
+      void loadSettingsOverview({ silent: true });
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
   }, [api, authStatus, loadSettingsOverview]);
 
   useEffect(() => {
@@ -2202,12 +2234,82 @@ export function useAthenaApp(api: AthenaApi) {
     if (!api.dismissChecklist) {
       return false;
     }
+    const previousDismissed = checklist?.dismissed ?? false;
+    setChecklist((previous) =>
+      previous ? { ...previous, dismissed: true } : previous,
+    );
     setChecklistBusy(true);
     setChecklistError(null);
     try {
       const response = await api.dismissChecklist();
       setChecklist(response.checklist);
-      setAnnouncement('Setup checklist dismissed.');
+      setAnnouncement('Setup checklist hidden from Today.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        setChecklist((previous) =>
+          previous ? { ...previous, dismissed: previousDismissed } : previous,
+        );
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setChecklist((previous) =>
+        previous ? { ...previous, dismissed: previousDismissed } : previous,
+      );
+      setChecklistError(errorMessage(error));
+      return false;
+    } finally {
+      setChecklistBusy(false);
+    }
+  }, [api, checklist, handleAccessError]);
+
+  const restoreChecklist = useCallback(async (): Promise<boolean> => {
+    if (!api.restoreChecklist) {
+      return false;
+    }
+    const previousDismissed = checklist?.dismissed ?? true;
+    setChecklist((previous) =>
+      previous ? { ...previous, dismissed: false } : previous,
+    );
+    setChecklistBusy(true);
+    setChecklistError(null);
+    try {
+      const response = await api.restoreChecklist();
+      setChecklist(response.checklist);
+      setAnnouncement('Setup checklist shown on Today.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        setChecklist((previous) =>
+          previous ? { ...previous, dismissed: previousDismissed } : previous,
+        );
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setChecklist((previous) =>
+        previous ? { ...previous, dismissed: previousDismissed } : previous,
+      );
+      setChecklistError(errorMessage(error));
+      return false;
+    } finally {
+      setChecklistBusy(false);
+    }
+  }, [api, checklist, handleAccessError]);
+
+  const completeOnboarding = useCallback(async (): Promise<boolean> => {
+    if (!api.completeOnboarding) {
+      return false;
+    }
+    setChecklistBusy(true);
+    setChecklistError(null);
+    try {
+      const response = await api.completeOnboarding();
+      setChecklist(response.checklist);
+      setAnnouncement('Setup complete. You are ready to use Athena.');
       return true;
     } catch (error) {
       if (isAbortError(error)) {
@@ -2223,16 +2325,16 @@ export function useAthenaApp(api: AthenaApi) {
     }
   }, [api, handleAccessError]);
 
-  const restoreChecklist = useCallback(async (): Promise<boolean> => {
-    if (!api.restoreChecklist) {
+  const confirmTimezone = useCallback(async (): Promise<boolean> => {
+    if (!api.confirmTimezone) {
       return false;
     }
     setChecklistBusy(true);
     setChecklistError(null);
     try {
-      const response = await api.restoreChecklist();
+      const response = await api.confirmTimezone();
       setChecklist(response.checklist);
-      setAnnouncement('Setup checklist restored.');
+      setAnnouncement('Timezone confirmed.');
       return true;
     } catch (error) {
       if (isAbortError(error)) {
@@ -2314,13 +2416,27 @@ export function useAthenaApp(api: AthenaApi) {
         if (handleAccessError(error)) {
           return;
         }
-        const message =
-          error instanceof ApiError && error.code === 'rate_limited'
-            ? 'Rate limited: wait about a minute before testing this provider again.'
-            : errorMessage(error);
+        const rateLimited =
+          error instanceof ApiError && error.code === 'rate_limited';
+        const message = rateLimited
+          ? 'Rate limited: wait about a minute before testing this provider again.'
+          : errorMessage(error);
+        const retrySeconds =
+          error instanceof ApiError && typeof error.retryAfter === 'number'
+            ? error.retryAfter
+            : rateLimited
+              ? 60
+              : undefined;
         setProviderTestStates((previous) => ({
           ...previous,
-          [modelKey]: { status: 'error', error: message },
+          [modelKey]: {
+            status: 'error',
+            error: message,
+            retryAt:
+              retrySeconds !== undefined
+                ? Date.now() + retrySeconds * 1000
+                : undefined,
+          },
         }));
       }
     },
@@ -3298,6 +3414,79 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
   }, [navigateTo]);
 
+  const openSettingsSection = useCallback(
+    (section: string) => {
+      setSettingsFocusSection(section);
+      setSettingsFocusNonce((nonce) => nonce + 1);
+      showSettings();
+    },
+    [showSettings],
+  );
+
+  const clearSettingsFocus = useCallback(() => {
+    setSettingsFocusSection(null);
+  }, []);
+
+  const focusTaskComposer = useCallback(() => {
+    navigateTo('tasks');
+    setSidebarOpen(false);
+    setTaskFocusNonce((nonce) => nonce + 1);
+  }, [navigateTo]);
+
+  const runChecklistAction = useCallback(
+    async (item: SetupChecklistItem): Promise<void> => {
+      const { kind, target } = item.action;
+      if (kind === 'command') {
+        if (target === 'test-provider') {
+          openSettingsSection('provider');
+          const models = intelligence?.registry.models ?? [];
+          const model = models.find(
+            (candidate) => candidate.configured && candidate.available,
+          );
+          if (model) {
+            await runProviderTestFromSettings(model.key);
+          }
+          return;
+        }
+        if (target === 'confirm-timezone') {
+          await confirmTimezone();
+          return;
+        }
+        if (target === 'connect-google') {
+          await connectGoogle();
+          return;
+        }
+      }
+      if (kind === 'focus' && target.startsWith('settings:')) {
+        openSettingsSection(target.slice('settings:'.length));
+        return;
+      }
+      if (kind === 'navigate') {
+        if (target === 'settings') {
+          showSettings();
+          return;
+        }
+        if (target === 'research') {
+          showResearch();
+          return;
+        }
+        if (target === 'tasks:new') {
+          focusTaskComposer();
+        }
+      }
+    },
+    [
+      connectGoogle,
+      confirmTimezone,
+      focusTaskComposer,
+      intelligence,
+      openSettingsSection,
+      runProviderTestFromSettings,
+      showResearch,
+      showSettings,
+    ],
+  );
+
   const clearMaintenanceNotice = useCallback(() => {
     setMaintenanceNotice(null);
   }, []);
@@ -3430,6 +3619,7 @@ export function useAthenaApp(api: AthenaApi) {
         const created = await api.createMemory(input);
         setAnnouncement('Memory saved.');
         await loadMemories({ silent: true });
+        await loadSettingsOverview({ silent: true });
         void syncActivity();
         return created;
       } catch (error) {
@@ -3445,7 +3635,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingMemory(false);
       }
     },
-    [api, handleAccessError, loadMemories, syncActivity],
+    [api, handleAccessError, loadMemories, loadSettingsOverview, syncActivity],
   );
 
   const updateMemory = useCallback(
@@ -3738,6 +3928,7 @@ export function useAthenaApp(api: AthenaApi) {
         const created = await api.createTask(input);
         setAnnouncement('Task created.');
         await loadTasks({ silent: true });
+        await loadSettingsOverview({ silent: true });
         void syncActivity();
         return created;
       } catch (error) {
@@ -3753,7 +3944,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingTask(false);
       }
     },
-    [api, handleAccessError, loadTasks, syncActivity],
+    [api, handleAccessError, loadSettingsOverview, loadTasks, syncActivity],
   );
 
   const updateTask = useCallback(
@@ -3845,6 +4036,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Reminder created.');
         await loadReminders({ silent: true });
         await loadBriefings({ silent: true });
+        await loadSettingsOverview({ silent: true });
         void syncActivity();
         return created;
       } catch (error) {
@@ -3860,7 +4052,14 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingReminder(false);
       }
     },
-    [api, handleAccessError, loadBriefings, loadReminders, syncActivity],
+    [
+      api,
+      handleAccessError,
+      loadBriefings,
+      loadReminders,
+      loadSettingsOverview,
+      syncActivity,
+    ],
   );
 
   const cancelReminder = useCallback(
@@ -6943,6 +7142,10 @@ export function useAthenaApp(api: AthenaApi) {
     checklist,
     checklistBusy,
     checklistError,
+    settingsFocusSection,
+    settingsFocusNonce,
+    taskFocusNonce,
+    clearSettingsFocus,
     searchCache,
     isClearingSearchCache,
     maintenanceError,
@@ -6961,6 +7164,10 @@ export function useAthenaApp(api: AthenaApi) {
     saveStyleNotes,
     dismissChecklist,
     restoreChecklist,
+    completeOnboarding,
+    confirmTimezone,
+    runChecklistAction,
+    openSettingsSection,
     clearSearchCache,
     runProviderTestFromSettings,
     renameDevice,

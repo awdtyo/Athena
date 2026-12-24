@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import type {
   Briefing,
@@ -85,6 +85,7 @@ interface TasksPageProps {
   briefingStatus: LoadStatus;
   briefingError: string | null;
   timezone: string;
+  focusNewTaskNonce?: number;
   onFiltersChange: (patch: Partial<TaskFilters>) => void;
   onRefreshTasks: () => void;
   onRefreshReminders: () => void;
@@ -564,6 +565,7 @@ export function TasksPage({
   briefingStatus,
   briefingError,
   timezone,
+  focusNewTaskNonce,
   onFiltersChange,
   onRefreshTasks,
   onRefreshReminders,
@@ -583,6 +585,16 @@ export function TasksPage({
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!focusNewTaskNonce) {
+      return;
+    }
+    const heading = document.getElementById('task-create-heading');
+    const section = heading?.closest('section');
+    section?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    section?.querySelector<HTMLElement>('input, textarea, select')?.focus();
+  }, [focusNewTaskNonce]);
 
   const hasActiveFilters = Boolean(
     filters.query || filters.status || filters.priority,

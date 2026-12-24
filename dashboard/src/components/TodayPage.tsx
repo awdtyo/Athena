@@ -1,6 +1,12 @@
-import type { Briefing, GoogleStatusResponse, Reminder, SearchUsageResponse, SystemStatusResponse, TaskItem } from '../api/types';
+import type { Briefing, GoogleStatusResponse, Reminder, SearchUsageResponse, SetupChecklist, SetupChecklistItem, SystemStatusResponse, TaskItem } from '../api/types';
 import type { LoadStatus } from '../hooks/useAthenaApp';
 import { TODAY_COPY, greetingForDate, todayDateLabel } from '../lib/copy';
+import {
+  CHECKLIST_GROUP_LABELS,
+  checklistActionLabel,
+  checklistProgressText,
+  nextChecklistSteps,
+} from '../lib/onboarding';
 import {
   clampPercent,
   describeDue,
@@ -40,6 +46,17 @@ interface TodayPageProps {
   searchUsage: SearchUsageResponse | null;
   searchUsageStatus: LoadStatus;
   searchUsageError: string | null;
+  onboardingSupported: boolean;
+  onboardingStatus: LoadStatus;
+  onboardingError: string | null;
+  checklist: SetupChecklist | null;
+  checklistBusy: boolean;
+  checklistError: string | null;
+  onRefreshOnboarding: () => void;
+  onChecklistAction: (item: SetupChecklistItem) => void;
+  onDismissChecklist: () => void;
+  onCompleteOnboarding: () => void;
+  onOpenSettings: () => void;
   onRefreshBriefings: () => void;
   onRefreshTasks: () => void;
   onRefreshReminders: () => void;
@@ -87,6 +104,17 @@ export function TodayPage({
   searchUsage,
   searchUsageStatus,
   searchUsageError,
+  onboardingSupported,
+  onboardingStatus,
+  onboardingError,
+  checklist,
+  checklistBusy,
+  checklistError,
+  onRefreshOnboarding,
+  onChecklistAction,
+  onDismissChecklist,
+  onCompleteOnboarding,
+  onOpenSettings,
   onRefreshBriefings,
   onRefreshTasks,
   onRefreshReminders,
@@ -124,6 +152,21 @@ export function TodayPage({
   const systemLoading = systemLoadStatus === 'loading' || systemLoadStatus === 'idle';
   const usageLoading = searchUsageStatus === 'loading' || searchUsageStatus === 'idle';
 
+  const onboardingLoading =
+    onboardingStatus === 'loading' || onboardingStatus === 'idle';
+  const onboardingVisible =
+    onboardingSupported &&
+    (checklist
+      ? !checklist.dismissed &&
+        !checklist.onboarding_completed &&
+        checklist.items.length > 0
+      : onboardingLoading || onboardingStatus === 'error');
+  const progressPercent = checklist?.total_count
+    ? clampPercent((checklist.completed_count / checklist.total_count) * 100)
+    : 0;
+  const progressText = checklist ? checklistProgressText(checklist) : '';
+  const nextSteps = checklist ? nextChecklistSteps(checklist.items, 3) : [];
+
   return (
     <div className="today-view">
       <div className="today-inner">
@@ -148,6 +191,189 @@ export function TodayPage({
             </button>
           </div>
         </header>
+
+        {onboardingVisible && (
+          <section
+            className="today-card today-onboarding"
+            aria-labelledby="today-onboarding-title"
+          >
+            {!checklist ? (
+              <>
+                <div className="today-card-head">
+                  <div>
+                    <p className="eyebrow">First-run setup</p>
+                    <h2 id="today-onboarding-title">Finish setting up Athena</h2>
+                  </div>
+                </div>
+                {onboardingStatus === 'error' ? (
+                  <InlineError
+                    title="Could not load setup checklist"
+                    message={onboardingError ?? 'Try again in a moment.'}
+                    onRetry={onRefreshOnboarding}
+                  />
+                ) : (
+                  <CardSkeleton label="Loading setup checklist" />
+                )}
+              </>
+            ) : checklist.ready ? (
+              <>
+                <div className="today-onboarding-head">
+                  <div>
+                    <p className="eyebrow">First-run setup</p>
+                    <h2 id="today-onboarding-title">
+                      You’re ready to use Athena
+                    </h2>
+                  </div>
+                  <span className="today-onboarding-progress-text">
+                    {progressText}
+                  </span>
+                </div>
+                <div
+                  className="today-progress"
+                  role="progressbar"
+                  aria-label="Setup progress"
+                  aria-valuemin={0}
+                  aria-valuemax={checklist.total_count}
+                  aria-valuenow={checklist.completed_count}
+                  aria-valuetext={progressText}
+                >
+                  <span style={{ width: `${progressPercent}%` }} />
+                </div>
+                <p className="today-onboarding-lede">
+                  Required steps are complete. Finish optional suggestions now, or
+                  start using Athena and come back to them anytime.
+                </p>
+                {nextSteps.length > 0 && (
+                  <ul
+                    className="today-onboarding-steps"
+                    aria-label="Optional setup suggestions"
+                  >
+                    {nextSteps.map((item) => (
+                      <li key={item.id} className="today-onboarding-step">
+                        <div className="today-onboarding-step-copy">
+                          <span className="today-onboarding-step-label">
+                            {item.label}
+                            <span className="today-onboarding-group">
+                              {CHECKLIST_GROUP_LABELS[item.group]}
+                            </span>
+                          </span>
+                          <span className="today-onboarding-step-detail">
+                            {item.description}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="button button--small"
+                          onClick={() => onChecklistAction(item)}
+                        >
+                          {checklistActionLabel(item)}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="today-onboarding-foot">
+                  <button
+                    type="button"
+                    className="button button--small button--quiet"
+                    onClick={onOpenSettings}
+                  >
+                    Open settings
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--small button--primary"
+                    disabled={checklistBusy}
+                    onClick={onCompleteOnboarding}
+                  >
+                    {checklistBusy ? 'Finishing…' : 'Done'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="today-onboarding-head">
+                  <div>
+                    <p className="eyebrow">First-run setup</p>
+                    <h2 id="today-onboarding-title">Finish setting up Athena</h2>
+                  </div>
+                  <span className="today-onboarding-progress-text">
+                    {progressText}
+                  </span>
+                </div>
+                <div
+                  className="today-progress"
+                  role="progressbar"
+                  aria-label="Setup progress"
+                  aria-valuemin={0}
+                  aria-valuemax={checklist.total_count}
+                  aria-valuenow={checklist.completed_count}
+                  aria-valuetext={progressText}
+                >
+                  <span style={{ width: `${progressPercent}%` }} />
+                </div>
+                <p className="today-onboarding-lede">
+                  Complete the required steps to get Athena ready. Recommended and
+                  optional steps can be skipped.
+                </p>
+                {nextSteps.length > 0 && (
+                  <ul
+                    className="today-onboarding-steps"
+                    aria-label="Next setup steps"
+                  >
+                    {nextSteps.map((item) => (
+                      <li key={item.id} className="today-onboarding-step">
+                        <div className="today-onboarding-step-copy">
+                          <span className="today-onboarding-step-label">
+                            {item.label}
+                            <span className="today-onboarding-group">
+                              {CHECKLIST_GROUP_LABELS[item.group]}
+                            </span>
+                          </span>
+                          <span className="today-onboarding-step-detail">
+                            {item.description}
+                          </span>
+                          <span className="today-onboarding-step-meta">
+                            {item.detail}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="button button--small button--primary"
+                          onClick={() => onChecklistAction(item)}
+                        >
+                          {checklistActionLabel(item)}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="today-onboarding-foot">
+                  <button
+                    type="button"
+                    className="button button--small button--quiet"
+                    onClick={onOpenSettings}
+                  >
+                    Open settings
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--small"
+                    disabled={checklistBusy}
+                    onClick={onDismissChecklist}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </>
+            )}
+            {checklistError && (
+              <p className="settings-error" role="alert">
+                {checklistError}
+              </p>
+            )}
+          </section>
+        )}
 
         <div className="today-grid">
           <section

@@ -1,6 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import type { Conversation } from '../api/types';
+import type {
+  Conversation,
+  SetupChecklist,
+  SetupChecklistItem,
+} from '../api/types';
 import type { DashboardView } from '../hooks/useAthenaApp';
 import type { Theme } from '../hooks/useTheme';
 import {
@@ -28,6 +32,8 @@ interface CommandPaletteProps {
   activeView: DashboardView;
   conversations: Conversation[];
   theme: Theme;
+  checklist?: SetupChecklist | null;
+  onChecklistAction?: (item: SetupChecklistItem) => void;
   onNavigate: (view: DashboardView) => void;
   onSelectConversation: (conversationId: string) => void;
   onNewConversation: () => void;
@@ -72,6 +78,8 @@ export function CommandPalette({
   activeView,
   conversations,
   theme,
+  checklist,
+  onChecklistAction,
   onNavigate,
   onSelectConversation,
   onNewConversation,
@@ -104,6 +112,64 @@ export function CommandPalette({
       !needle || fields.some((field) => (field ?? '').toLowerCase().includes(needle));
 
     const list: CommandItem[] = [];
+
+    if (checklist && onChecklistAction) {
+      const setupCommands: Array<{
+        itemId: string;
+        label: string;
+        hint: string;
+        keywords: string;
+        icon: ReactNode;
+      }> = [
+        {
+          itemId: 'provider',
+          label: 'Setup: Test model',
+          hint: 'Check the configured provider responds',
+          keywords: 'setup onboarding provider model test',
+          icon: <SparkIcon size={16} />,
+        },
+        {
+          itemId: 'timezone',
+          label: 'Setup: Confirm timezone',
+          hint: 'Confirm briefing and reminder timezone',
+          keywords: 'setup onboarding timezone confirm local time',
+          icon: <SettingsIcon size={16} />,
+        },
+        {
+          itemId: 'google',
+          label: 'Setup: Connect Google',
+          hint: 'Connect read-only Google services',
+          keywords: 'setup onboarding google connect integrations',
+          icon: <GoogleIcon size={16} />,
+        },
+        {
+          itemId: 'first_action',
+          label: 'Setup: Create first task',
+          hint: 'Add a task, reminder or memory',
+          keywords: 'setup onboarding first task reminder memory',
+          icon: <TaskIcon size={16} />,
+        },
+      ];
+      for (const command of setupCommands) {
+        const item = checklist.items.find(
+          (candidate) => candidate.id === command.itemId,
+        );
+        if (!item || item.complete) continue;
+        if (!matches(command.label, command.hint, command.keywords)) continue;
+        list.push({
+          id: `setup:${item.id}`,
+          group: 'Setup',
+          label: command.label,
+          hint: command.hint,
+          keywords: command.keywords,
+          icon: command.icon,
+          run: () => {
+            onChecklistAction(item);
+            onClose();
+          },
+        });
+      }
+    }
 
     if (matches('New conversation', 'Start fresh', 'new chat create')) {
       list.push({
@@ -190,6 +256,8 @@ export function CommandPalette({
     theme,
     activeView,
     conversations,
+    checklist,
+    onChecklistAction,
     onNavigate,
     onSelectConversation,
     onNewConversation,

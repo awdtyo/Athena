@@ -495,6 +495,25 @@ export function App({ api, apiBaseUrl }: AppProps) {
               searchUsage={app.searchUsage}
               searchUsageStatus={app.searchUsageStatus}
               searchUsageError={app.searchUsageError}
+              onboardingSupported={app.settingsSupported}
+              onboardingStatus={app.settingsStatus}
+              onboardingError={app.settingsError}
+              checklist={app.checklist}
+              checklistBusy={app.checklistBusy}
+              checklistError={app.checklistError}
+              onRefreshOnboarding={() => {
+                app.refreshSettings();
+              }}
+              onChecklistAction={(item) => {
+                void app.runChecklistAction(item);
+              }}
+              onDismissChecklist={() => {
+                void app.dismissChecklist();
+              }}
+              onCompleteOnboarding={() => {
+                void app.completeOnboarding();
+              }}
+              onOpenSettings={app.showSettings}
               onRefreshBriefings={app.refreshBriefings}
               onRefreshTasks={app.refreshTodayTasks}
               onRefreshReminders={app.refreshReminders}
@@ -528,6 +547,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               briefingStatus={app.briefingStatus}
               briefingError={app.briefingError}
               timezone={app.timezone}
+              focusNewTaskNonce={app.taskFocusNonce}
               onFiltersChange={app.updateTaskFilters}
               onRefreshTasks={app.refreshTasks}
               onRefreshReminders={app.refreshReminders}
@@ -725,6 +745,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
               checklist={app.checklist}
               checklistBusy={app.checklistBusy}
               checklistError={app.checklistError}
+              settingsFocusSection={app.settingsFocusSection}
+              settingsFocusNonce={app.settingsFocusNonce}
               searchCache={app.searchCache}
               isClearingSearchCache={app.isClearingSearchCache}
               maintenanceError={app.maintenanceError}
@@ -750,6 +772,13 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onSaveStyleNotes={app.saveStyleNotes}
               onDismissChecklist={app.dismissChecklist}
               onRestoreChecklist={app.restoreChecklist}
+              onChecklistAction={(item) => {
+                void app.runChecklistAction(item);
+              }}
+              onClearSettingsFocus={app.clearSettingsFocus}
+              onConnectGoogle={() => {
+                void app.connectGoogle();
+              }}
               onClearSearchCache={app.clearSearchCache}
               onRenameDevice={app.renameDevice}
               onRevokeDevice={app.revokeDevice}
@@ -1026,6 +1055,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
         activeView={app.activeView}
         conversations={app.conversations}
         theme={themePreference}
+        checklist={app.checklist}
+        onChecklistAction={(item) => {
+          void app.runChecklistAction(item);
+        }}
         onNavigate={(view) => {
           switch (view) {
             case 'today':

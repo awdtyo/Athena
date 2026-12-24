@@ -144,6 +144,7 @@ import type {
   TaskListResponse,
   TaskRouteInfo,
   TaskUpdateInput,
+  TimezoneConfirmResponse,
   ToolApproval,
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
@@ -481,6 +482,28 @@ function isSearchCacheStats(value: unknown): value is SearchCacheStats {
   );
 }
 
+function isSetupChecklistGroup(value: unknown): boolean {
+  return value === 'required' || value === 'recommended' || value === 'optional';
+}
+
+function isSetupChecklistAction(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.kind === 'navigate' ||
+      value.kind === 'focus' ||
+      value.kind === 'command') &&
+    isString(value.target)
+  );
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0
+  );
+}
+
 function isSetupChecklist(value: unknown): value is SetupChecklist {
   return (
     isRecord(value) &&
@@ -490,10 +513,26 @@ function isSetupChecklist(value: unknown): value is SetupChecklist {
         isRecord(item) &&
         isString(item.id) &&
         isString(item.label) &&
+        isString(item.description) &&
+        isSetupChecklistGroup(item.group) &&
         typeof item.complete === 'boolean' &&
-        typeof item.optional === 'boolean',
+        typeof item.optional === 'boolean' &&
+        typeof item.step === 'number' &&
+        Number.isFinite(item.step) &&
+        isSetupChecklistAction(item.action) &&
+        isString(item.detail),
     ) &&
-    typeof value.dismissed === 'boolean'
+    typeof value.dismissed === 'boolean' &&
+    typeof value.onboarding_completed === 'boolean' &&
+    (value.onboarding_completed_at === null ||
+      isString(value.onboarding_completed_at)) &&
+    isNonNegativeInteger(value.onboarding_version) &&
+    isNonNegativeInteger(value.onboarding_current_version) &&
+    typeof value.required_complete === 'boolean' &&
+    typeof value.ready === 'boolean' &&
+    isNonNegativeInteger(value.completed_count) &&
+    isNonNegativeInteger(value.total_count) &&
+    isNonNegativeInteger(value.required_remaining)
   );
 }
 
@@ -1942,6 +1981,19 @@ export class LiveAthenaApi implements AthenaApi {
     } catch {
       payload = null;
     }
+    const retryAfterRaw = response.headers.get('retry-after');
+    let retryAfter: number | undefined;
+    if (retryAfterRaw) {
+      const seconds = Number(retryAfterRaw);
+      if (Number.isFinite(seconds) && seconds >= 0) {
+        retryAfter = seconds;
+      } else {
+        const when = Date.parse(retryAfterRaw);
+        if (Number.isFinite(when)) {
+          retryAfter = Math.max(0, Math.ceil((when - Date.now()) / 1000));
+        }
+      }
+    }
 
     if (isRecord(payload) && isRecord(payload.error)) {
       const rawError = payload.error;
@@ -1967,6 +2019,7 @@ export class LiveAthenaApi implements AthenaApi {
         message,
         requestId,
         fields,
+        retryAfter,
       });
     }
 
@@ -1974,6 +2027,7 @@ export class LiveAthenaApi implements AthenaApi {
       status: response.status,
       code: `http_${response.status}`,
       message: defaultMessageForStatus(response.status),
+      retryAfter,
     });
   }
 
@@ -4451,6 +4505,44 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload as unknown as ChecklistResponse;
+  }
+
+  async completeOnboarding(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    const response = await this.fetchRaw('/settings/checklist/complete', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isSetupChecklist(payload.checklist)) {
+      throw invalidResponse();
+    }
+    return payload as unknown as ChecklistResponse;
+  }
+
+  async confirmTimezone(
+    options: RequestOptions = {},
+  ): Promise<TimezoneConfirmResponse> {
+    const response = await this.fetchRaw('/settings/timezone/confirm', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      typeof payload.timezone_confirmed !== 'boolean' ||
+      !isSetupChecklist(payload.checklist)
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as TimezoneConfirmResponse;
   }
 
   async clearSearchCache(

@@ -95,6 +95,8 @@ def test_settings_endpoints_require_auth_and_reject_cross_origin(client) -> None
     ).status_code == 401
     assert client.post("/settings/checklist/dismiss").status_code == 401
     assert client.post("/settings/checklist/restore").status_code == 401
+    assert client.post("/settings/checklist/complete").status_code == 401
+    assert client.post("/settings/timezone/confirm").status_code == 401
     assert client.post("/settings/search-cache/clear").status_code == 401
     assert client.post(
         "/settings/provider-test", json={"model_key": "alpha"}
@@ -113,6 +115,8 @@ def test_settings_endpoints_require_auth_and_reject_cross_origin(client) -> None
         ("/settings/preferences", {"default_view": "chat", "compact_mode": True}),
         ("/settings/checklist/dismiss", None),
         ("/settings/checklist/restore", None),
+        ("/settings/checklist/complete", None),
+        ("/settings/timezone/confirm", None),
         ("/settings/search-cache/clear", None),
         ("/settings/provider-test", {"model_key": "alpha"}),
     ):
@@ -142,7 +146,9 @@ def test_preferences_defaults_validation_and_persistence(authed_client) -> None:
     assert set(by_id) == {
         "auth",
         "provider",
+        "timezone",
         "search",
+        "first_action",
         "style_notes",
         "google",
         "telegram",
@@ -152,6 +158,29 @@ def test_preferences_defaults_validation_and_persistence(authed_client) -> None:
     assert by_id["auth"]["optional"] is False
     assert by_id["provider"]["optional"] is False
     assert by_id["search"]["optional"] is True
+    assert by_id["auth"]["group"] == "required"
+    assert by_id["provider"]["group"] == "required"
+    assert by_id["timezone"]["group"] == "recommended"
+    assert by_id["search"]["group"] == "recommended"
+    assert by_id["first_action"]["group"] == "recommended"
+    assert by_id["style_notes"]["group"] == "optional"
+    assert by_id["google"]["group"] == "optional"
+    assert by_id["telegram"]["group"] == "optional"
+    for item in checklist["items"]:
+        assert isinstance(item["description"], str) and item["description"]
+        assert isinstance(item["detail"], str) and item["detail"]
+        assert isinstance(item["step"], int)
+        assert item["action"]["kind"] in {"navigate", "focus", "command"}
+        assert isinstance(item["action"]["target"], str) and item["action"]["target"]
+    # Existing installation with required steps complete is auto-completed.
+    assert checklist["onboarding_completed"] is True
+    assert checklist["onboarding_completed_at"]
+    assert checklist["required_complete"] is True
+    assert checklist["ready"] is True
+    assert checklist["completed_count"] == sum(
+        1 for item in checklist["items"] if item["complete"]
+    )
+    assert checklist["total_count"] == len(checklist["items"])
 
     updated = client.put(
         "/settings/preferences",
@@ -358,6 +387,8 @@ def test_settings_responses_and_logs_do_not_leak_secrets(
                     "/settings/provider-test", json={"model_key": "alpha"}
                 ).text
                 + client.post("/settings/checklist/dismiss").text
+                + client.post("/settings/checklist/complete").text
+                + client.post("/settings/timezone/confirm").text
                 + client.post("/settings/search-cache/clear").text
             )
             assert DEFAULT_API_KEY not in combined

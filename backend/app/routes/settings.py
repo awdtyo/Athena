@@ -14,8 +14,11 @@ from backend.app.user_settings import (
     ProviderTestLimiter,
     build_checklist,
     load_preferences,
+    mark_onboarding_complete,
     save_preferences,
     set_checklist_dismissed,
+    set_provider_tested,
+    set_timezone_confirmed,
 )
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -92,6 +95,27 @@ def restore_checklist(
     return {"checklist": build_checklist(request.app)}
 
 
+@router.post("/checklist/complete")
+def complete_checklist(
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    mark_onboarding_complete(request.app.state.app_settings)
+    return {"checklist": build_checklist(request.app)}
+
+
+@router.post("/timezone/confirm")
+def confirm_timezone(
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    set_timezone_confirmed(request.app.state.app_settings, True)
+    return {
+        "timezone_confirmed": True,
+        "checklist": build_checklist(request.app),
+    }
+
+
 @router.post("/search-cache/clear")
 def clear_search_cache(
     request: Request,
@@ -129,6 +153,8 @@ async def test_provider_from_settings(
     result = await model_router.test_model(model_key)
     if not isinstance(result, dict):
         raise APIError(500, "internal_error", "Internal server error.")
+    if bool(result.get("ok")):
+        set_provider_tested(request.app.state.app_settings, True)
     return {
         "model_key": str(result.get("model_key") or model_key),
         "ok": bool(result.get("ok")),

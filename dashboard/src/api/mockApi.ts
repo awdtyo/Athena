@@ -120,6 +120,7 @@ import type {
   SettingsOverviewResponse,
   SetupChecklist,
   StyleNotesResponse,
+  TimezoneConfirmResponse,
   UserPreferences,
   SessionResponse,
   Space,
@@ -1090,6 +1091,11 @@ export class MockAthenaApi implements AthenaApi {
   };
   private styleNotes: string[] = [];
   private checklistDismissed = false;
+  private providerTested = false;
+  private timezoneConfirmed = false;
+  private onboardingCompletedAt: string | null = null;
+  private onboardingVersion = 0;
+  private readonly onboardingCurrentVersion = 1;
   private searchCacheStats: SearchCacheStats = {
     entries: 2,
     size_chars: 420,
@@ -5983,46 +5989,130 @@ export class MockAthenaApi implements AthenaApi {
   }
 
   private mockChecklist(): SetupChecklist {
+    const items: SetupChecklist['items'] = [
+      {
+        id: 'auth',
+        label: 'Password sign-in',
+        description: 'Protect this install with the configured password sign-in.',
+        group: 'required',
+        complete: true,
+        optional: false,
+        step: 1,
+        action: { kind: 'navigate', target: 'settings' },
+        detail: 'Password sign-in is configured.',
+      },
+      {
+        id: 'provider',
+        label: 'LLM provider',
+        description: 'Connect a model provider so Athena can answer and use tools.',
+        group: 'required',
+        complete: true,
+        optional: false,
+        step: 2,
+        action: { kind: 'command', target: 'test-provider' },
+        detail: this.providerTested
+          ? 'Configured and tested successfully.'
+          : 'Configured. Run a provider test to confirm the model responds.',
+      },
+      {
+        id: 'timezone',
+        label: 'Confirm timezone',
+        description: 'Check that reminders and briefings use your local timezone.',
+        group: 'recommended',
+        complete: this.timezoneConfirmed,
+        optional: true,
+        step: 3,
+        action: { kind: 'command', target: 'confirm-timezone' },
+        detail: this.timezoneConfirmed
+          ? `Timezone confirmed: ${MOCK_DEFAULT_TIMEZONE}.`
+          : `App timezone is ${MOCK_DEFAULT_TIMEZONE}. Confirm it or update TIMEZONE in .env.`,
+      },
+      {
+        id: 'search',
+        label: 'Web search',
+        description: 'Add a search provider for research and current information.',
+        group: 'recommended',
+        complete: false,
+        optional: true,
+        step: 4,
+        action: { kind: 'navigate', target: 'research' },
+        detail:
+          'No web search provider is configured. Add one in the backend environment.',
+      },
+      {
+        id: 'first_action',
+        label: 'Create your first item',
+        description: 'Add a task, reminder or memory to make Athena useful right away.',
+        group: 'recommended',
+        complete: true,
+        optional: true,
+        step: 5,
+        action: { kind: 'navigate', target: 'tasks:new' },
+        detail: 'You already have a task, reminder or memory saved.',
+      },
+      {
+        id: 'style_notes',
+        label: 'Answer style notes',
+        description: 'Shape tone, length and formatting for future answers.',
+        group: 'optional',
+        complete: this.styleNotes.length > 0,
+        optional: true,
+        step: 6,
+        action: { kind: 'focus', target: 'settings:style-notes' },
+        detail:
+          this.styleNotes.length > 0
+            ? `${this.styleNotes.length} saved style ${
+                this.styleNotes.length === 1 ? 'note' : 'notes'
+              }.`
+            : 'No style notes saved yet. Optional.',
+      },
+      {
+        id: 'google',
+        label: 'Google account',
+        description: 'Connect Google for read-only Gmail, Calendar, Drive and Tasks.',
+        group: 'optional',
+        complete: this.googleConnected,
+        optional: true,
+        step: 7,
+        action: { kind: 'command', target: 'connect-google' },
+        detail: this.googleConnected
+          ? 'Google account is connected.'
+          : 'Google is not connected. Optional.',
+      },
+      {
+        id: 'telegram',
+        label: 'Telegram notifications',
+        description: 'Send reminders and briefings through a Telegram bot.',
+        group: 'optional',
+        complete: false,
+        optional: true,
+        step: 8,
+        action: { kind: 'focus', target: 'settings:notifications' },
+        detail: 'Telegram bot token and chat ID are not configured. Optional.',
+      },
+    ];
+    const requiredComplete = items
+      .filter((item) => item.group === 'required')
+      .every((item) => item.complete);
+    const completedCount = items.filter((item) => item.complete).length;
+    const requiredRemaining = items.filter(
+      (item) => item.group === 'required' && !item.complete,
+    ).length;
     return {
-      items: [
-        {
-          id: 'auth',
-          label: 'Password sign-in',
-          complete: true,
-          optional: false,
-        },
-        {
-          id: 'provider',
-          label: 'LLM provider',
-          complete: true,
-          optional: false,
-        },
-        {
-          id: 'search',
-          label: 'Web search',
-          complete: false,
-          optional: true,
-        },
-        {
-          id: 'style_notes',
-          label: 'Answer style notes',
-          complete: this.styleNotes.length > 0,
-          optional: true,
-        },
-        {
-          id: 'google',
-          label: 'Google account',
-          complete: this.googleConnected,
-          optional: true,
-        },
-        {
-          id: 'telegram',
-          label: 'Telegram notifications',
-          complete: false,
-          optional: true,
-        },
-      ],
+      items,
       dismissed: this.checklistDismissed,
+      onboarding_completed: Boolean(
+        this.onboardingCompletedAt &&
+          this.onboardingVersion >= this.onboardingCurrentVersion,
+      ),
+      onboarding_completed_at: this.onboardingCompletedAt,
+      onboarding_version: this.onboardingVersion,
+      onboarding_current_version: this.onboardingCurrentVersion,
+      required_complete: requiredComplete,
+      ready: requiredComplete,
+      completed_count: completedCount,
+      total_count: items.length,
+      required_remaining: requiredRemaining,
     };
   }
 
@@ -6139,6 +6229,31 @@ export class MockAthenaApi implements AthenaApi {
     return { checklist: this.mockChecklist() };
   }
 
+  async completeOnboarding(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.onboardingCompletedAt) {
+      this.onboardingCompletedAt = this.now().toISOString();
+    }
+    this.onboardingVersion = Math.max(
+      this.onboardingVersion,
+      this.onboardingCurrentVersion,
+    );
+    return { checklist: this.mockChecklist() };
+  }
+
+  async confirmTimezone(
+    options: RequestOptions = {},
+  ): Promise<TimezoneConfirmResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.timezoneConfirmed = true;
+    return {
+      timezone_confirmed: true,
+      checklist: this.mockChecklist(),
+    };
+  }
+
   async clearSearchCache(
     options: RequestOptions = {},
   ): Promise<SearchCacheClearResponse> {
@@ -6166,6 +6281,9 @@ export class MockAthenaApi implements AthenaApi {
     }
     this.providerTestLast.set(modelKey, nowMs);
     const { sample: _sample, ...result } = await this.testModel(modelKey, options);
+    if (result.ok) {
+      this.providerTested = true;
+    }
     return result;
   }
 

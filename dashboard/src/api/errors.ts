@@ -9,6 +9,7 @@ export interface ApiErrorInit {
   message: string;
   requestId?: string;
   fields?: ApiErrorField[];
+  retryAfter?: number;
 }
 
 /**
@@ -20,6 +21,7 @@ export class ApiError extends Error {
   readonly code: string;
   readonly requestId?: string;
   readonly fields?: ApiErrorField[];
+  readonly retryAfter?: number;
 
   constructor(init: ApiErrorInit) {
     super(init.message);
@@ -28,6 +30,7 @@ export class ApiError extends Error {
     this.code = init.code;
     this.requestId = init.requestId;
     this.fields = init.fields;
+    this.retryAfter = init.retryAfter;
   }
 }
 
