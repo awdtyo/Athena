@@ -4,6 +4,7 @@ import { ChatLanding } from './components/ChatLanding';
 import { CommandPalette } from './components/CommandPalette';
 import { MobileTabBar } from './components/MobileTabBar';
 import { NotificationPanel } from './components/NotificationPanel';
+import { ActivityToast } from './components/ActivityToast';
 import { ChatView } from './components/ChatView';
 import {
   AccessDeniedView,
@@ -63,6 +64,11 @@ const IntelligencePage = lazy(() =>
 const MemoryPage = lazy(() =>
   import('./components/MemoryPage').then((module) => ({
     default: module.MemoryPage,
+  })),
+);
+const PermissionsPage = lazy(() =>
+  import('./components/PermissionsPage').then((module) => ({
+    default: module.PermissionsPage,
   })),
 );
 const StyleguidePage = lazy(() =>
@@ -188,6 +194,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isGoogle = app.activeView === 'google';
   const isWorkspace = app.activeView === 'workspace';
   const isSystem = app.activeView === 'system';
+  const isPermissions = app.activeView === 'permissions';
   const isConversation =
     !styleguideOpen &&
     !isToday &&
@@ -199,6 +206,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
     !isGoogle &&
     !isWorkspace &&
     !isSystem &&
+    !isPermissions &&
     app.activeConversationId !== null;
   const title = styleguideOpen
     ? 'Styleguide'
@@ -220,6 +228,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 ? 'Workspace'
                 : isSystem
                 ? 'System'
+                : isPermissions
+                ? 'Permissions'
                 : isConversation
                   ? (app.activeConversation?.title ?? 'Conversation')
                   : 'New conversation';
@@ -243,6 +253,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 ? 'Spaces, capture and briefings'
                 : isSystem
                 ? 'Monitoring and reliability'
+                : isPermissions
+                ? 'Trust and control'
                 : isConversation
                   ? 'Conversation'
                   : 'Chat';
@@ -317,6 +329,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onShowIntelligence={app.showIntelligence}
         onShowMemory={app.showMemory}
         onShowSystem={app.showSystem}
+        onShowPermissions={app.showPermissions}
         onRetry={app.retryConversations}
         onClose={app.closeSidebar}
         onLogout={() => {
@@ -658,6 +671,25 @@ export function App({ api, apiBaseUrl }: AppProps) {
               error={app.systemError}
               onRefresh={app.refreshSystem}
             />
+          ) : isPermissions ? (
+            <PermissionsPage
+              permissions={app.permissions}
+              status={app.permissionsStatus}
+              error={app.permissionsError}
+              toolPolicy={app.toolPolicy}
+              toolPolicyStatus={app.toolPolicyStatus}
+              toolPolicyError={app.toolPolicyError}
+              trustBusyTool={app.trustBusyTool}
+              trustActionError={app.trustActionError}
+              isDisconnectingGoogle={app.isDisconnectingGoogle}
+              googleActionError={app.googleActionError}
+              onRefresh={app.refreshPermissions}
+              onRefreshToolPolicy={app.retryToolPolicy}
+              onGrantTrust={app.grantTrust}
+              onRevokeTrust={app.revokeTrust}
+              onDisconnectGoogle={app.disconnectGoogle}
+              onOpenGoogle={app.showGoogle}
+            />
           ) : isGoogle ? (
             <GooglePage
               statusInfo={app.googleStatusInfo}
@@ -796,6 +828,13 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
               onNavigate={navigateSmartInput}
+              onLoadMessageContext={
+                typeof api.getMessageContext === 'function' &&
+                app.activeConversationId
+                  ? (messageId) =>
+                      app.getMessageContext(app.activeConversationId!, messageId)
+                  : undefined
+              }
               pendingImages={app.pendingImages}
               onAddImages={(files) => {
                 void app.addImages(files);
@@ -868,12 +907,23 @@ export function App({ api, apiBaseUrl }: AppProps) {
           onShowMemory={app.showMemory}
           onShowIntelligence={app.showIntelligence}
           onShowSystem={app.showSystem}
+          onShowPermissions={app.showPermissions}
         />
 
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {app.announcement}
         </div>
       </div>
+
+      <ActivityToast
+        entry={app.activityToast}
+        busy={app.isUndoingActivity}
+        error={app.activityActionError}
+        onUndo={() => {
+          void app.undoActivity();
+        }}
+        onDismiss={app.dismissActivityToast}
+      />
 
       {app.notificationsSupported && (
         <NotificationPanel
@@ -932,6 +982,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
               break;
             case 'system':
               app.showSystem();
+              break;
+            case 'permissions':
+              app.showPermissions();
               break;
           }
         }}

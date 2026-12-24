@@ -164,6 +164,23 @@ def get_messages(
     }
 
 
+@router.get("/{conversation_id}/messages/{message_id}/context")
+def get_message_context(
+    conversation_id: str,
+    message_id: str,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    repository = request.app.state.conversations
+    if repository.get_conversation(conversation_id) is None:
+        raise APIError(404, "conversation_not_found", "Conversation not found.")
+    message = repository.get_message(message_id)
+    if message is None or message.get("conversation_id") != conversation_id:
+        raise APIError(404, "message_not_found", "Message not found.")
+    context = message.get("context")
+    return {"context": context if isinstance(context, dict) else {}}
+
+
 @router.put("/{conversation_id}/override")
 def set_conversation_override(
     conversation_id: str,

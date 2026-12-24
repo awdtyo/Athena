@@ -339,6 +339,109 @@ class MemoryRepository:
                 )
         return cursor.rowcount > 0
 
+    def restore_memory(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
+        """Restore a memory snapshot for undo, including deleted records."""
+        memory_id = snapshot.get("id")
+        if not isinstance(memory_id, str) or not memory_id:
+            return None
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                existing = conn.execute(
+                    "SELECT 1 FROM memories WHERE id = ?", (memory_id,)
+                ).fetchone()
+                if existing is None:
+                    conn.execute(
+                        """
+                        INSERT INTO memories
+                            (id, category, content, subject, source, source_ref,
+                             confidence, status, supersedes_id, superseded_by,
+                             conversation_id, space_id, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            memory_id,
+                            str(snapshot.get("category") or "user_fact"),
+                            str(snapshot.get("content") or ""),
+                            snapshot.get("subject"),
+                            str(snapshot.get("source") or "user_explicit"),
+                            snapshot.get("source_ref"),
+                            float(snapshot.get("confidence", 1.0)),
+                            str(snapshot.get("status") or "active"),
+                            snapshot.get("supersedes_id"),
+                            snapshot.get("superseded_by"),
+                            snapshot.get("conversation_id"),
+                            snapshot.get("space_id"),
+                            str(snapshot.get("created_at") or now),
+                            now,
+                        ),
+                    )
+                    self._record_history(
+                        conn,
+                        memory_id=memory_id,
+                        action="created",
+                        previous_content=None,
+                        new_content=str(snapshot.get("content") or ""),
+                        actor="user",
+                        created_at=now,
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE memories
+                        SET category = ?, content = ?, subject = ?, source = ?,
+                            source_ref = ?, confidence = ?, status = ?,
+                            supersedes_id = ?, superseded_by = ?,
+                            conversation_id = ?, space_id = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            str(snapshot.get("category") or "user_fact"),
+                            str(snapshot.get("content") or ""),
+                            snapshot.get("subject"),
+                            str(snapshot.get("source") or "user_explicit"),
+                            snapshot.get("source_ref"),
+                            float(snapshot.get("confidence", 1.0)),
+                            str(snapshot.get("status") or "active"),
+                            snapshot.get("supersedes_id"),
+                            snapshot.get("superseded_by"),
+                            snapshot.get("conversation_id"),
+                            snapshot.get("space_id"),
+                            now,
+                            memory_id,
+                        ),
+                    )
+                    self._record_history(
+                        conn,
+                        memory_id=memory_id,
+                        action="updated",
+                        previous_content=str(snapshot.get("content") or ""),
+                        new_content=str(snapshot.get("content") or ""),
+                        actor="user",
+                        created_at=now,
+                    )
+                self._sync_fts(
+                    conn,
+                    memory_id,
+                    str(snapshot.get("content") or ""),
+                    snapshot.get("subject"),
+                )
+        return self.get_memory(memory_id)
+
+    def set_memory_status(
+        self, memory_id: str, *, status: str, superseded_by: str | None = None
+    ) -> None:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE memories
+                    SET status = ?, superseded_by = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, superseded_by, utc_now_iso(), memory_id),
+                )
+
     def _build_filters(
         self,
         *,

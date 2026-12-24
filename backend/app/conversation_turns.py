@@ -520,6 +520,7 @@ class TurnContext:
     started_at: float = field(default_factory=time.monotonic)
     disable_tools: bool = False
     route_reason: str | None = None
+    context_base: dict[str, Any] | None = None
 
 
 def load_system_prompt(settings: Any) -> str | None:
@@ -898,6 +899,132 @@ class ConversationTurnService:
         except Exception:
             return message
         return self._enrich_message_with_calls(message, rows)
+
+    def _build_message_context(
+        self,
+        ctx: TurnContext,
+        attr: dict[str, Any],
+        assistant_id: str,
+    ) -> dict[str, Any]:
+        """Build bounded 'why this answer' metadata without bodies or secrets."""
+        try:
+            base = ctx.context_base if isinstance(ctx.context_base, dict) else {}
+            route_base = (
+                base.get("route") if isinstance(base.get("route"), dict) else {}
+            )
+            route_reason = attr.get("route_reason") or route_base.get("route_reason")
+            context: dict[str, Any] = {
+                "route": {
+                    "mode": attr.get("route_mode") or route_base.get("mode"),
+                    "task_category": (
+                        attr.get("task_category") or route_base.get("task_category")
+                    ),
+                    "route_reason": (
+                        str(route_reason)[:240] if route_reason is not None else None
+                    ),
+                    "fallback_used": bool(attr.get("fallback_used")),
+                },
+                "model": {
+                    "provider_id": attr.get("provider_id"),
+                    "model_id": attr.get("model_id"),
+                    "model_key": attr.get("model_key"),
+                },
+                "space": base.get("space"),
+                "memories": list(base.get("memories") or [])[:5],
+                "style_notes": base.get("style_notes")
+                or {"count": 0, "preview": []},
+                "sources": [],
+                "tools": [],
+            }
+            tools: list[dict[str, Any]] = [
+                item
+                for item in (base.get("tools") or [])
+                if isinstance(item, dict)
+            ][:20]
+            sources: list[dict[str, Any]] = [
+                item
+                for item in (base.get("sources") or [])
+                if isinstance(item, dict)
+            ][:10]
+            seen_urls = {str(item.get("url")) for item in sources}
+            repository = self.chat_tool_calls
+            if repository is not None:
+                try:
+                    rows = [
+                        row
+                        for row in repository.list_for_conversation(
+                            ctx.conversation_id
+                        )
+                        if row.get("assistant_message_id") == assistant_id
+                    ]
+                except Exception:
+                    rows = []
+                for row in rows[:20]:
+                    if len(tools) < 20:
+                        tools.append(
+                            {
+                                "tool_name": str(row.get("tool_name") or "")[:80],
+                                "status": str(row.get("status") or "")[:40],
+                                "summary": str(
+                                    row.get("result_summary") or ""
+                                )[:200],
+                            }
+                        )
+                    raw_sources = row.get("sources_json")
+                    try:
+                        parsed_sources = (
+                            json.loads(raw_sources)
+                            if isinstance(raw_sources, str) and raw_sources
+                            else raw_sources
+                        )
+                    except (TypeError, ValueError):
+                        parsed_sources = []
+                    if not isinstance(parsed_sources, list):
+                        continue
+                    for source in parsed_sources:
+                        if len(sources) >= 10:
+                            break
+                        if not isinstance(source, dict):
+                            continue
+                        url = source.get("url")
+                        if not isinstance(url, str) or not url:
+                            continue
+                        if url in seen_urls:
+                            continue
+                        seen_urls.add(url)
+                        sources.append(
+                            {
+                                "id": str(source.get("id") or url)[:200],
+                                "title": str(source.get("title") or url)[:200],
+                                "url": url[:500],
+                            }
+                        )
+            context["tools"] = tools[:20]
+            context["sources"] = sources[:10]
+            return context
+        except Exception as exc:
+            logger.error(
+                "message_context_build_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return {
+                "route": {
+                    "mode": ctx.mode,
+                    "task_category": getattr(ctx.plan, "task_category", None),
+                    "route_reason": None,
+                    "fallback_used": False,
+                },
+                "model": {
+                    "provider_id": attr.get("provider_id"),
+                    "model_id": attr.get("model_id"),
+                    "model_key": attr.get("model_key"),
+                },
+                "space": None,
+                "memories": [],
+                "style_notes": {"count": 0, "preview": []},
+                "sources": [],
+                "tools": [],
+            }
 
     # ------------------------------------------------------------------
     # Chat tool execution
@@ -1425,7 +1552,11 @@ class ConversationTurnService:
 
         # Approval-tier tools: enforce policy auto-approval guards/limits.
         policy = self._policy()
-        auto_allowed = bool(policy.auto_approves(spec.name))
+        auto_checker = getattr(tool_service, "auto_approves", None)
+        if callable(auto_checker):
+            auto_allowed = bool(auto_checker(spec.name))
+        else:
+            auto_allowed = bool(policy.auto_approves(spec.name))
         if spec.tier == "approval" and getattr(spec, "service", None) in _GOOGLE_SERVICES:
             auto_allowed = False
         if spec.name == "read_webpage":
@@ -1872,6 +2003,7 @@ class ConversationTurnService:
 
         active_space_id = conversation.get("space_id")
         space_context: str | None = None
+        space_ref: dict[str, Any] | None = None
         space_service = getattr(self, "space_service", None)
         if space_service is not None:
             if active_space_id is None:
@@ -1885,11 +2017,20 @@ class ConversationTurnService:
                 try:
                     space = space_service.get(active_space_id)
                     space_context = space_service.build_space_context(space)
+                    if isinstance(space, dict):
+                        space_ref = {
+                            "id": str(space.get("id") or active_space_id)[:120],
+                            "name": str(space.get("name") or "")[:120],
+                        }
+                    else:
+                        space_ref = {"id": str(active_space_id)[:120], "name": ""}
                 except Exception:
                     active_space_id = None
                     space_context = None
+                    space_ref = None
 
         memory_context: str | None = None
+        relevant: list[dict[str, Any]] = []
         try:
             relevant = await run_in_threadpool(
                 lambda: memory_service.retrieve_for_prompt(
@@ -1927,6 +2068,7 @@ class ConversationTurnService:
             )
             user_content_for_storage = f"{content}\n\n{suffix}"
 
+        style_notes = load_style_notes(self.app_settings)
         llm_messages = build_llm_messages(
             identity_prompt=self.identity_prompt,
             behavior_prompt=load_system_prompt(settings),
@@ -1937,9 +2079,32 @@ class ConversationTurnService:
             current_time_context=build_current_time_context(
                 timezone_name=settings.timezone
             ),
-            style_notes=load_style_notes(self.app_settings),
+            style_notes=style_notes,
             space_context=space_context,
         )
+        context_base = {
+            "route": {
+                "mode": mode,
+                "task_category": effective_task_category,
+                "route_reason": route_reason[:240],
+            },
+            "space": space_ref,
+            "memories": [
+                {
+                    "id": str(item.get("id") or "")[:120],
+                    "category": str(item.get("category") or "")[:60],
+                    "subject": str(item.get("subject") or "")[:120],
+                }
+                for item in (relevant or [])[:5]
+                if isinstance(item, dict) and item.get("id")
+            ],
+            "style_notes": {
+                "count": len(style_notes),
+                "preview": [note[:120] for note in style_notes[:5]],
+            },
+            "sources": [],
+            "tools": [],
+        }
 
         user_message, assistant_placeholder = await run_in_threadpool(
             repository.start_user_and_assistant_turn,
@@ -1970,6 +2135,7 @@ class ConversationTurnService:
             mode=mode,
             started_at=time.monotonic(),
             route_reason=route_reason,
+            context_base=context_base,
         )
 
     @staticmethod
@@ -2037,6 +2203,7 @@ class ConversationTurnService:
                     assistant_id,
                     content="".join(chunks),
                     status="cancelled",
+                    context=self._build_message_context(ctx, attr, assistant_id),
                     **attr,
                 )
                 raise
@@ -2065,6 +2232,7 @@ class ConversationTurnService:
                     assistant_id,
                     content="".join(chunks),
                     status="complete",
+                    context=self._build_message_context(ctx, attr, assistant_id),
                     **attr,
                 )
                 assistant = self.enrich_message(assistant)
@@ -2096,6 +2264,7 @@ class ConversationTurnService:
             assistant_id,
             content="".join(chunks),
             status="error",
+            context=self._build_message_context(ctx, attr, assistant_id),
             **attr,
         )
         status_code = provider_error_status(info.code)
@@ -2207,6 +2376,7 @@ class ConversationTurnService:
                         assistant_id,
                         content="".join(chunks),
                         status="complete",
+                        context=self._build_message_context(ctx, attr, assistant_id),
                         **attr,
                     )
                     assistant = self.enrich_message(assistant)
@@ -2242,6 +2412,7 @@ class ConversationTurnService:
                 assistant_id,
                 content="".join(chunks),
                 status="error",
+                context=self._build_message_context(ctx, attr, assistant_id),
                 **attr,
             )
             assistant = self.enrich_message(assistant)
@@ -2269,6 +2440,7 @@ class ConversationTurnService:
                 assistant_id,
                 content="".join(chunks),
                 status="cancelled",
+                context=self._build_message_context(ctx, attr, assistant_id),
                 **attr,
             )
             assistant = self.enrich_message(assistant)
@@ -2301,6 +2473,7 @@ class ConversationTurnService:
                         assistant_id,
                         content="".join(chunks),
                         status=status,
+                        context=self._build_message_context(ctx, attr, assistant_id),
                         **attr,
                     )
                 except Exception as exc:
@@ -2370,6 +2543,26 @@ class ConversationTurnService:
                 timezone_name=settings.timezone
             ),
         )
+        continuation_tools: list[dict[str, Any]] = []
+        tool_name = linked_call.get("tool_name")
+        if isinstance(tool_name, str) and tool_name:
+            error = payload.get("error") if isinstance(payload.get("error"), dict) else None
+            if error:
+                error_code = str(error.get("code") or "tool_error")
+                status_label = (
+                    "rejected" if error_code == "tool_rejected" else "failed"
+                )
+                summary_label = f"Tool failed ({error_code})."[:200]
+            else:
+                status_label = "executed"
+                summary_label = "Tool executed successfully."
+            continuation_tools.append(
+                {
+                    "tool_name": tool_name[:80],
+                    "status": status_label,
+                    "summary": summary_label,
+                }
+            )
         return TurnContext(
             conversation_id=conversation_id,
             plan=plan,
@@ -2381,6 +2574,18 @@ class ConversationTurnService:
             mode="chat",
             started_at=time.monotonic(),
             disable_tools=True,
+            context_base={
+                "route": {
+                    "mode": "chat",
+                    "task_category": task_category,
+                    "route_reason": "approval_continuation",
+                },
+                "space": None,
+                "memories": [],
+                "style_notes": {"count": 0, "preview": []},
+                "sources": [],
+                "tools": continuation_tools,
+            },
         )
 
     async def execute_approval_and_prepare_continuation(

@@ -1,4 +1,7 @@
 import type {
+  ActivityListOptions,
+  ActivityListResponse,
+  ActivityUndoResponse,
   AggregateFunction,
   AthenaApi,
   AthenaNotification,
@@ -74,6 +77,7 @@ import type {
   MemoryStatus,
   MemoryUpdateInput,
   Message,
+  MessageContext,
   MessageEventsOptions,
   ModelAttribution,
   ModelHealth,
@@ -82,6 +86,7 @@ import type {
   NotificationListOptions,
   NotificationListResponse,
   NotificationReadAllResponse,
+  PermissionSummary,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -134,6 +139,8 @@ import type {
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
   ToolPolicy,
+  TrustRevokeResponse,
+  TrustRuleResponse,
   UiState,
   UploadedImage,
   VoiceCancelResponse,
@@ -142,10 +149,16 @@ import type {
 } from './types';
 import { ApiError, createAbortError, isAbortError, toApiError } from './errors';
 import {
+  isActivityListResponse,
+  isActivityUndoResponse,
   isMessage,
+  isMessageContext,
+  isPermissionSummary,
   isToolApprovalActionResponse,
   isToolApprovalListResponse,
   isToolPolicy,
+  isTrustRevokeResponse,
+  isTrustRuleResponse,
   parseChatStreamEvent,
   parseVoiceStreamEvent,
 } from './streamEvents';
@@ -4213,6 +4226,119 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload;
+  }
+
+
+  async listActivity(
+    options: ActivityListOptions = {},
+  ): Promise<ActivityListResponse> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const query = params.toString();
+    const response = await this.fetchRaw(`/activity${query ? `?${query}` : ''}`, {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isActivityListResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async undoActivity(
+    activityId: string,
+    options: RequestOptions = {},
+  ): Promise<ActivityUndoResponse> {
+    const response = await this.fetchRaw(
+      `/activity/${encodeURIComponent(activityId)}/undo`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isActivityUndoResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getPermissions(options: RequestOptions = {}): Promise<PermissionSummary> {
+    const response = await this.fetchRaw('/permissions', {
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isPermissionSummary(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async addTrustRule(
+    toolName: string,
+    options: RequestOptions = {},
+  ): Promise<TrustRuleResponse> {
+    const response = await this.fetchRaw('/tools/trust', {
+      method: 'POST',
+      body: { tool_name: toolName },
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isTrustRuleResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async removeTrustRule(
+    toolName: string,
+    options: RequestOptions = {},
+  ): Promise<TrustRevokeResponse> {
+    const response = await this.fetchRaw(
+      `/tools/trust/${encodeURIComponent(toolName)}`,
+      { method: 'DELETE', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isTrustRevokeResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getMessageContext(
+    conversationId: string,
+    messageId: string,
+    options: RequestOptions = {},
+  ): Promise<MessageContext> {
+    const response = await this.fetchRaw(
+      `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/context`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isMessageContext(payload.context)) {
+      throw invalidResponse();
+    }
+    return payload.context;
   }
 
   async getToolPolicy(options: RequestOptions = {}): Promise<ToolPolicy> {

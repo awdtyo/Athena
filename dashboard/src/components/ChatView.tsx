@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   IntelligenceResponse,
   Message,
+  MessageContext,
   ToolApproval,
 } from '../api/types';
 import type { ChatErrorState, LoadStatus } from '../hooks/useAthenaApp';
@@ -65,6 +66,9 @@ interface ChatViewProps {
   imageError?: string | null;
   imageHint?: string | null;
   imageBusy?: boolean;
+  onLoadMessageContext?: (
+    messageId: string,
+  ) => Promise<MessageContext | null>;
 }
 
 export function ChatView({
@@ -104,6 +108,7 @@ export function ChatView({
   imageError,
   imageHint,
   imageBusy,
+  onLoadMessageContext,
 }: ChatViewProps) {
   const [localDraft, setLocalDraft] = useState('');
   const [focusNonce, setFocusNonce] = useState(0);
@@ -221,7 +226,11 @@ export function ChatView({
           )}
 
           {messagesStatus === 'ready' && messages.length > 0 && (
-            <MessageList messages={messages} onQuestionOption={fillComposer} />
+            <MessageList
+              messages={messages}
+              onQuestionOption={fillComposer}
+              onLoadContext={onLoadMessageContext}
+            />
           )}
         </div>
       </div>

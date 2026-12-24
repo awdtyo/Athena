@@ -24,6 +24,10 @@ def _service(request: Request) -> Any:
     return request.app.state.memory_service
 
 
+def _activity(request: Request) -> Any:
+    return getattr(request.app.state, "activity", None)
+
+
 def _not_found() -> APIError:
     return APIError(404, "memory_not_found", "Memory not found.")
 
@@ -124,6 +128,18 @@ async def create_memory(
         )
         if conversation is None:
             raise APIError(422, "invalid_memory", "Conversation not found.")
+    existed = False
+    try:
+        existing = await run_in_threadpool(
+            lambda: service.repository.find_exact_active(
+                service._clean_category(payload.category),
+                service._clean_content(payload.content),
+                space_id=space_id,
+            )
+        )
+        existed = existing is not None
+    except Exception:
+        existed = False
     try:
         memory = await run_in_threadpool(
             lambda: service.create(
@@ -140,6 +156,12 @@ async def create_memory(
         )
     except (MemoryValidationError, MemorySensitiveError) as exc:
         raise _translate_error(exc) from exc
+    activity = _activity(request)
+    if activity is not None and not existed:
+        try:
+            activity.record_memory_created(memory)
+        except Exception:
+            pass
     return {"memory": memory}
 
 
@@ -192,6 +214,12 @@ async def update_memory(
         )
     except (MemoryNotFoundError, MemoryValidationError, MemorySensitiveError) as exc:
         raise _translate_error(exc) from exc
+    activity = _activity(request)
+    if activity is not None:
+        try:
+            activity.record_memory_updated(current)
+        except Exception:
+            pass
     return {"memory": updated}
 
 
@@ -203,7 +231,17 @@ async def delete_memory(
 ) -> dict[str, Any]:
     service = _service(request)
     try:
+        previous = await run_in_threadpool(service.get, memory_id)
+    except MemoryNotFoundError:
+        previous = None
+    try:
         await run_in_threadpool(service.delete, memory_id)
     except MemoryNotFoundError as exc:
         raise _translate_error(exc) from exc
+    activity = _activity(request)
+    if activity is not None and previous is not None:
+        try:
+            activity.record_memory_deleted(previous)
+        except Exception:
+            pass
     return {"deleted": True, "id": memory_id}

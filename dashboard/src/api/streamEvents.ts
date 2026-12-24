@@ -1,14 +1,23 @@
 import type {
+  ActivityEntry,
+  ActivityListResponse,
+  ActivityUndoResponse,
   ChatStreamEvent,
   ChatToolCall,
   ChatToolSource,
   Message,
+  MessageContext,
+  MessageContextResponse,
   MessageRole,
   MessageStatus,
   ToolApproval,
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
   ToolPolicy,
+  TrustOffer,
+  TrustRevokeResponse,
+  TrustRuleResponse,
+  PermissionSummary,
   VoiceStreamEvent,
   VoiceTimings,
 } from './types';
@@ -120,7 +129,196 @@ export function isMessage(value: unknown): value is Message {
     (value.sources === undefined ||
       (Array.isArray(value.sources) &&
         value.sources.every(isChatToolSource))) &&
+    (value.context === undefined ||
+      value.context === null ||
+      isMessageContext(value.context)) &&
     isOptionalString(value.notice)
+  );
+}
+
+function isOptionalStringArray(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isString));
+}
+
+export function isMessageContext(value: unknown): value is MessageContext {
+  return (
+    isRecord(value) &&
+    isRecord(value.route) &&
+    isOptionalNullableString(value.route.mode) &&
+    isOptionalNullableString(value.route.task_category) &&
+    isOptionalNullableString(value.route.route_reason) &&
+    (value.route.fallback_used === undefined ||
+      typeof value.route.fallback_used === 'boolean') &&
+    isRecord(value.model) &&
+    isOptionalNullableString(value.model.provider_id) &&
+    isOptionalNullableString(value.model.model_id) &&
+    isOptionalNullableString(value.model.model_key) &&
+    (value.space === null ||
+      value.space === undefined ||
+      (isRecord(value.space) &&
+        isString(value.space.id) &&
+        isString(value.space.name))) &&
+    Array.isArray(value.memories) &&
+    value.memories.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.id) &&
+        isString(item.category) &&
+        isString(item.subject),
+    ) &&
+    isRecord(value.style_notes) &&
+    isFiniteNumber(value.style_notes.count) &&
+    Array.isArray(value.style_notes.preview) &&
+    value.style_notes.preview.every(isString) &&
+    Array.isArray(value.sources) &&
+    value.sources.every(isChatToolSource) &&
+    Array.isArray(value.tools) &&
+    value.tools.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.tool_name) &&
+        isString(item.status) &&
+        isString(item.summary),
+    )
+  );
+}
+
+export function isMessageContextResponse(
+  value: unknown,
+): value is MessageContextResponse {
+  return isRecord(value) && isMessageContext(value.context);
+}
+
+function isActivityEntry(value: unknown): value is ActivityEntry {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.kind) &&
+    isString(value.action) &&
+    isString(value.target_type) &&
+    isOptionalNullableString(value.target_id) &&
+    isString(value.summary) &&
+    typeof value.undoable === 'boolean' &&
+    isString(value.undo_state) &&
+    isString(value.source) &&
+    isOptionalNullableString(value.expires_at) &&
+    isString(value.created_at) &&
+    isOptionalNullableString(value.undone_at)
+  );
+}
+
+export function isActivityListResponse(
+  value: unknown,
+): value is ActivityListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.activity) &&
+    value.activity.every(isActivityEntry) &&
+    isFiniteNumber(value.total)
+  );
+}
+
+export function isActivityUndoResponse(
+  value: unknown,
+): value is ActivityUndoResponse {
+  return isRecord(value) && isActivityEntry(value.activity);
+}
+
+export function isTrustOffer(value: unknown): value is TrustOffer {
+  return (
+    isRecord(value) &&
+    isString(value.tool_name) &&
+    isFiniteNumber(value.approvals_count) &&
+    isFiniteNumber(value.threshold)
+  );
+}
+
+export function isTrustRuleResponse(value: unknown): value is TrustRuleResponse {
+  return (
+    isRecord(value) &&
+    isRecord(value.trust_rule) &&
+    isString(value.trust_rule.tool_name) &&
+    Array.isArray(value.trusted_tools) &&
+    value.trusted_tools.every(isString) &&
+    Array.isArray(value.trust_offers) &&
+    value.trust_offers.every(isTrustOffer)
+  );
+}
+
+export function isTrustRevokeResponse(
+  value: unknown,
+): value is TrustRevokeResponse {
+  return (
+    isRecord(value) &&
+    typeof value.removed === 'boolean' &&
+    isString(value.tool_name) &&
+    Array.isArray(value.trusted_tools) &&
+    value.trusted_tools.every(isString) &&
+    Array.isArray(value.trust_offers) &&
+    value.trust_offers.every(isTrustOffer)
+  );
+}
+
+export function isPermissionSummary(value: unknown): value is PermissionSummary {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const search = value.search;
+  const google = value.google;
+  const voice = value.voice;
+  const capture = value.capture;
+  const notifications = value.notifications;
+  const provider = value.provider;
+  const telegram = value.telegram;
+  return (
+    typeof value.auth_configured === 'boolean' &&
+    isRecord(provider) &&
+    isString(provider.name) &&
+    typeof provider.configured === 'boolean' &&
+    isRecord(search) &&
+    isString(search.provider) &&
+    typeof search.configured === 'boolean' &&
+    Array.isArray(search.order) &&
+    search.order.every(isString) &&
+    isRecord(search.providers) &&
+    typeof search.providers.tavily === 'boolean' &&
+    typeof search.providers.exa === 'boolean' &&
+    typeof search.providers.searxng === 'boolean' &&
+    typeof search.providers.brave === 'boolean' &&
+    isRecord(google) &&
+    typeof google.enabled === 'boolean' &&
+    typeof google.configured === 'boolean' &&
+    typeof google.connected === 'boolean' &&
+    typeof google.needs_reauth === 'boolean' &&
+    Array.isArray(google.read_services) &&
+    google.read_services.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.id) &&
+        typeof item.enabled === 'boolean' &&
+        typeof item.available === 'boolean',
+    ) &&
+    Array.isArray(google.write_features) &&
+    google.write_features.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.id) &&
+        isString(item.service) &&
+        typeof item.enabled === 'boolean' &&
+        typeof item.available === 'boolean',
+    ) &&
+    isRecord(telegram) &&
+    typeof telegram.configured === 'boolean' &&
+    isRecord(voice) &&
+    typeof voice.enabled === 'boolean' &&
+    typeof voice.stt_configured === 'boolean' &&
+    typeof voice.tts_configured === 'boolean' &&
+    isRecord(capture) &&
+    typeof capture.gmail_enabled === 'boolean' &&
+    typeof capture.drive_enabled === 'boolean' &&
+    typeof value.drive_delete_enabled === 'boolean' &&
+    isRecord(notifications) &&
+    typeof notifications.telegram_configured === 'boolean'
   );
 }
 
@@ -148,7 +346,13 @@ export function isToolPolicy(value: unknown): value is ToolPolicy {
     Array.isArray(value.read_webpage_auto_approve_scope) &&
     value.read_webpage_auto_approve_scope.every(isString) &&
     isToolPolicyLimits(value.limits) &&
-    isString(value.timezone)
+    isString(value.timezone) &&
+    isOptionalStringArray(value.trusted_tools) &&
+    (value.trust_offers === undefined ||
+      (Array.isArray(value.trust_offers) &&
+        value.trust_offers.every(isTrustOffer))) &&
+    (value.trust_threshold === undefined ||
+      isFiniteNumber(value.trust_threshold))
   );
 }
 

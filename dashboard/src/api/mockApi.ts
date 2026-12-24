@@ -1,4 +1,8 @@
 import type {
+  ActivityEntry,
+  ActivityListOptions,
+  ActivityListResponse,
+  ActivityUndoResponse,
   AthenaApi,
   AggregateFunction,
   AthenaNotification,
@@ -66,12 +70,14 @@ import type {
   MemorySource,
   MemoryUpdateInput,
   Message,
+  MessageContext,
   ModelHealth,
   ModelInfo,
   ModelTestResult,
   NotificationListOptions,
   NotificationListResponse,
   NotificationReadAllResponse,
+  PermissionSummary,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -123,6 +129,8 @@ import type {
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
   ToolPolicy,
+  TrustRevokeResponse,
+  TrustRuleResponse,
   VoiceCancelResponse,
   VoiceStreamEvent,
   UiState,
@@ -1063,6 +1071,10 @@ export class MockAthenaApi implements AthenaApi {
   ]);
   private readonly googleAudit: GoogleAuditAction[] = [];
   private googleAuditSequence = 0;
+  private readonly activityLog: ActivityEntry[] = [];
+  private readonly activityUndoers = new Map<string, () => void>();
+  private activitySequence = 0;
+  private readonly trustedTools = new Set<string>();
 
   constructor(options: MockAthenaApiOptions = {}) {
     this.latencyMs = options.latencyMs ?? 140;
@@ -1075,6 +1087,61 @@ export class MockAthenaApi implements AthenaApi {
     this.seedPhase6Data();
     this.seedGoogleData();
     this.seedNotifications();
+  }
+
+  private recordMockActivity(
+    kind: string,
+    action: string,
+    targetType: string,
+    targetId: string | null,
+    summary: string,
+    undo?: () => void,
+    source = 'user',
+  ): ActivityEntry {
+    this.activitySequence += 1;
+    const now = this.now();
+    const id = `demo-activity-${this.activitySequence}`;
+    const entry: ActivityEntry = {
+      id,
+      kind,
+      action,
+      target_type: targetType,
+      target_id: targetId,
+      summary,
+      undoable: typeof undo === 'function',
+      undo_state: typeof undo === 'function' ? 'available' : 'none',
+      source,
+      expires_at:
+        typeof undo === 'function'
+          ? new Date(now.getTime() + 10_000).toISOString()
+          : null,
+      created_at: now.toISOString(),
+      undone_at: null,
+    };
+    this.activityLog.push(entry);
+    if (undo) {
+      this.activityUndoers.set(id, undo);
+    }
+    return { ...entry };
+  }
+
+  private snapshotMaps() {
+    const tasks = new Map([...this.tasks].map(([k, v]) => [k, { ...v }]));
+    const reminders = new Map([...this.reminders].map(([k, v]) => [k, { ...v }]));
+    const memories = new Map([...this.memories].map(([k, v]) => [k, { ...v }]));
+    const memoryHistory = new Map(
+      [...this.memoryHistory].map(([k, v]) => [k, v.map((item) => ({ ...item }))]),
+    );
+    return () => {
+      this.tasks.clear();
+      for (const [k, v] of tasks) this.tasks.set(k, v);
+      this.reminders.clear();
+      for (const [k, v] of reminders) this.reminders.set(k, v);
+      this.memories.clear();
+      for (const [k, v] of memories) this.memories.set(k, v);
+      this.memoryHistory.clear();
+      for (const [k, v] of memoryHistory) this.memoryHistory.set(k, v);
+    };
   }
 
   private demoProviders(): ProviderInfo[] {
@@ -2973,6 +3040,7 @@ export class MockAthenaApi implements AthenaApi {
     if (existing && existing.content === content) {
       return cloneMemory(existing);
     }
+    const restore = this.snapshotMaps();
     const timestamp = this.now().toISOString();
     this.memorySequence += 1;
     const memory: Memory = {
@@ -3010,6 +3078,7 @@ export class MockAthenaApi implements AthenaApi {
         createdAt: timestamp,
       });
     }
+    this.recordMockActivity('memory', 'created', 'memory', memory.id, 'Saved memory.', restore);
     return cloneMemory(memory);
   }
 
@@ -3027,6 +3096,7 @@ export class MockAthenaApi implements AthenaApi {
         message: 'Memory not found.',
       });
     }
+    const restore = this.snapshotMaps();
     const previousContent = memory.content;
     const content =
       input.content !== undefined
@@ -3082,6 +3152,7 @@ export class MockAthenaApi implements AthenaApi {
       actor: 'user',
       createdAt: timestamp,
     });
+    this.recordMockActivity('memory', 'updated', 'memory', memory.id, 'Updated memory.', restore);
     return cloneMemory(memory);
   }
 
@@ -3097,8 +3168,10 @@ export class MockAthenaApi implements AthenaApi {
         message: 'Memory not found.',
       });
     }
+    const restore = this.snapshotMaps();
     this.memories.delete(memoryId);
     this.memoryHistory.delete(memoryId);
+    this.recordMockActivity('memory', 'deleted', 'memory', memoryId, 'Deleted memory.', restore);
     return { deleted: true, id: memoryId };
   }
 
@@ -3632,7 +3705,9 @@ export class MockAthenaApi implements AthenaApi {
       completed_at: null,
       archived_at: null,
     };
+    const restore = this.snapshotMaps();
     this.tasks.set(task.id, task);
+    this.recordMockActivity('task', 'created', 'task', task.id, 'Created task.', restore);
     return cloneTask(task);
   }
 
@@ -3646,6 +3721,7 @@ export class MockAthenaApi implements AthenaApi {
     if (!task) {
       throw mockError(404, 'task_not_found', 'Record not found.');
     }
+    const restore = this.snapshotMaps();
     const hasChanges =
       input.title !== undefined ||
       input.description !== undefined ||
@@ -3733,6 +3809,7 @@ export class MockAthenaApi implements AthenaApi {
       task.status = status;
     }
     task.updated_at = timestamp;
+    this.recordMockActivity('task', 'updated', 'task', task.id, 'Updated task.', restore);
     return cloneTask(task);
   }
 
@@ -3755,10 +3832,12 @@ export class MockAthenaApi implements AthenaApi {
     if (task.status === 'done') {
       return cloneTask(task);
     }
+    const restore = this.snapshotMaps();
     const timestamp = this.now().toISOString();
     task.status = 'done';
     task.completed_at = timestamp;
     task.updated_at = timestamp;
+    this.recordMockActivity('task', 'completed', 'task', task.id, 'Completed task.', restore);
     return cloneTask(task);
   }
 
@@ -3774,10 +3853,12 @@ export class MockAthenaApi implements AthenaApi {
     if (task.status === 'archived') {
       return cloneTask(task);
     }
+    const restore = this.snapshotMaps();
     const timestamp = this.now().toISOString();
     task.status = 'archived';
     task.archived_at = timestamp;
     task.updated_at = timestamp;
+    this.recordMockActivity('task', 'archived', 'task', task.id, 'Archived task.', restore);
     return cloneTask(task);
   }
 
@@ -3910,7 +3991,9 @@ export class MockAthenaApi implements AthenaApi {
       delivered_at: null,
       fire_count: 0,
     };
+    const restore = this.snapshotMaps();
     this.reminders.set(reminder.id, reminder);
+    this.recordMockActivity('reminder', 'created', 'reminder', reminder.id, 'Created reminder.', restore);
     return cloneReminder(reminder);
   }
 
@@ -3933,8 +4016,10 @@ export class MockAthenaApi implements AthenaApi {
         'Delivered reminders cannot be cancelled.',
       );
     }
+    const restore = this.snapshotMaps();
     reminder.status = 'cancelled';
     reminder.updated_at = this.now().toISOString();
+    this.recordMockActivity('reminder', 'cancelled', 'reminder', reminder.id, 'Cancelled reminder.', restore);
     return cloneReminder(reminder);
   }
 
@@ -5814,6 +5899,189 @@ export class MockAthenaApi implements AthenaApi {
     };
   }
 
+
+  async listActivity(
+    options: ActivityListOptions = {},
+  ): Promise<ActivityListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const now = this.now().toISOString();
+    for (const entry of this.activityLog) {
+      if (
+        entry.undo_state === 'available' &&
+        entry.expires_at !== null &&
+        entry.expires_at <= now
+      ) {
+        entry.undo_state = 'expired';
+      }
+    }
+    const sorted = [...this.activityLog].sort(
+      (a, b) =>
+        b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+    );
+    const limit = options.limit ?? 20;
+    const offset = options.offset ?? 0;
+    return {
+      activity: sorted.slice(offset, offset + limit).map((item) => ({ ...item })),
+      total: sorted.length,
+    };
+  }
+
+  async undoActivity(
+    activityId: string,
+    options: RequestOptions = {},
+  ): Promise<ActivityUndoResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const entry = this.activityLog.find((item) => item.id === activityId);
+    if (!entry) {
+      throw mockError(404, 'activity_not_found', 'Activity entry not found.');
+    }
+    const now = this.now().toISOString();
+    if (
+      entry.undo_state === 'available' &&
+      entry.expires_at !== null &&
+      entry.expires_at <= now
+    ) {
+      entry.undo_state = 'expired';
+    }
+    if (entry.undo_state === 'expired') {
+      throw mockError(409, 'activity_undo_expired', 'This action can no longer be undone.');
+    }
+    if (entry.undo_state !== 'available' || !entry.undoable) {
+      throw mockError(409, 'activity_not_undoable', 'This action cannot be undone.');
+    }
+    const undo = this.activityUndoers.get(entry.id);
+    try {
+      undo?.();
+    } catch {
+      entry.undo_state = 'failed';
+      throw mockError(409, 'activity_undo_failed', 'The action could not be undone.');
+    }
+    entry.undo_state = 'used';
+    entry.undone_at = now;
+    return { activity: { ...entry } };
+  }
+
+  async getPermissions(options: RequestOptions = {}): Promise<PermissionSummary> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      auth_configured: true,
+      provider: { name: 'demo-provider', configured: true },
+      search: {
+        provider: 'none',
+        configured: false,
+        order: [],
+        providers: { tavily: false, exa: false, searxng: false, brave: false },
+      },
+      google: {
+        enabled: true,
+        configured: true,
+        connected: this.googleConnected,
+        needs_reauth: false,
+        read_services: MOCK_GOOGLE_SERVICE_ORDER.map((id) => ({
+          id,
+          enabled: this.googleConsent.get(id) === true,
+          available: this.googleConnected && this.googleConsent.get(id) === true,
+        })),
+        write_features: [
+          {
+            id: 'calendar_write',
+            service: 'calendar',
+            enabled: this.googleConnected && this.googleConsent.get('calendar') === true,
+            available: this.googleConnected && this.googleConsent.get('calendar') === true,
+          },
+          {
+            id: 'tasks_write',
+            service: 'tasks',
+            enabled: this.googleConnected && this.googleConsent.get('tasks') === true,
+            available: this.googleConnected && this.googleConsent.get('tasks') === true,
+          },
+        ],
+      },
+      telegram: { configured: false },
+      voice: { enabled: true, stt_configured: false, tts_configured: false },
+      capture: {
+        gmail_enabled: this.captureSettings.gmail_enabled,
+        drive_enabled: this.captureSettings.drive_enabled,
+      },
+      drive_delete_enabled: false,
+      notifications: { telegram_configured: false },
+    };
+  }
+
+  async addTrustRule(
+    toolName: string,
+    options: RequestOptions = {},
+  ): Promise<TrustRuleResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (toolName !== 'create_task' && toolName !== 'create_reminder') {
+      throw mockError(409, 'trust_not_eligible', 'This tool is not eligible for trust.');
+    }
+    this.trustedTools.add(toolName);
+    return {
+      trust_rule: { tool_name: toolName, created_at: this.now().toISOString() },
+      trusted_tools: [...this.trustedTools].sort(),
+      trust_offers: [],
+    };
+  }
+
+  async removeTrustRule(
+    toolName: string,
+    options: RequestOptions = {},
+  ): Promise<TrustRevokeResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const removed = this.trustedTools.delete(toolName);
+    return {
+      removed,
+      tool_name: toolName,
+      trusted_tools: [...this.trustedTools].sort(),
+      trust_offers: [],
+    };
+  }
+
+  async getMessageContext(
+    conversationId: string,
+    messageId: string,
+    options: RequestOptions = {},
+  ): Promise<MessageContext> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const messages = this.messages.get(conversationId) ?? [];
+    const message = messages.find((item) => item.id === messageId);
+    if (!message) {
+      throw mockError(404, 'message_not_found', 'Message not found.');
+    }
+    const memories = [...this.memories.values()]
+      .filter((memory) => memory.status === 'active')
+      .slice(0, 5)
+      .map((memory) => ({
+        id: memory.id,
+        category: memory.category,
+        subject: memory.subject ?? '',
+      }));
+    const tools = (message.tool_calls ?? []).slice(0, 20).map((call) => ({
+      tool_name: call.tool_name,
+      status: call.status,
+      summary: call.summary ?? 'Tool call recorded.',
+    }));
+    return {
+      route: {
+        mode: message.route_mode ?? null,
+        task_category: message.task_category ?? null,
+        route_reason: message.route_reason ?? null,
+        fallback_used: message.fallback_used ?? false,
+      },
+      model: {
+        provider_id: message.provider_id ?? null,
+        model_id: message.model_id ?? null,
+        model_key: message.model_key ?? null,
+      },
+      space: null,
+      memories,
+      style_notes: { count: 0, preview: [] },
+      sources: (message.sources ?? []).slice(0, 10).map((source) => ({ ...source })),
+      tools,
+    };
+  }
+
   async getToolPolicy(options: RequestOptions = {}): Promise<ToolPolicy> {
     await abortableDelay(this.latencyMs, options.signal);
     return {
@@ -5832,6 +6100,9 @@ export class MockAthenaApi implements AthenaApi {
         max_tool_result_chars: 8000,
       },
       timezone: 'Asia/Kolkata',
+      trusted_tools: [...this.trustedTools].sort(),
+      trust_offers: [],
+      trust_threshold: 10,
     };
   }
 

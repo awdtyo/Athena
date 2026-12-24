@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { withViewTransition } from '../lib/motion';
 import type {
+  ActivityEntry,
   AthenaApi,
   AthenaNotification,
   Briefing,
@@ -39,7 +40,9 @@ import type {
   MemoryStatus,
   MemoryUpdateInput,
   Message,
+  MessageContext,
   ModelTestResult,
+  PermissionSummary,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ReadyResponse,
@@ -117,7 +120,8 @@ export type DashboardView =
   | 'memory'
   | 'google'
   | 'workspace'
-  | 'system';
+  | 'system'
+  | 'permissions';
 
 export interface MemoryFilters {
   query: string;
@@ -514,6 +518,19 @@ export function useAthenaApp(api: AthenaApi) {
     string | null
   >(null);
 
+  const [activityToast, setActivityToast] = useState<ActivityEntry | null>(null);
+  const [isUndoingActivity, setIsUndoingActivity] = useState(false);
+  const [activityActionError, setActivityActionError] = useState<string | null>(
+    null,
+  );
+
+  const [permissions, setPermissions] = useState<PermissionSummary | null>(null);
+  const [permissionsStatus, setPermissionsStatus] =
+    useState<LoadStatus>('idle');
+  const [permissionsError, setPermissionsError] = useState<string | null>(null);
+  const [trustBusyTool, setTrustBusyTool] = useState<string | null>(null);
+  const [trustActionError, setTrustActionError] = useState<string | null>(null);
+
   const [systemStatusInfo, setSystemStatusInfo] =
     useState<SystemStatusResponse | null>(null);
   const [systemLoadStatus, setSystemLoadStatus] = useState<LoadStatus>('idle');
@@ -576,6 +593,9 @@ export function useAthenaApp(api: AthenaApi) {
   const googleRequestRef = useRef(0);
   const googleAuditRequestRef = useRef(0);
   const notificationsRequestRef = useRef(0);
+  const activityRequestRef = useRef(0);
+  const lastActivityIdRef = useRef<string | null>(null);
+  const permissionsRequestRef = useRef(0);
   const systemRequestRef = useRef(0);
   const researchSelectionInitializedRef = useRef(false);
   const selectedResearchSourceIdRef = useRef<string | null>(null);
@@ -959,6 +979,17 @@ export function useAthenaApp(api: AthenaApi) {
     setNotificationBusyId(null);
     setIsMarkingAllNotificationsRead(false);
     setNotificationActionError(null);
+    setActivityToast(null);
+    setIsUndoingActivity(false);
+    setActivityActionError(null);
+    activityRequestRef.current += 1;
+    lastActivityIdRef.current = null;
+    setPermissions(null);
+    setPermissionsStatus('idle');
+    setPermissionsError(null);
+    setTrustBusyTool(null);
+    setTrustActionError(null);
+    permissionsRequestRef.current += 1;
     setSystemStatusInfo(null);
     setSystemLoadStatus('idle');
     setSystemError(null);
@@ -1712,6 +1743,228 @@ export function useAthenaApp(api: AthenaApi) {
     }, 60_000);
     return () => window.clearInterval(timer);
   }, [api, authStatus, loadNotifications]);
+
+  const presentActivity = useCallback(
+    (entry: ActivityEntry | null | undefined): void => {
+      if (!entry || !entry.undoable || entry.undo_state !== 'available') {
+        return;
+      }
+      if (lastActivityIdRef.current === entry.id) {
+        return;
+      }
+      lastActivityIdRef.current = entry.id;
+      setActivityActionError(null);
+      setActivityToast(entry);
+    },
+    [],
+  );
+
+  const syncActivity = useCallback(
+    async (options: { prime?: boolean } = {}): Promise<void> => {
+      if (!api.listActivity) {
+        return;
+      }
+      const requestId = ++activityRequestRef.current;
+      try {
+        const payload = await api.listActivity({ limit: 1 });
+        if (requestId !== activityRequestRef.current) {
+          return;
+        }
+        const latest = payload.activity[0] ?? null;
+        if (options.prime) {
+          lastActivityIdRef.current = latest?.id ?? null;
+          return;
+        }
+        if (!latest) {
+          return;
+        }
+        presentActivity(latest);
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        handleAccessError(error);
+      }
+    },
+    [api, handleAccessError, presentActivity],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.listActivity) {
+      return;
+    }
+    void syncActivity({ prime: true });
+  }, [api, authStatus, syncActivity]);
+
+  useEffect(() => {
+    if (!activityToast) {
+      return;
+    }
+    const expiresMs = activityToast.expires_at
+      ? Date.parse(activityToast.expires_at)
+      : Number.NaN;
+    const delay = Number.isFinite(expiresMs)
+      ? Math.max(0, Math.min(expiresMs - Date.now(), 10_000))
+      : 10_000;
+    const timer = window.setTimeout(() => {
+      setActivityToast((current) =>
+        current?.id === activityToast.id ? null : current,
+      );
+    }, Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [activityToast]);
+
+  const dismissActivityToast = useCallback(() => {
+    setActivityToast(null);
+    setActivityActionError(null);
+  }, []);
+
+  const loadPermissions = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.getPermissions) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++permissionsRequestRef.current;
+      if (!silent) {
+        setPermissionsStatus('loading');
+        setPermissionsError(null);
+      }
+      try {
+        const payload = await api.getPermissions({ signal });
+        if (requestId !== permissionsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setPermissions(payload);
+        setPermissionsStatus('ready');
+        setPermissionsError(null);
+      } catch (error) {
+        if (
+          requestId !== permissionsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setPermissionsError(errorMessage(error));
+          setPermissionsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.getPermissions) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadPermissions({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadPermissions]);
+
+  const refreshPermissions = useCallback(() => {
+    setPermissionsError(null);
+    setTrustActionError(null);
+    void loadPermissions();
+  }, [loadPermissions]);
+
+  const grantTrust = useCallback(
+    async (toolName: string): Promise<void> => {
+      if (!api.addTrustRule) {
+        return;
+      }
+      setTrustBusyTool(toolName);
+      setTrustActionError(null);
+      try {
+        const response = await api.addTrustRule(toolName);
+        setToolPolicy((previous) =>
+          previous
+            ? {
+                ...previous,
+                trusted_tools: response.trusted_tools,
+                trust_offers: response.trust_offers,
+              }
+            : previous,
+        );
+        setAnnouncement(`Trusted ${toolName} for automatic approval.`);
+        await loadPermissions({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setTrustActionError(errorMessage(error));
+      } finally {
+        setTrustBusyTool((current) => (current === toolName ? null : current));
+      }
+    },
+    [api, handleAccessError, loadPermissions],
+  );
+
+  const revokeTrust = useCallback(
+    async (toolName: string): Promise<void> => {
+      if (!api.removeTrustRule) {
+        return;
+      }
+      setTrustBusyTool(toolName);
+      setTrustActionError(null);
+      try {
+        const response = await api.removeTrustRule(toolName);
+        setToolPolicy((previous) =>
+          previous
+            ? {
+                ...previous,
+                trusted_tools: response.trusted_tools,
+                trust_offers: response.trust_offers,
+              }
+            : previous,
+        );
+        setAnnouncement(`Removed trust for ${toolName}.`);
+        await loadPermissions({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setTrustActionError(errorMessage(error));
+      } finally {
+        setTrustBusyTool((current) => (current === toolName ? null : current));
+      }
+    },
+    [api, handleAccessError, loadPermissions],
+  );
+
+  const getMessageContext = useCallback(
+    async (
+      conversationId: string,
+      messageId: string,
+    ): Promise<MessageContext | null> => {
+      if (!api.getMessageContext) {
+        return null;
+      }
+      try {
+        return await api.getMessageContext(conversationId, messageId);
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        handleAccessError(error);
+        return null;
+      }
+    },
+    [api, handleAccessError],
+  );
 
   const selectActiveSpace = useCallback(
     async (spaceId: string | null): Promise<void> => {
@@ -2547,6 +2800,15 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
   }, [navigateTo]);
 
+  const showPermissions = useCallback(() => {
+    navigateTo('permissions');
+    setSidebarOpen(false);
+    if (api.getPermissions) {
+      void loadPermissions({ silent: true });
+    }
+    void loadToolPolicy({ silent: true });
+  }, [api, loadPermissions, loadToolPolicy, navigateTo]);
+
   const clearIntelligenceActionError = useCallback(
     () => setIntelligenceActionError(null),
     [],
@@ -2675,6 +2937,7 @@ export function useAthenaApp(api: AthenaApi) {
         const created = await api.createMemory(input);
         setAnnouncement('Memory saved.');
         await loadMemories({ silent: true });
+        void syncActivity();
         return created;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2689,7 +2952,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingMemory(false);
       }
     },
-    [api, handleAccessError, loadMemories],
+    [api, handleAccessError, loadMemories, syncActivity],
   );
 
   const updateMemory = useCallback(
@@ -2721,6 +2984,7 @@ export function useAthenaApp(api: AthenaApi) {
           }
         }
         await loadMemories({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2735,7 +2999,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingMemory(false);
       }
     },
-    [api, handleAccessError, loadMemories],
+    [api, handleAccessError, loadMemories, syncActivity],
   );
 
   const deleteMemory = useCallback(
@@ -2756,6 +3020,7 @@ export function useAthenaApp(api: AthenaApi) {
         setMemoryTotal((previous) => Math.max(0, previous - 1));
         setAnnouncement('Stored memory deleted. Conversation history was not changed.');
         await loadMemories({ silent: true });
+        void syncActivity();
         return true;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2770,7 +3035,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsDeletingMemoryId(null);
       }
     },
-    [api, handleAccessError, loadMemories],
+    [api, handleAccessError, loadMemories, syncActivity],
   );
 
   const exportMemories = useCallback(async (): Promise<MemoryExport | null> => {
@@ -2980,6 +3245,7 @@ export function useAthenaApp(api: AthenaApi) {
         const created = await api.createTask(input);
         setAnnouncement('Task created.');
         await loadTasks({ silent: true });
+        void syncActivity();
         return created;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2994,7 +3260,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingTask(false);
       }
     },
-    [api, handleAccessError, loadTasks],
+    [api, handleAccessError, loadTasks, syncActivity],
   );
 
   const updateTask = useCallback(
@@ -3005,6 +3271,7 @@ export function useAthenaApp(api: AthenaApi) {
         const updated = await api.updateTask(taskId, input);
         setAnnouncement('Task updated.');
         await loadTasks({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -3019,7 +3286,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingTask(false);
       }
     },
-    [api, handleAccessError, loadTasks],
+    [api, handleAccessError, loadTasks, syncActivity],
   );
 
   const completeTask = useCallback(
@@ -3031,6 +3298,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Task marked done.');
         await loadTasks({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -3045,7 +3313,7 @@ export function useAthenaApp(api: AthenaApi) {
         setTaskBusyId(null);
       }
     },
-    [api, handleAccessError, loadBriefings, loadTasks],
+    [api, handleAccessError, loadBriefings, loadTasks, syncActivity],
   );
 
   const archiveTask = useCallback(
@@ -3057,6 +3325,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Task archived.');
         await loadTasks({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -3071,7 +3340,7 @@ export function useAthenaApp(api: AthenaApi) {
         setTaskBusyId(null);
       }
     },
-    [api, handleAccessError, loadBriefings, loadTasks],
+    [api, handleAccessError, loadBriefings, loadTasks, syncActivity],
   );
 
   const createReminder = useCallback(
@@ -3083,6 +3352,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Reminder created.');
         await loadReminders({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return created;
       } catch (error) {
         if (isAbortError(error)) {
@@ -3097,7 +3367,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingReminder(false);
       }
     },
-    [api, handleAccessError, loadBriefings, loadReminders],
+    [api, handleAccessError, loadBriefings, loadReminders, syncActivity],
   );
 
   const cancelReminder = useCallback(
@@ -3109,6 +3379,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Reminder cancelled.');
         await loadReminders({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -3123,8 +3394,52 @@ export function useAthenaApp(api: AthenaApi) {
         setReminderBusyId(null);
       }
     },
-    [api, handleAccessError, loadBriefings, loadReminders],
+    [api, handleAccessError, loadBriefings, loadReminders, syncActivity],
   );
+
+  const undoActivity = useCallback(async (): Promise<void> => {
+    if (!activityToast || !api.undoActivity) {
+      return;
+    }
+    const entry = activityToast;
+    setIsUndoingActivity(true);
+    setActivityActionError(null);
+    try {
+      const response = await api.undoActivity(entry.id);
+      setActivityToast(null);
+      setAnnouncement('Action undone.');
+      const kind = response.activity.kind;
+      if (kind === 'task') {
+        await loadTasks({ silent: true });
+        await loadBriefings({ silent: true });
+      } else if (kind === 'reminder') {
+        await loadReminders({ silent: true });
+        await loadBriefings({ silent: true });
+      } else if (kind === 'memory') {
+        await loadMemories({ silent: true });
+      }
+      void syncActivity();
+    } catch (error) {
+      if (isAbortError(error)) {
+        return;
+      }
+      if (handleAccessError(error)) {
+        return;
+      }
+      setActivityActionError(errorMessage(error));
+    } finally {
+      setIsUndoingActivity(false);
+    }
+  }, [
+    activityToast,
+    api,
+    handleAccessError,
+    loadBriefings,
+    loadMemories,
+    loadReminders,
+    loadTasks,
+    syncActivity,
+  ]);
 
   const loadResearchStatus = useCallback(
     async (
@@ -4428,6 +4743,13 @@ export function useAthenaApp(api: AthenaApi) {
             await loadMessages(conversationId, false);
           }
         }
+        if (action === 'execute') {
+          if (response.activity) {
+            presentActivity(response.activity);
+          } else {
+            void syncActivity();
+          }
+        }
         await loadToolApprovals({ silent: true });
       } catch (error) {
         if (isAbortError(error)) {
@@ -4444,7 +4766,7 @@ export function useAthenaApp(api: AthenaApi) {
         setApprovalBusyId(null);
       }
     },
-    [api, handleAccessError, loadMessages, loadToolApprovals],
+    [api, handleAccessError, loadMessages, loadToolApprovals, presentActivity, syncActivity],
   );
 
   const expireToolApproval = useCallback(
@@ -6067,6 +6389,20 @@ export function useAthenaApp(api: AthenaApi) {
     dismissNotification,
     markAllNotificationsRead,
     handleNotificationAction,
+    activityToast,
+    isUndoingActivity,
+    activityActionError,
+    undoActivity,
+    dismissActivityToast,
+    permissions,
+    permissionsStatus,
+    permissionsError,
+    trustBusyTool,
+    trustActionError,
+    refreshPermissions,
+    grantTrust,
+    revokeTrust,
+    getMessageContext,
     pendingImages,
     imageError,
     imageHint,
@@ -6288,6 +6624,7 @@ export function useAthenaApp(api: AthenaApi) {
     showGoogle,
     showWorkspace,
     showSystem,
+    showPermissions,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,

@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend import __version__
+from backend.app.activity import ActivityService
 from backend.app.config import Settings
 from backend.app.custom_provider import CustomProviderStore
 from backend.app.briefings import BriefingRepository, BriefingScheduler, BriefingService
@@ -63,11 +64,13 @@ from backend.app.spaces import SpaceRepository, SpaceService
 from backend.app.research import ResearchService
 from backend.app.research_repository import ResearchRepository
 from backend.app.routes import (
+    activity,
     auth,
     briefings,
     capture,
     conversations,
     images,
+    permissions,
     spaces,
     ux,
     files,
@@ -92,7 +95,10 @@ from backend.app.storage_guard import StorageMountError, ensure_storage_ready
 from backend.app.system_monitor import SystemMonitor
 from backend.app.tool_policy import ToolPolicyError, load_tool_policy
 from backend.app.tools import ToolContext, ToolRegistry, ToolService
-from backend.app.tools_repository import ToolApprovalsRepository
+from backend.app.tools_repository import (
+    ToolApprovalsRepository,
+    TrustRuleRepository,
+)
 from backend.app.wake_word import build_wake_word_detector
 from backend.app.web_research import WebFetcher
 from backend.llm import LLMProvider, build_provider
@@ -324,6 +330,15 @@ def create_app(
         )
         app.state.google_repo = google_repository
         app.state.google = google_service
+        activity_service = ActivityService(
+            database=database,
+            productivity=productivity_service,
+            memory_service=app.state.memory_service,
+            app_settings=app.state.app_settings,
+            google_service=google_service,
+            undo_seconds=settings.activity_undo_seconds,
+        )
+        app.state.activity = activity_service
 
         telegram_token = (
             settings.telegram_bot_token.get_secret_value().strip()
@@ -412,6 +427,9 @@ def create_app(
             repository=approvals_repository,
             ttl_seconds=settings.tool_approval_ttl_seconds,
             policy=tool_policy,
+            activity=activity_service,
+            trust_repository=TrustRuleRepository(database),
+            trust_threshold=settings.trust_approval_threshold,
         )
         app.state.tool_approvals_repo = approvals_repository
         app.state.tool_policy = tool_policy
@@ -585,6 +603,8 @@ def create_app(
     app.include_router(images.router)
     app.include_router(briefings.router)
     app.include_router(notifications.router)
+    app.include_router(activity.router)
+    app.include_router(permissions.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)

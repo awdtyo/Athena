@@ -769,6 +769,44 @@ MIGRATIONS: tuple[Migration, ...] = (
             "CREATE INDEX notifications_channel_idx ON notifications (channel_state, deliver_at)",
         ),
     ),
+    Migration(
+        version=16,
+        name="activity_trust_and_message_context",
+        statements=(
+            """
+            CREATE TABLE activity_log (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                target_id TEXT,
+                summary TEXT NOT NULL,
+                undoable INTEGER NOT NULL DEFAULT 0,
+                undo_state TEXT NOT NULL DEFAULT 'none' CHECK (
+                    undo_state IN (
+                        'none', 'available', 'used', 'expired', 'failed'
+                    )
+                ),
+                undo_data_json TEXT,
+                source TEXT NOT NULL DEFAULT 'user',
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                undone_at TEXT
+            )
+            """,
+            "CREATE INDEX activity_log_created_idx ON activity_log (created_at DESC)",
+            "CREATE INDEX activity_log_state_idx ON activity_log (undo_state, expires_at)",
+            "CREATE INDEX activity_log_target_idx ON activity_log (target_type, target_id)",
+            """
+            CREATE TABLE trust_rules (
+                id TEXT PRIMARY KEY,
+                tool_name TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "ALTER TABLE messages ADD COLUMN context_json TEXT",
+        ),
+    ),
 )
 
 

@@ -229,6 +229,41 @@ class ProductivityRepository:
             ).fetchall()
         return [dict(row) for row in rows], int(total_row["total"]) if total_row else 0
 
+    def delete_task(self, task_id: str) -> bool:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    "UPDATE reminders SET task_id = NULL WHERE task_id = ?",
+                    (task_id,),
+                )
+                cursor = conn.execute(
+                    "DELETE FROM tasks WHERE id = ?", (task_id,)
+                )
+        return cursor.rowcount > 0
+
+    def delete_reminder(self, reminder_id: str) -> bool:
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM reminders WHERE id = ?", (reminder_id,)
+                )
+        return cursor.rowcount > 0
+
+    def reopen_reminder(self, reminder_id: str) -> dict[str, Any] | None:
+        with self.database.connect() as conn:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE reminders
+                    SET status = 'pending', updated_at = ?
+                    WHERE id = ? AND status = 'cancelled'
+                    """,
+                    (utc_now_iso(), reminder_id),
+                )
+                if cursor.rowcount == 0:
+                    return None
+        return self.get_reminder(reminder_id)
+
     def cancel_reminder(
         self, reminder_id: str, *, cancelled_at: str
     ) -> dict[str, Any] | None:

@@ -1,4 +1,5 @@
-import type { Message } from '../api/types';
+import { useState } from 'react';
+import type { Message, MessageContext } from '../api/types';
 import { formatRouteMode, formatTaskCategory } from '../lib/routing';
 import { formatMessageTimestamp, fullTimestamp } from '../lib/time';
 import { parseClarifyingQuestion } from '../lib/questions';
@@ -7,6 +8,7 @@ import { ClarifyingQuestion } from './ClarifyingQuestion';
 import { BrandMark } from './Icons';
 import { Markdown } from './Markdown';
 import { SourceList } from './SourceList';
+import { WhyAnswerPanel } from './WhyAnswerPanel';
 
 function providerModelLabel(message: Message): string | null {
   if (message.provider_id && message.model_id) {
@@ -18,10 +20,18 @@ function providerModelLabel(message: Message): string | null {
 function MessageItem({
   message,
   onQuestionOption,
+  onLoadContext,
 }: {
   message: Message;
   onQuestionOption?: (option: string) => void;
+  onLoadContext?: (messageId: string) => Promise<MessageContext | null>;
 }) {
+  const [contextOpen, setContextOpen] = useState(false);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [context, setContext] = useState<MessageContext | null>(
+    message.context ?? null,
+  );
   const isUser = message.role === 'user';
   const isStreaming = message.status === 'streaming';
   const isCancelled = message.status === 'cancelled';
@@ -38,6 +48,31 @@ function MessageItem({
   const parsed = isUser
     ? { question: null, content: message.content }
     : parseClarifyingQuestion(message.content ?? '');
+  const canShowContext =
+    !isUser &&
+    message.status !== 'streaming' &&
+    typeof onLoadContext === 'function';
+
+  const openContext = async () => {
+    setContextOpen(true);
+    setContextError(null);
+    if (context || !onLoadContext) {
+      return;
+    }
+    setContextLoading(true);
+    try {
+      const loaded = await onLoadContext(message.id);
+      if (loaded) {
+        setContext(loaded);
+      } else {
+        setContextError('Could not load the context for this reply.');
+      }
+    } catch {
+      setContextError('Could not load the context for this reply.');
+    } finally {
+      setContextLoading(false);
+    }
+  };
 
   return (
     <article
@@ -162,6 +197,28 @@ function MessageItem({
             {message.notice}
           </p>
         )}
+
+        {canShowContext && (
+          <div className="message-context-action">
+            <button
+              type="button"
+              className="button button--small button--quiet"
+              onClick={() => void openContext()}
+              aria-haspopup="dialog"
+            >
+              Why this answer
+            </button>
+          </div>
+        )}
+        {contextOpen && (
+          <WhyAnswerPanel
+            open={contextOpen}
+            loading={contextLoading}
+            error={contextError}
+            context={context}
+            onClose={() => setContextOpen(false)}
+          />
+        )}
       </div>
     </article>
   );
@@ -170,9 +227,11 @@ function MessageItem({
 export function MessageList({
   messages,
   onQuestionOption,
+  onLoadContext,
 }: {
   messages: Message[];
   onQuestionOption?: (option: string) => void;
+  onLoadContext?: (messageId: string) => Promise<MessageContext | null>;
 }) {
   return (
     <div className="message-list" role="log" aria-label="Conversation messages" aria-live="off">
@@ -181,6 +240,7 @@ export function MessageList({
           key={message.id}
           message={message}
           onQuestionOption={onQuestionOption}
+          onLoadContext={onLoadContext}
         />
       ))}
     </div>

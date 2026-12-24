@@ -80,6 +80,12 @@ export interface ToolPolicyLimits {
   max_tool_result_chars: number;
 }
 
+export interface TrustOffer {
+  tool_name: string;
+  approvals_count: number;
+  threshold: number;
+}
+
 export interface ToolPolicy {
   version: number;
   chat_tools_enabled: boolean;
@@ -88,6 +94,9 @@ export interface ToolPolicy {
   read_webpage_auto_approve_scope: string[];
   limits: ToolPolicyLimits;
   timezone: string;
+  trusted_tools?: string[];
+  trust_offers?: TrustOffer[];
+  trust_threshold?: number;
 }
 
 export interface ToolApprovalListResponse {
@@ -98,6 +107,47 @@ export interface ToolApprovalListResponse {
 export interface ToolApprovalActionResponse {
   approval: ToolApproval;
   result?: unknown;
+  activity?: ActivityEntry;
+}
+
+export interface MessageContextRoute {
+  mode: string | null;
+  task_category: string | null;
+  route_reason: string | null;
+  fallback_used?: boolean;
+}
+
+export interface MessageContextModel {
+  provider_id: string | null;
+  model_id: string | null;
+  model_key: string | null;
+}
+
+export interface MessageContextMemory {
+  id: string;
+  category: string;
+  subject: string;
+}
+
+export interface MessageContextStyleNotes {
+  count: number;
+  preview: string[];
+}
+
+export interface MessageContextTool {
+  tool_name: string;
+  status: string;
+  summary: string;
+}
+
+export interface MessageContext {
+  route: MessageContextRoute;
+  model: MessageContextModel;
+  space: { id: string; name: string } | null;
+  memories: MessageContextMemory[];
+  style_notes: MessageContextStyleNotes;
+  sources: ChatToolSource[];
+  tools: MessageContextTool[];
 }
 
 export interface Message {
@@ -119,6 +169,8 @@ export interface Message {
   /** Persisted tool calls and safe source metadata enriched by the backend. */
   tool_calls?: ChatToolCall[];
   sources?: ChatToolSource[];
+  /** Safe, bounded why-this-answer context returned by the backend. */
+  context?: MessageContext | null;
   /** Client-only safe error/status detail shown alongside an error message. */
   notice?: string;
 }
@@ -1773,6 +1825,117 @@ export interface ImageUploadResponse {
   vision_hint?: string;
 }
 
+export type ActivityUndoState = 'none' | 'available' | 'used' | 'expired' | 'failed';
+
+export interface ActivityEntry {
+  id: string;
+  kind: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  summary: string;
+  undoable: boolean;
+  undo_state: ActivityUndoState | string;
+  source: string;
+  expires_at: string | null;
+  created_at: string;
+  undone_at: string | null;
+}
+
+export interface ActivityListOptions extends RequestOptions {
+  limit?: number;
+  offset?: number;
+}
+
+export interface ActivityListResponse {
+  activity: ActivityEntry[];
+  total: number;
+}
+
+export interface ActivityUndoResponse {
+  activity: ActivityEntry;
+}
+
+export interface TrustRuleResponse {
+  trust_rule: {
+    tool_name: string;
+    created_at?: string;
+  };
+  trusted_tools: string[];
+  trust_offers: TrustOffer[];
+}
+
+export interface TrustRevokeResponse {
+  removed: boolean;
+  tool_name: string;
+  trusted_tools: string[];
+  trust_offers: TrustOffer[];
+}
+
+export interface PermissionProviderSummary {
+  name: string;
+  configured: boolean;
+}
+
+export interface PermissionSearchSummary {
+  provider: string;
+  configured: boolean;
+  order: string[];
+  providers: {
+    tavily: boolean;
+    exa: boolean;
+    searxng: boolean;
+    brave: boolean;
+  };
+}
+
+export interface PermissionGoogleReadService {
+  id: string;
+  enabled: boolean;
+  available: boolean;
+}
+
+export interface PermissionGoogleWriteFeature {
+  id: string;
+  service: string;
+  enabled: boolean;
+  available: boolean;
+}
+
+export interface PermissionGoogleSummary {
+  enabled: boolean;
+  configured: boolean;
+  connected: boolean;
+  needs_reauth: boolean;
+  read_services: PermissionGoogleReadService[];
+  write_features: PermissionGoogleWriteFeature[];
+}
+
+export interface PermissionSummary {
+  auth_configured: boolean;
+  provider: PermissionProviderSummary;
+  search: PermissionSearchSummary;
+  google: PermissionGoogleSummary;
+  telegram: { configured: boolean };
+  voice: {
+    enabled: boolean;
+    stt_configured: boolean;
+    tts_configured: boolean;
+  };
+  capture: {
+    gmail_enabled: boolean;
+    drive_enabled: boolean;
+  };
+  drive_delete_enabled: boolean;
+  notifications: {
+    telegram_configured: boolean;
+  };
+}
+
+export interface MessageContextResponse {
+  context: MessageContext;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
@@ -1857,6 +2020,27 @@ export interface AthenaApi {
   markAllNotificationsRead?(
     options?: RequestOptions,
   ): Promise<NotificationReadAllResponse>;
+  listActivity?(
+    options?: ActivityListOptions,
+  ): Promise<ActivityListResponse>;
+  undoActivity?(
+    activityId: string,
+    options?: RequestOptions,
+  ): Promise<ActivityUndoResponse>;
+  getPermissions?(options?: RequestOptions): Promise<PermissionSummary>;
+  addTrustRule?(
+    toolName: string,
+    options?: RequestOptions,
+  ): Promise<TrustRuleResponse>;
+  removeTrustRule?(
+    toolName: string,
+    options?: RequestOptions,
+  ): Promise<TrustRevokeResponse>;
+  getMessageContext?(
+    conversationId: string,
+    messageId: string,
+    options?: RequestOptions,
+  ): Promise<MessageContext>;
   uploadImage?(
     data: Blob | ArrayBuffer | Uint8Array,
     mimeType: string,

@@ -270,6 +270,11 @@ class Settings(BaseSettings):
 
     tool_approval_ttl_seconds: int = Field(default=600, ge=30, le=3600)
 
+    # Phase 6: bounded undo window for Athena-initiated actions and the
+    # consecutive-approval threshold before offering a local trust rule.
+    activity_undo_seconds: int = Field(default=10, ge=1, le=120)
+    trust_approval_threshold: int = Field(default=10, ge=2, le=100)
+
     # Google account integration (Phase 7). Disabled by default so a fresh
     # install never contacts Google until the user configures an OAuth client.
     google_enabled: bool = False

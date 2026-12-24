@@ -114,7 +114,24 @@ Dashboard:
 - Tests: `dashboard/src/api/phase5Api.test.ts` (live filtering/state/invalid payload, mock offline no-storage), `dashboard/src/phase5App.test.tsx` (unread badge, read/dismiss, action navigation, mark-all, Escape/overlay close).
 - Checks: backend **358 passed**; dashboard typecheck/lint/**234 tests**/build pass with Node 26.
 
-## Phase 6 — Trust and control (pending)
+## Phase 6 — Trust and control (complete)
+
+Backend:
+- Migration v16 (`trust_rules` + activity log support) adds `activity_log` entries with bounded safe metadata and `trust_rules` for eligible tools; additive, existing data preserved.
+- `ActivityService` records Athena-initiated local mutations (tasks, reminders, memories, style notes, Google Calendar/Tasks creates) and supports undo within `ATHENA_ACTIVITY_UNDO_SECONDS` (default 10, 1–120). Local tasks/reminders/memories/style notes restore fully; Google create undo only when the write feature is enabled and the stored object id is still within the window (`undo_data_json` never serialized or logged). Sent email and Drive changes are not undoable. Public activity fields: `id, kind, action, target_type, target_id, summary, undoable, undo_state, source, expires_at, created_at, undone_at`. Full undo restores superseded memory snapshots; Google outbound undo attempts are rate limited to 5 per 60 s.
+- Routes: authenticated `GET /activity?limit=&offset=` (`{activity,total}`) and `POST /activity/{id}/undo` (`{activity}`; errors `activity_not_found`, `activity_not_undoable`, `activity_undo_expired`, `activity_undo_failed`, `rate_limited`). State changes reject cross-origin.
+- Progressive trust: `ATHENA_TRUST_APPROVAL_THRESHOLD` (default 10, 2–100) consecutive approvals since last rejection offers a trust rule for eligible local tools only (`is_trust_eligible`: approval tier, no service/feature, no delete/cancel/send tokens, excludes external summarize/web tools). DB trust rules merge with `config/tool_policy.yaml`; Google write tools never auto-approve. `GET /tools/policy` adds `trusted_tools`, `trust_offers`, `trust_threshold`; `POST /tools/trust` `{tool_name}` and `DELETE /tools/trust/{tool_name}` manage rules; ineligible or insufficient streak returns 409 `trust_not_eligible`.
+- `GET /permissions` returns booleans/names only (no secrets): auth, provider, search providers/order, Google state/read services/write features, Telegram/notifications, voice STT/TTS, capture, drive delete.
+- Why-this-answer context: per assistant message `context_json` stores bounded references only — route (`mode`, `task_category`, `route_reason`, `fallback_used`), model (`provider_id`, `model_id`, `model_key`), space `{id,name}`, up to 5 memories `{id,category,subject}` (never content), style notes `{count,preview<=5}`, up to 10 sources and 20 tools (`tool_name,status,summary`, no args/results). Never prompts, page text, email bodies, memory content or secrets. `GET /conversations/{id}/messages/{message_id}/context` returns `{"context":{...}}`; authenticated; 404 for missing conversation/message.
+- Tests: `backend/tests/test_ux_phase6.py` (10 tests) plus schema version updates to v16. Full backend suite: **369 passed** (1 pre-existing warning).
+
+Dashboard:
+- Types, strict validators, live and mock API support activity list/undo, permissions, tool trust add/revoke, extended tool policy, and message context.
+- `PermissionsPage`: connections/services overview (booleans/names, no secrets), Google disconnect confirmation, trust offers with "Enable auto-run", trusted tools with "Require approval", policy auto-approve notes and Google write safety note. Reachable from sidebar, command palette and mobile nav.
+- `ActivityToast`: accessible live-region toast after local mutations, Undo action, error display, dismiss, auto-dismiss at expiry, reduced-motion support. Hook syncs activity after task/reminder/memory/style-note/tool-approval mutations and reloads affected lists after undo; `syncActivity` primes on login so old entries do not toast.
+- `WhyAnswerPanel`: "Why this answer" action on completed assistant messages opens an accessible dialog with loading/error states, routing/model/space/style notes/memories/tools/sources, focus trap, Escape/overlay close and focus return.
+- Tests: `dashboard/src/api/uxPhase6Api.test.ts` (live parsing/validation, mock offline activity/undo/trust/context/permissions, 10 tests) and `dashboard/src/uxPhase6Trust.test.tsx` (permissions/trust/disconnect, undo toast + auto-dismiss, why-answer open/error/Escape/focus, 5 tests).
+- Checks: dashboard typecheck/lint/**249 tests**/build pass with Node 26.
 
 ## Phase 7 — In-app settings and maintenance (pending)
 

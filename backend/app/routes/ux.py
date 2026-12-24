@@ -55,8 +55,15 @@ def put_style_notes(
     request: Request,
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
+    previous = load_style_notes(request.app.state.app_settings)
     try:
         notes = save_style_notes(request.app.state.app_settings, payload.notes)
     except StyleNoteError as exc:
         raise APIError(422, "invalid_style_note", exc.message) from exc
+    activity = getattr(request.app.state, "activity", None)
+    if activity is not None and previous != notes:
+        try:
+            activity.record_style_notes_updated(previous)
+        except Exception:
+            pass
     return {"notes": notes}
