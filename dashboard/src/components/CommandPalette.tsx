@@ -14,6 +14,8 @@ import {
   PlusIcon,
   ResearchIcon,
   SearchIcon,
+  SettingsIcon,
+  ShieldIcon,
   SparkIcon,
   SunIcon,
   SystemIcon,
@@ -52,12 +54,15 @@ const PAGE_COMMANDS: Array<{
 }> = [
   { view: 'today', label: 'Today', hint: 'Daily overview', keywords: 'home briefing dashboard summary', icon: <HomeIcon size={16} /> },
   { view: 'chat', label: 'Chat', hint: 'Conversation', keywords: 'talk message', icon: <ConversationIcon size={16} /> },
+  { view: 'workspace', label: 'Workspace', hint: 'Spaces, capture and briefings', keywords: 'space inbox capture briefings project', icon: <FilesIcon size={16} /> },
   { view: 'tasks', label: 'Tasks', hint: 'Reminders and briefings', keywords: 'todo reminder briefing', icon: <TaskIcon size={16} /> },
   { view: 'research', label: 'Research', hint: 'Sources and synthesis', keywords: 'search web sources', icon: <ResearchIcon size={16} /> },
   { view: 'files', label: 'Files', hint: 'Documents', keywords: 'documents folder', icon: <FilesIcon size={16} /> },
   { view: 'google', label: 'Google', hint: 'Integrations', keywords: 'gmail calendar drive', icon: <GoogleIcon size={16} /> },
   { view: 'memory', label: 'Memory', hint: 'Long-term memory', keywords: 'remember notes', icon: <MemoryIcon size={16} /> },
   { view: 'intelligence', label: 'Intelligence', hint: 'Models and routing', keywords: 'model provider routing', icon: <SparkIcon size={16} /> },
+  { view: 'permissions', label: 'Permissions', hint: 'Trust and connections', keywords: 'trust tools connections access secrets providers', icon: <ShieldIcon size={16} /> },
+  { view: 'settings', label: 'Settings', hint: 'Preferences, devices and maintenance', keywords: 'preferences devices compact default view style notes checklist cache provider test maintenance', icon: <SettingsIcon size={16} /> },
   { view: 'system', label: 'System', hint: 'Monitoring', keywords: 'status health host', icon: <SystemIcon size={16} /> },
 ];
 

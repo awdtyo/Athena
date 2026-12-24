@@ -6,7 +6,7 @@ import asyncio
 import calendar
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from starlette.concurrency import run_in_threadpool
@@ -89,6 +89,7 @@ class ProductivityService:
     ) -> None:
         self.repository = repository
         self.default_timezone = validate_timezone(default_timezone)
+        self.notifier: Callable[[dict[str, Any]], None] | None = None
 
     @staticmethod
     def _clean_text(
@@ -421,6 +422,16 @@ class ProductivityService:
                 "reminders_delivered",
                 extra={"fields": {"count": len(deliveries)}},
             )
+            notifier = self.notifier
+            if notifier is not None:
+                for delivery in deliveries:
+                    try:
+                        notifier(dict(delivery))
+                    except Exception as exc:
+                        logger.error(
+                            "reminder_notify_failed",
+                            extra={"fields": {"error_type": type(exc).__name__}},
+                        )
         return deliveries
 
     def briefing(

@@ -4,19 +4,66 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     password: str = Field(min_length=1, max_length=1024)
+    device_name: str | None = Field(default=None, max_length=80)
+
+
+class DeviceRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_name: str = Field(min_length=1, max_length=80)
 
 
 class ConversationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, max_length=200)
+    space_id: str | None = Field(default=None, max_length=128)
+
+
+class ConversationSpaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    space_id: str | None = Field(default=None, max_length=128)
+
+
+class SpaceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    instructions: str = Field(default="", max_length=2000)
+
+
+class SpaceUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    instructions: str | None = Field(default=None, max_length=2000)
+
+
+class CaptureSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gmail_enabled: bool | None = None
+    drive_enabled: bool | None = None
+
+
+class CapturePollRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["gmail", "drive"] | None = None
+
+
+class InboxItemUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["new", "accepted", "dismissed"]
 
 
 class ConversationOverrideRequest(BaseModel):
@@ -35,6 +82,8 @@ class MessageCreateRequest(BaseModel):
     )
     temporary_model_key: str | None = Field(default=None, max_length=120)
     tools_enabled: bool = True
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    image_ids: list[str] = Field(default_factory=list, max_length=3)
 
 
 class ModeUpdateRequest(BaseModel):
@@ -96,6 +145,7 @@ class MemoryCreateRequest(BaseModel):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     subject: str | None = Field(default=None, max_length=120)
     conversation_id: str | None = Field(default=None, max_length=120)
+    space_id: str | None = Field(default=None, max_length=128)
 
 
 class MemoryUpdateRequest(BaseModel):
@@ -106,6 +156,7 @@ class MemoryUpdateRequest(BaseModel):
     source: MemorySource | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     subject: str | None = Field(default=None, max_length=120)
+    space_id: str | None = Field(default=None, max_length=128)
 
 
 TaskStatus = Literal["open", "in_progress", "done", "archived"]
@@ -252,3 +303,31 @@ class SystemRestartRequest(BaseModel):
 
     service: str = Field(min_length=1, max_length=128)
     confirm: bool = False
+
+
+
+class DraftUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(default="", max_length=100000)
+
+
+class UiStateUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    last_conversation_id: str | None = Field(default=None, max_length=128)
+    scroll_offsets: dict[str, int] = Field(default_factory=dict)
+    active_space_id: str | None = Field(default=None, max_length=128)
+
+
+class PreferencesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_view: Literal["today", "chat"]
+    compact_mode: StrictBool
+
+
+class ProviderTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_key: str = Field(min_length=1, max_length=120)

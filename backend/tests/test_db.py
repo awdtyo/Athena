@@ -18,10 +18,10 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
     db_path = tmp_path / "data" / "athena.db"
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 10
+    assert database.schema_version() == 16
     assert database.ping() is True
     database.initialize()
-    assert database.schema_version() == 10
+    assert database.schema_version() == 16
 
     with database.connect() as conn:
         tables = {
@@ -36,6 +36,9 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
         }
         message_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(messages)")
+        }
+        memory_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(memories)")
         }
     assert {
         "schema_migrations",
@@ -59,8 +62,15 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
         "chat_tool_calls",
         "google_oauth_states",
         "google_audit_log",
+        "spaces",
+        "inbox_items",
+        "inbox_processed",
+        "briefings",
+        "notifications",
     } <= tables
     assert "override_model_key" in conversation_columns
+    assert "space_id" in conversation_columns
+    assert "space_id" in memory_columns
     assert {
         "model_key",
         "provider_id",
@@ -113,7 +123,7 @@ def test_v1_database_upgrades_additively(tmp_path):
 
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 10
+    assert database.schema_version() == 16
     repo = ConversationRepository(database)
     conversation = repo.get_conversation("c1")
     assert conversation["title"] == "Legacy"
@@ -184,7 +194,7 @@ def test_assistant_inferred_migration_preserves_memories_history_and_fts(tmp_pat
         conn.commit()
 
     database.initialize()
-    assert database.schema_version() == 10
+    assert database.schema_version() == 16
     with database.connect() as conn:
         memory = conn.execute("SELECT * FROM memories WHERE id = 'm1'").fetchone()
         assert memory["content"] == "Synthetic saved fact."
@@ -257,7 +267,7 @@ def test_chat_tool_calls_migration_is_additive_from_v6(tmp_path):
         conn.commit()
 
     database.initialize()
-    assert database.schema_version() == 10
+    assert database.schema_version() == 16
     with database.connect() as conn:
         columns = {
             row["name"]

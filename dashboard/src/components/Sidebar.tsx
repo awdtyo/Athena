@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { DashboardMode, Conversation, ReadyResponse } from '../api/types';
+import type { DashboardMode, Conversation, ReadyResponse, Space } from '../api/types';
 import type {
   ConnectionStatus,
   DashboardView,
@@ -19,6 +19,8 @@ import {
   PlusIcon,
   SearchIcon,
   ResearchIcon,
+  SettingsIcon,
+  ShieldIcon,
   SparkIcon,
   SystemIcon,
   TaskIcon,
@@ -34,6 +36,8 @@ interface SidebarProps {
   error: string | null;
   activeView: DashboardView;
   activeConversationId: string | null;
+  spaces: Space[];
+  activeSpaceId: string | null;
   isLoggingOut: boolean;
   logoutError: string | null;
   onSelect: (conversationId: string) => void;
@@ -44,9 +48,13 @@ interface SidebarProps {
   onShowResearch: () => void;
   onShowFiles: () => void;
   onShowGoogle: () => void;
+  onShowWorkspace: () => void;
+  onSelectSpace: (spaceId: string | null) => void;
   onShowIntelligence: () => void;
   onShowMemory: () => void;
   onShowSystem: () => void;
+  onShowPermissions: () => void;
+  onShowSettings: () => void;
   onRetry: () => void;
   onClose: () => void;
   onLogout: () => void;
@@ -116,6 +124,8 @@ export function Sidebar({
   error,
   activeView,
   activeConversationId,
+  spaces,
+  activeSpaceId,
   isLoggingOut,
   logoutError,
   onSelect,
@@ -126,9 +136,13 @@ export function Sidebar({
   onShowResearch,
   onShowFiles,
   onShowGoogle,
+  onShowWorkspace,
+  onSelectSpace,
   onShowIntelligence,
   onShowMemory,
   onShowSystem,
+  onShowPermissions,
+  onShowSettings,
   onRetry,
   onClose,
   onLogout,
@@ -188,6 +202,15 @@ export function Sidebar({
         </button>
         <button
           type="button"
+          className={`sidebar-nav-item ${activeView === 'workspace' ? 'is-active' : ''}`}
+          onClick={onShowWorkspace}
+          aria-current={activeView === 'workspace' ? 'page' : undefined}
+        >
+          <FilesIcon size={16} />
+          <span>Workspace</span>
+        </button>
+        <button
+          type="button"
           className={`sidebar-nav-item ${activeView === 'tasks' ? 'is-active' : ''}`}
           onClick={onShowTasks}
           aria-current={activeView === 'tasks' ? 'page' : undefined}
@@ -242,6 +265,24 @@ export function Sidebar({
         </button>
         <button
           type="button"
+          className={`sidebar-nav-item ${activeView === 'permissions' ? 'is-active' : ''}`}
+          onClick={onShowPermissions}
+          aria-current={activeView === 'permissions' ? 'page' : undefined}
+        >
+          <ShieldIcon size={16} />
+          <span>Permissions</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'settings' ? 'is-active' : ''}`}
+          onClick={onShowSettings}
+          aria-current={activeView === 'settings' ? 'page' : undefined}
+        >
+          <SettingsIcon size={16} />
+          <span>Settings</span>
+        </button>
+        <button
+          type="button"
           className={`sidebar-nav-item ${activeView === 'system' ? 'is-active' : ''}`}
           onClick={onShowSystem}
           aria-current={activeView === 'system' ? 'page' : undefined}
@@ -255,6 +296,24 @@ export function Sidebar({
         <PlusIcon size={17} />
         <span>New conversation</span>
       </button>
+
+      {spaces.length > 0 && (
+        <label className="sidebar-space-select">
+          <span>Active space</span>
+          <select
+            value={activeSpaceId ?? ''}
+            onChange={(event) => onSelectSpace(event.target.value || null)}
+            aria-label="Active space"
+          >
+            <option value="">Global only (no space)</option>
+            {spaces.map((space) => (
+              <option key={space.id} value={space.id}>
+                {space.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       <button
         type="button"

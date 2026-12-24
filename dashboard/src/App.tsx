@@ -3,6 +3,8 @@ import type { AthenaApi } from './api/types';
 import { ChatLanding } from './components/ChatLanding';
 import { CommandPalette } from './components/CommandPalette';
 import { MobileTabBar } from './components/MobileTabBar';
+import { NotificationPanel } from './components/NotificationPanel';
+import { ActivityToast } from './components/ActivityToast';
 import { ChatView } from './components/ChatView';
 import {
   AccessDeniedView,
@@ -17,6 +19,8 @@ import { Topbar } from './components/Topbar';
 import { getApiOriginWarning } from './config';
 import { useAthenaApp } from './hooks/useAthenaApp';
 import { useTheme } from './hooks/useTheme';
+import type { SmartInputTarget } from './lib/smartInput';
+import { conversationApprovals } from './lib/approvals';
 
 const TodayPage = lazy(() =>
   import('./components/TodayPage').then((module) => ({
@@ -48,6 +52,11 @@ const GooglePage = lazy(() =>
     default: module.GooglePage,
   })),
 );
+const WorkspacePage = lazy(() =>
+  import('./components/WorkspacePage').then((module) => ({
+    default: module.WorkspacePage,
+  })),
+);
 const IntelligencePage = lazy(() =>
   import('./components/IntelligencePage').then((module) => ({
     default: module.IntelligencePage,
@@ -56,6 +65,16 @@ const IntelligencePage = lazy(() =>
 const MemoryPage = lazy(() =>
   import('./components/MemoryPage').then((module) => ({
     default: module.MemoryPage,
+  })),
+);
+const PermissionsPage = lazy(() =>
+  import('./components/PermissionsPage').then((module) => ({
+    default: module.PermissionsPage,
+  })),
+);
+const SettingsPage = lazy(() =>
+  import('./components/SettingsPage').then((module) => ({
+    default: module.SettingsPage,
   })),
 );
 const StyleguidePage = lazy(() =>
@@ -71,6 +90,15 @@ interface AppProps {
 
 export function App({ api, apiBaseUrl }: AppProps) {
   const app = useAthenaApp(api);
+  const navigateSmartInput = (target: SmartInputTarget) => {
+    if (target === 'memory') {
+      app.showMemory();
+    } else if (target === 'files') {
+      app.showFiles();
+    } else {
+      app.showGoogle();
+    }
+  };
   const { theme: themePreference, resolvedTheme, setTheme, toggleTheme } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const styleguideEnabled =
@@ -93,6 +121,24 @@ export function App({ api, apiBaseUrl }: AppProps) {
     apiBaseUrl && typeof window !== 'undefined'
       ? getApiOriginWarning(apiBaseUrl, window.location.origin)
       : null;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'workspace') {
+      app.showWorkspace();
+      params.delete('view');
+      const query = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`,
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const handlePaletteKey = (event: KeyboardEvent) => {
@@ -152,7 +198,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isResearch = app.activeView === 'research';
   const isFiles = app.activeView === 'files';
   const isGoogle = app.activeView === 'google';
+  const isWorkspace = app.activeView === 'workspace';
   const isSystem = app.activeView === 'system';
+  const isPermissions = app.activeView === 'permissions';
+  const isSettings = app.activeView === 'settings';
   const isConversation =
     !styleguideOpen &&
     !isToday &&
@@ -162,7 +211,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
     !isResearch &&
     !isFiles &&
     !isGoogle &&
+    !isWorkspace &&
     !isSystem &&
+    !isPermissions &&
+    !isSettings &&
     app.activeConversationId !== null;
   const title = styleguideOpen
     ? 'Styleguide'
@@ -180,8 +232,14 @@ export function App({ api, apiBaseUrl }: AppProps) {
             ? 'Files'
             : isGoogle
               ? 'Google'
-              : isSystem
+              : isWorkspace
+                ? 'Workspace'
+                : isSystem
                 ? 'System'
+                : isPermissions
+                ? 'Permissions'
+                : isSettings
+                ? 'Settings'
                 : isConversation
                   ? (app.activeConversation?.title ?? 'Conversation')
                   : 'New conversation';
@@ -201,8 +259,14 @@ export function App({ api, apiBaseUrl }: AppProps) {
             ? 'Allowlisted files'
             : isGoogle
               ? 'Connected services'
-              : isSystem
+              : isWorkspace
+                ? 'Spaces, capture and briefings'
+                : isSystem
                 ? 'Monitoring and reliability'
+                : isPermissions
+                ? 'Trust and control'
+                : isSettings
+                ? 'Preferences and maintenance'
                 : isConversation
                   ? 'Conversation'
                   : 'Chat';
@@ -243,7 +307,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
   };
 
   return (
-    <div className={`app-shell ${app.sidebarOpen ? 'sidebar-open' : ''}`}>
+    <div
+      className={`app-shell ${app.sidebarOpen ? 'sidebar-open' : ''} ${
+        app.settingsPreferences.compact_mode ? 'app-shell--compact' : ''
+      }`}
+    >
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
@@ -258,6 +326,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
         error={app.conversationsError}
         activeView={app.activeView}
         activeConversationId={app.activeConversationId}
+        spaces={app.spaces}
+        activeSpaceId={app.activeSpaceId}
         isLoggingOut={app.isLoggingOut}
         logoutError={app.logoutError}
         onSelect={app.selectConversation}
@@ -268,9 +338,15 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onShowResearch={app.showResearch}
         onShowFiles={app.showFiles}
         onShowGoogle={app.showGoogle}
+        onShowWorkspace={app.showWorkspace}
+        onSelectSpace={(spaceId) => {
+          void app.selectActiveSpace(spaceId);
+        }}
         onShowIntelligence={app.showIntelligence}
         onShowMemory={app.showMemory}
         onShowSystem={app.showSystem}
+        onShowPermissions={app.showPermissions}
+        onShowSettings={app.showSettings}
         onRetry={app.retryConversations}
         onClose={app.closeSidebar}
         onLogout={() => {
@@ -303,6 +379,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
           onOpenSidebar={app.openSidebar}
           onOpenPalette={() => setPaletteOpen(true)}
           onToggleTheme={toggleTheme}
+          notificationsSupported={app.notificationsSupported}
+          notificationsOpen={app.notificationsOpen}
+          unreadCount={app.unreadCount}
+          onToggleNotifications={app.toggleNotifications}
         />
 
         <div className="banners">
@@ -555,6 +635,51 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onSummarizeDocument={app.summarizeDocument}
               onDeleteDocument={app.deleteDocument}
             />
+          ) : isWorkspace ? (
+            <WorkspacePage
+              spaces={app.spaces}
+              spacesStatus={app.spacesStatus}
+              spacesError={app.spacesError}
+              activeSpaceId={app.activeSpaceId}
+              actionError={app.workspaceActionError}
+              isSavingSpace={app.isSavingSpace}
+              spaceBusyId={app.spaceBusyId}
+              onClearActionError={app.clearWorkspaceActionError}
+              onRefreshSpaces={() => {
+                void app.refreshSpaces();
+              }}
+              onSelectActiveSpace={app.selectActiveSpace}
+              onCreateSpace={app.createSpace}
+              onUpdateSpace={app.updateSpace}
+              onDeleteSpace={app.deleteSpace}
+              captureStatus={app.captureStatus}
+              captureLoadStatus={app.captureLoadStatus}
+              captureError={app.captureError}
+              captureNotice={app.captureNotice}
+              isUpdatingCapture={app.isUpdatingCapture}
+              isPollingCapture={app.isPollingCapture}
+              onRefreshCapture={() => {
+                void app.refreshCaptureStatus();
+              }}
+              onUpdateCaptureSettings={app.updateCaptureSettings}
+              onPollCapture={app.pollCapture}
+              onClearCaptureNotice={app.clearCaptureNotice}
+              inboxItems={app.inboxItems}
+              inboxStatus={app.inboxStatus}
+              inboxError={app.inboxError}
+              inboxBusyId={app.inboxBusyId}
+              onRefreshInbox={() => {
+                void app.refreshInbox();
+              }}
+              onUpdateInboxItem={app.updateInboxItem}
+              briefingItems={app.briefingItems}
+              briefingItemsStatus={app.briefingItemsStatus}
+              briefingItemsError={app.briefingItemsError}
+              isRefreshingBriefingItems={app.isRefreshingBriefingItems}
+              briefingItemsBusyId={app.briefingItemsBusyId}
+              onRefreshBriefingItems={app.refreshBriefingItems}
+              onDismissBriefingItem={app.dismissBriefingItem}
+            />
           ) : isSystem ? (
             <SystemPage
               mode={app.mode}
@@ -562,6 +687,78 @@ export function App({ api, apiBaseUrl }: AppProps) {
               status={app.systemLoadStatus}
               error={app.systemError}
               onRefresh={app.refreshSystem}
+            />
+          ) : isPermissions ? (
+            <PermissionsPage
+              permissions={app.permissions}
+              status={app.permissionsStatus}
+              error={app.permissionsError}
+              toolPolicy={app.toolPolicy}
+              toolPolicyStatus={app.toolPolicyStatus}
+              toolPolicyError={app.toolPolicyError}
+              trustBusyTool={app.trustBusyTool}
+              trustActionError={app.trustActionError}
+              isDisconnectingGoogle={app.isDisconnectingGoogle}
+              googleActionError={app.googleActionError}
+              onRefresh={app.refreshPermissions}
+              onRefreshToolPolicy={app.retryToolPolicy}
+              onGrantTrust={app.grantTrust}
+              onRevokeTrust={app.revokeTrust}
+              onDisconnectGoogle={app.disconnectGoogle}
+              onOpenGoogle={app.showGoogle}
+            />
+          ) : isSettings ? (
+            <SettingsPage
+              key={`${app.settingsPreferences.default_view}-${
+                app.settingsPreferences.compact_mode ? 'compact' : 'comfortable'
+              }-${JSON.stringify(app.styleNotes)}`}
+              mode={app.mode}
+              settingsSupported={app.settingsSupported}
+              preferences={app.settingsPreferences}
+              status={app.settingsStatus}
+              error={app.settingsError}
+              preferencesBusy={app.preferencesBusy}
+              preferencesError={app.preferencesError}
+              styleNotes={app.styleNotes}
+              styleNotesBusy={app.styleNotesBusy}
+              styleNotesError={app.styleNotesError}
+              checklist={app.checklist}
+              checklistBusy={app.checklistBusy}
+              checklistError={app.checklistError}
+              searchCache={app.searchCache}
+              isClearingSearchCache={app.isClearingSearchCache}
+              maintenanceError={app.maintenanceError}
+              maintenanceNotice={app.maintenanceNotice}
+              devices={app.devices}
+              devicesStatus={app.devicesStatus}
+              devicesError={app.devicesError}
+              devicesActionError={app.devicesActionError}
+              deviceBusyId={app.deviceBusyId}
+              isRevokingOtherDevices={app.isRevokingOtherDevices}
+              models={app.intelligence?.registry.models ?? []}
+              providerTestStates={app.providerTestStates}
+              googleConnected={
+                app.googleStatusInfo?.connected ??
+                app.permissions?.google.connected ??
+                false
+              }
+              onRefresh={app.refreshSettings}
+              onRefreshDevices={() => {
+                void app.refreshDevices();
+              }}
+              onSavePreferences={app.savePreferences}
+              onSaveStyleNotes={app.saveStyleNotes}
+              onDismissChecklist={app.dismissChecklist}
+              onRestoreChecklist={app.restoreChecklist}
+              onClearSearchCache={app.clearSearchCache}
+              onRenameDevice={app.renameDevice}
+              onRevokeDevice={app.revokeDevice}
+              onRevokeOtherDevices={app.revokeOtherDevices}
+              onTestProvider={app.runProviderTestFromSettings}
+              onOpenGoogle={app.showGoogle}
+              onOpenPermissions={app.showPermissions}
+              onOpenIntelligence={app.showIntelligence}
+              onClearMaintenanceNotice={app.clearMaintenanceNotice}
             />
           ) : isGoogle ? (
             <GooglePage
@@ -673,7 +870,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
               voice={voiceProps}
               toolsEnabled={app.toolsEnabled}
               onToggleTools={app.toggleToolsEnabled}
-              toolApprovals={app.toolApprovals}
+              toolApprovals={conversationApprovals(
+                app.toolApprovals,
+                app.messages,
+                app.activeConversationId,
+              )}
               approvalBusyId={app.approvalBusyId}
               approvalActionError={app.approvalActionError}
               onApproveApproval={(approvalId) => {
@@ -688,6 +889,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onExpireApproval={(approvalId) => {
                 void app.expireToolApproval(approvalId);
               }}
+              draft={app.composerDraft}
+              onDraftChange={app.updateComposerDraft}
+              initialScrollTop={app.restoredScrollTop}
+              onScrollOffset={app.saveScrollOffset}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -696,6 +901,22 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onRetryChat={app.retryChatMessage}
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
+              onNavigate={navigateSmartInput}
+              onLoadMessageContext={
+                typeof api.getMessageContext === 'function' &&
+                app.activeConversationId
+                  ? (messageId) =>
+                      app.getMessageContext(app.activeConversationId!, messageId)
+                  : undefined
+              }
+              pendingImages={app.pendingImages}
+              onAddImages={(files) => {
+                void app.addImages(files);
+              }}
+              onRemoveImage={app.removePendingImage}
+              imageError={app.imageError}
+              imageHint={app.imageHint}
+              imageBusy={app.isPreparingImages}
             />
           ) : (
             <ChatLanding
@@ -709,7 +930,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               voice={voiceProps}
               toolsEnabled={app.toolsEnabled}
               onToggleTools={app.toggleToolsEnabled}
-              toolApprovals={app.toolApprovals}
+              toolApprovals={[]}
               approvalBusyId={app.approvalBusyId}
               approvalActionError={app.approvalActionError}
               onApproveApproval={(approvalId) => {
@@ -725,6 +946,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 void app.expireToolApproval(approvalId);
               }}
               focusSignal={app.focusComposerNonce}
+              draft={app.composerDraft}
+              onDraftChange={app.updateComposerDraft}
               onSend={(content) => {
                 void app.sendMessage(content);
               }}
@@ -732,6 +955,15 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onRetryChat={app.retryChatMessage}
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
+              onNavigate={navigateSmartInput}
+              pendingImages={app.pendingImages}
+              onAddImages={(files) => {
+                void app.addImages(files);
+              }}
+              onRemoveImage={app.removePendingImage}
+              imageError={app.imageError}
+              imageHint={app.imageHint}
+              imageBusy={app.isPreparingImages}
             />
           )}
           </Suspense>
@@ -745,15 +977,47 @@ export function App({ api, apiBaseUrl }: AppProps) {
           onShowResearch={app.showResearch}
           onShowFiles={app.showFiles}
           onShowGoogle={app.showGoogle}
+          onShowWorkspace={app.showWorkspace}
           onShowMemory={app.showMemory}
           onShowIntelligence={app.showIntelligence}
           onShowSystem={app.showSystem}
+          onShowPermissions={app.showPermissions}
+          onShowSettings={app.showSettings}
         />
 
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {app.announcement}
         </div>
       </div>
+
+      <ActivityToast
+        entry={app.activityToast}
+        busy={app.isUndoingActivity}
+        error={app.activityActionError}
+        onUndo={() => {
+          void app.undoActivity();
+        }}
+        onDismiss={app.dismissActivityToast}
+      />
+
+      {app.notificationsSupported && (
+        <NotificationPanel
+          open={app.notificationsOpen}
+          notifications={app.notifications}
+          status={app.notificationsStatus}
+          error={app.notificationsError}
+          unreadCount={app.unreadCount}
+          busyId={app.notificationBusyId}
+          isMarkingAll={app.isMarkingAllNotificationsRead}
+          actionError={app.notificationActionError}
+          onClose={app.closeNotifications}
+          onRefresh={app.refreshNotifications}
+          onMarkRead={app.markNotificationRead}
+          onDismiss={app.dismissNotification}
+          onMarkAllRead={app.markAllNotificationsRead}
+          onAction={app.handleNotificationAction}
+        />
+      )}
 
       {paletteOpen && (
       <CommandPalette
@@ -782,6 +1046,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
             case 'google':
               app.showGoogle();
               break;
+            case 'workspace':
+              app.showWorkspace();
+              break;
             case 'memory':
               app.showMemory();
               break;
@@ -790,6 +1057,12 @@ export function App({ api, apiBaseUrl }: AppProps) {
               break;
             case 'system':
               app.showSystem();
+              break;
+            case 'permissions':
+              app.showPermissions();
+              break;
+            case 'settings':
+              app.showSettings();
               break;
           }
         }}

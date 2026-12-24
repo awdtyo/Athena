@@ -131,7 +131,8 @@ class Settings(BaseSettings):
 
     session_cookie_name: str = "athena_session"
     session_cookie_secure: bool = False
-    session_ttl_hours: int = Field(default=168, ge=1, le=720)
+    session_ttl_days: int | None = Field(default=None, ge=1, le=90)
+    session_ttl_hours: int = Field(default=720, ge=1, le=2160)
     auth_password_hash: SecretStr | None = None
 
     llm_provider: Literal["groq"] = "groq"
@@ -193,6 +194,10 @@ class Settings(BaseSettings):
 
     scheduler_enabled: bool = True
     scheduler_interval_seconds: int = Field(default=15, ge=1, le=3600)
+    chat_max_concurrent_generations: int = Field(default=2, ge=1, le=20)
+    chat_generation_timeout_seconds: float = Field(
+        default=600.0, ge=1.0, le=3600.0
+    )
 
     search_provider: Literal["tavily", "brave"] = "tavily"
     search_provider_order: str = "tavily,exa,searxng"
@@ -265,6 +270,11 @@ class Settings(BaseSettings):
 
     tool_approval_ttl_seconds: int = Field(default=600, ge=30, le=3600)
 
+    # Phase 6: bounded undo window for Athena-initiated actions and the
+    # consecutive-approval threshold before offering a local trust rule.
+    activity_undo_seconds: int = Field(default=10, ge=1, le=120)
+    trust_approval_threshold: int = Field(default=10, ge=2, le=100)
+
     # Google account integration (Phase 7). Disabled by default so a fresh
     # install never contacts Google until the user configures an OAuth client.
     google_enabled: bool = False
@@ -285,6 +295,37 @@ class Settings(BaseSettings):
     )
     google_allow_drive_delete: bool = False
     google_ui_url: str | None = None
+
+    # Phase 4: capture inbox, ephemeral image input and proactive briefs.
+    capture_gmail_enabled: bool = False
+    capture_drive_enabled: bool = False
+    capture_poll_interval_seconds: int = Field(default=300, ge=30, le=86400)
+    capture_min_poll_interval_seconds: int = Field(default=30, ge=0, le=3600)
+    capture_max_items_per_poll: int = Field(default=5, ge=1, le=25)
+    capture_gmail_label: str = "athena"
+    capture_drive_folder: str = "Athena Inbox"
+    image_max_bytes: int = Field(
+        default=5 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024
+    )
+    image_max_count: int = Field(default=3, ge=1, le=6)
+    image_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    briefing_enabled: bool = True
+    briefing_calendar_minutes: int = Field(default=15, ge=1, le=240)
+    briefing_evening_hour: int = Field(default=18, ge=0, le=23)
+    briefing_horizon_hours: int = Field(default=48, ge=1, le=720)
+
+    # Phase 5: in-app notification center and opt-in Telegram channel.
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: str | None = None
+    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_poll_timeout_seconds: float = Field(default=25.0, ge=0.0, le=60.0)
+    telegram_request_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    notify_include_details: bool = False
+    notify_dedupe_minutes: int = Field(default=30, ge=0, le=1440)
+    notify_quiet_start_hour: int = Field(default=22, ge=0, le=23)
+    notify_quiet_end_hour: int = Field(default=7, ge=0, le=23)
+    notify_digest_hour: int = Field(default=9, ge=0, le=23)
+    google_expiry_warning_days: int = Field(default=6, ge=1, le=60)
 
     # Phase 8: monitoring, storage mount safety, logging limits and backups.
     storage_mount_path: Path | None = Path("/mnt/seafile")
@@ -679,6 +720,16 @@ class Settings(BaseSettings):
         return [item.strip() for item in self.allowed_hosts.split(",") if item.strip()]
 
     @property
+    def effective_session_ttl_hours(self) -> int:
+        if self.session_ttl_days is not None:
+            return self.session_ttl_days * 24
+        return self.session_ttl_hours
+
+    @property
+    def effective_session_ttl_seconds(self) -> int:
+        return self.effective_session_ttl_hours * 3600
+
+    @property
     def allowed_origin_list(self) -> list[str]:
         return [
             item.strip().rstrip("/")
@@ -837,6 +888,7 @@ class Settings(BaseSettings):
             self.exa_api_key,
             self.brave_search_api_key,
             self.google_client_secret,
+            self.telegram_bot_token,
         ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()

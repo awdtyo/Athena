@@ -120,6 +120,7 @@ class GoogleOAuth:
         audit: AuditCallback,
         transport: httpx.BaseTransport | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        on_reauth_required: Callable[[], None] | None = None,
     ) -> None:
         self.settings = settings
         self.token_store = token_store
@@ -128,6 +129,19 @@ class GoogleOAuth:
         self.transport = transport
         self._now_fn = now_fn
         self._refresh_lock = threading.Lock()
+        self._on_reauth_required = on_reauth_required
+
+    def _notify_reauth_required(self) -> None:
+        callback = self._on_reauth_required
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as exc:
+            logger.error(
+                "google_reauth_callback_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
 
     def _now(self) -> datetime:
         if self._now_fn is not None:
@@ -505,6 +519,7 @@ class GoogleOAuth:
                 self._audit_event(
                     "token_refresh", "failure", error_code="no_refresh_token"
                 )
+                self._notify_reauth_required()
                 raise GoogleReauthRequiredError()
             client_id = self.settings.google_client_id_value
             client_secret = self.settings.google_client_secret_value
@@ -547,6 +562,7 @@ class GoogleOAuth:
                         error_code="reauth_required",
                         metadata={"reason": error_code},
                     )
+                    self._notify_reauth_required()
                     raise GoogleReauthRequiredError()
                 if error_code == "invalid_client":
                     self._audit_event(

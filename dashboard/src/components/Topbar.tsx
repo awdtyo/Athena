@@ -6,7 +6,7 @@ import type {
 } from '../api/types';
 import type { ConnectionStatus } from '../hooks/useAthenaApp';
 import type { ResolvedTheme } from '../hooks/useTheme';
-import { MenuIcon, SearchIcon } from './Icons';
+import { BellIcon, MenuIcon, SearchIcon } from './Icons';
 import {
   ProviderBadge,
   RoutingBadge,
@@ -29,6 +29,10 @@ interface TopbarProps {
   onOpenSidebar: () => void;
   onOpenPalette: () => void;
   onToggleTheme: () => void;
+  notificationsSupported: boolean;
+  notificationsOpen: boolean;
+  unreadCount: number;
+  onToggleNotifications: () => void;
 }
 
 export function Topbar({
@@ -46,6 +50,10 @@ export function Topbar({
   onOpenSidebar,
   onOpenPalette,
   onToggleTheme,
+  notificationsSupported,
+  notificationsOpen,
+  unreadCount,
+  onToggleNotifications,
 }: TopbarProps) {
   return (
     <header className="topbar">
@@ -82,6 +90,30 @@ export function Topbar({
         />
         <ProviderBadge mode={mode} status={connectionStatus} readiness={readiness} />
         <div className="topbar-actions">
+          {notificationsSupported && (
+            <button
+              type="button"
+              className={`icon-button topbar-notifications ${
+                notificationsOpen ? 'is-active' : ''
+              }`}
+              onClick={onToggleNotifications}
+              aria-label="Notifications"
+              aria-controls="notification-panel"
+              aria-expanded={notificationsOpen}
+              title={
+                unreadCount > 0
+                  ? `Notifications (${unreadCount} unread)`
+                  : 'Notifications'
+              }
+            >
+              <BellIcon size={17} />
+              {unreadCount > 0 && (
+                <span className="notification-badge" aria-hidden="true">
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             className="icon-button topbar-search"

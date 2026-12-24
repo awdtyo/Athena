@@ -23,7 +23,7 @@ TASK_CATEGORIES: tuple[str, ...] = (
     "summarization",
     "tool_action_planning",
 )
-ALLOWED_CAPABILITIES = frozenset({"text", "streaming", "tool_calling"})
+ALLOWED_CAPABILITIES = frozenset({"text", "streaming", "tool_calling", "vision"})
 ALLOWED_REQUEST_PARAMS: dict[str, set[str]] = {
     "reasoning_effort": {"low", "medium", "high"},
 }

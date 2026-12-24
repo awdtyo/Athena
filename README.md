@@ -7,10 +7,14 @@ Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in 
 
 ## Features
 
-- **Streaming chat with configurable routing** — OpenAI-compatible provider adapters, a non-secret model registry restricted to free-tier models, automatic fallback with retryable/non-retryable handling, manual model selection, per-conversation overrides and one-request temporary overrides. Groq is the enabled free default; Google Gemini is optional and disabled by default.
+- **Resilient streaming chat with configurable routing** — OpenAI-compatible provider adapters, a non-secret model registry restricted to free-tier models, automatic fallback with retryable/non-retryable handling, manual model selection, per-conversation overrides and one-request temporary overrides, plus durable generations that reattach after a reload, server-side drafts/handoff state, idempotent sends, concurrency/time bounds and a transparent routing reason. Groq is the enabled free default; Google Gemini is optional and disabled by default.
+- **Devices, smart input and personalization** — named sessions with sliding expiry and device list/rename/revoke (including revoke-other-devices), slash commands and @mentions, plain-language task/reminder confirmation cards, next-step chips, clarifying-question blocks, concise defaults and persistent style notes, automatic heuristic routing with a why-this-route reason, and a last-answer context drawer.
+- **Spaces, capture, photos and briefs** — named spaces for conversations and memories with optional instructions, opt-in read-only Gmail/Drive capture inbox (no auto-accept), ephemeral JPEG/PNG photo input for vision-capable routes, and proactive briefs for calendar events and task deadlines.
+- **Notifications and trust controls** — in-app notification center with actions, quiet hours, dedupe and a daily digest, plus optional long-polling Telegram delivery with generic text by default; a Permissions page (booleans/names only), progressive trust for eligible local tools only, an activity feed with bounded undo, and a why-this-answer panel that stores references rather than content.
+- **In-app settings and maintenance** — default view, compact mode, style notes, a first-run checklist derived from real state, device management, rate-limited provider connectivity tests that never return generated text, Google reconnect link and search-cache maintenance. Secrets stay in `.env` and cannot be read or edited in-app.
 - **Long-term memory** — SQLite + FTS5 memory store with categories, provenance, correction history, supersession, bounded prompt injection, export and secret-like content rejection. Memories are only created on explicit user intent or user actions, never silently by the model.
 - **Push-to-talk voice** — explicit browser microphone capture, cloud STT (Groq Whisper), and browser `speechSynthesis` TTS by default with optional Groq Orpheus TTS. The same conversation engine handles text and voice; no background listening and no audio persistence.
-- **Tasks, reminders and briefings** — persisted task CRUD/search, timezone-aware reminders with at-most-once delivery recovery across restarts, and deterministic daily/weekly briefings.
+- **Tasks, reminders and briefings** — persisted task CRUD/search, timezone-aware reminders with at-most-once delivery recovery across restarts, deterministic daily/weekly briefings, and proactive deadline/calendar notification briefs.
 - **Source-linked web research** — free/zero-cost search chain (Tavily, Exa, self-hosted SearXNG, optional Brave) with fallback, caching, daily/monthly budgets and usage reporting; SSRF-safe page fetching/extraction; locally stored sources; mode-based research asks (`quick`/`standard`/`deep`) that plan queries, read pages concurrently, check gaps and stream cited answers; persisted run history that can be reopened from the dashboard; chat `web_research` tool; and synthesis that uses only successfully fetched sources with validated `[S#]` citations.
 - **Allowlisted file intelligence** — read-only access inside explicitly configured roots for text, Markdown, CSV/TSV, PDF, DOCX, XLSX and PPTX files, with local search, table analysis, local extractive summaries and consent-gated external summaries.
 - **Tool approval registry** — typed tools with Free / Approval / Blocked safety tiers enforced before execution. Approval tools are excluded from the model's executable tool list and require exact-argument approval; blocked tools such as shell commands can never execute.
@@ -22,12 +26,12 @@ Athena is private by default: the backend binds to `127.0.0.1`, secrets stay in 
 
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
-| Dashboard | React 19, TypeScript, Vite | Chat, voice, tasks, research, files, memory, Google, routing and system monitoring UI |
+| Dashboard | React 19, TypeScript, Vite | Chat, voice, Today, Tasks, Research, Files, Memory, Google, Workspace, Permissions, Settings, Intelligence and System UI, notifications, command palette and PWA shell |
 | Backend | Python 3.11+, FastAPI, Pydantic, httpx | Authentication, conversation engine, routing, memory, tools, integrations, monitoring and backup helpers |
 | Persistence | SQLite (WAL, versioned migrations) | Conversations, messages, memories, tasks, reminders, research sources and runs, processed documents, approvals, sessions, Google audit and app settings |
 | Deployment | systemd templates, Tailscale Serve (optional) | Unprivileged Pi service, mount-ready startup, log/disk protection and private HTTPS access for your own devices |
 
-Provider, Google, speech and search credentials live only in the backend environment or protected credential files. The dashboard never holds API keys, OAuth secrets or session secrets in browser storage.
+Provider, Google, speech, search and Telegram credentials live only in the backend environment or protected credential files. The dashboard never holds API keys, OAuth secrets or session secrets in browser storage; the only browser storage key it keeps is `athena.theme` for the theme.
 
 ## Quick start
 
@@ -91,13 +95,18 @@ Copy `.env.example` to `.env` and fill in local values. `.env` is gitignored; ne
 
 Key configuration areas:
 
-- **Core:** `ATHENA_HOST`, `ATHENA_PORT`, `ATHENA_ALLOWED_HOSTS`, `ATHENA_ALLOWED_ORIGINS`, `ATHENA_SESSION_COOKIE_SECURE`, `ATHENA_AUTH_PASSWORD_HASH`
-- **Providers and routing:** `ATHENA_GROQ_API_KEY`, optional `ATHENA_GEMINI_API_KEY`, `ATHENA_MODELS_CONFIG_FILE`, routing attempts/cooldown
+- **Core and sessions:** `ATHENA_HOST`, `ATHENA_PORT`, `ATHENA_ALLOWED_HOSTS`, `ATHENA_ALLOWED_ORIGINS`, `ATHENA_SESSION_COOKIE_SECURE`, `ATHENA_AUTH_PASSWORD_HASH`, `ATHENA_SESSION_TTL_DAYS` / legacy `ATHENA_SESSION_TTL_HOURS`
+- **Providers, routing and chat resilience:** `ATHENA_GROQ_API_KEY`, optional `ATHENA_GEMINI_API_KEY`, `ATHENA_MODELS_CONFIG_FILE`, routing attempts/cooldown, `ATHENA_CHAT_MAX_CONCURRENT_GENERATIONS`, `ATHENA_CHAT_GENERATION_TIMEOUT_SECONDS`, `ATHENA_CHAT_TOOLS_ENABLED`, `ATHENA_VOICE_CHAT_TOOLS_ENABLED`, `ATHENA_TOOL_POLICY_FILE`
 - **Voice:** `ATHENA_VOICE_ENABLED`, STT/TTS provider settings, upload/session/recording bounds
 - **Memory/identity:** `config/identity.yaml`, memory bounds and search score
 - **Research/files:** search provider keys/order, monthly budgets, caches, research mode limits, `ATHENA_FILE_ALLOWED_ROOTS` (empty disables file access), parser and consent bounds
-- **Google:** `ATHENA_GOOGLE_ENABLED=false` by default, client credentials, read-service and write-feature opt-ins, consent and token-file settings
+- **Google:** `ATHENA_GOOGLE_ENABLED=false` by default, client credentials, read-service and write-feature opt-ins, consent, token-file and expiry-warning settings
+- **Spaces/capture/briefs:** `ATHENA_CAPTURE_*` opt-in capture and polling bounds, `ATHENA_IMAGE_*` ephemeral photo limits, `ATHENA_BRIEFING_*` proactive brief settings
+- **Notifications:** in-app center defaults plus `ATHENA_TELEGRAM_BOT_TOKEN`, `ATHENA_TELEGRAM_CHAT_ID`, `ATHENA_TELEGRAM_*` polling timeouts and `ATHENA_NOTIFY_*` privacy/quiet-hours/dedupe/digest settings
+- **Trust/control:** `ATHENA_ACTIVITY_UNDO_SECONDS`, `ATHENA_TRUST_APPROVAL_THRESHOLD`
 - **Monitoring/reliability:** storage mount path and guard, backup directory/freshness, disk thresholds, log rotation limits, service name and stale threshold
+
+`.env.example` lists every backend setting with safe defaults and blank secrets. The UX guide explains the new features and optional Telegram/capture setup in `docs/ux-guide.md`.
 
 See `backend/README.md` for the complete setting reference, provider verification notes and API summary. See `docs/searxng-pi.md` for search provider order, budgets, SearXNG setup on the Pi, the research pipeline/SSE events and the chat `web_research` tool.
 
@@ -199,11 +208,15 @@ See `docs/wake-word-evaluation.md` for the openWakeWord/alternative comparison, 
 
 ## Testing
 
-Backend offline suite:
+Backend offline suite and end-to-end UX/leakage/bundle gate:
 
 ```bash
 .venv/bin/python -m pytest backend/tests -q
+.venv/bin/python scripts/verify_ux_e2e.py --skip-suites   # E2E flow + built-bundle scan
+.venv/bin/python scripts/verify_ux_e2e.py                 # full gate incl. backend + dashboard suites
 ```
+
+The end-to-end script uses a temporary database and synthetic provider, exercises login/devices, chat, style notes, settings, spaces, capture/briefing views, notifications, activity undo, permissions, tool policy, intelligence and Google audit, then scans logs, notifications, activity/audit responses and the built dashboard for secrets, message bodies or external requests. It never prints the synthetic sentinel values.
 
 Search configuration check (prints key-presence booleans, never secrets; add `--probe` for one live query):
 
@@ -211,7 +224,7 @@ Search configuration check (prints key-presence booleans, never secrets; add `--
 .venv/bin/python scripts/check_search.py
 ```
 
-Dashboard checks:
+Dashboard checks (Node `^20.19.0` or `>=22.12.0`; Node 22+ recommended for Vitest):
 
 ```bash
 cd dashboard
@@ -228,13 +241,15 @@ npm run build
 | `backend/` | FastAPI app, routes, services, adapters, monitoring/backup/mount-guard/wake-word modules and tests |
 | `dashboard/` | Canonical React + TypeScript dashboard |
 | `config/` | Non-secret identity and model registry configuration |
-| `scripts/` | Password hashing and SQLite backup/restore scripts |
+| `scripts/` | Password hashing, SQLite backup/restore and UX end-to-end verification scripts |
 | `deploy/` | systemd unit templates for manual Pi deployment |
 | `docs/` | Deployment, Google OAuth setup, wake-word evaluation and development layout |
 | `data/`, `logs/`, `backups/` | Local runtime data/logs/backups; contents are gitignored |
 
 ## Documentation
 
+- `docs/ux-guide.md` — UX feature overview, privacy defaults, new env vars, manual device checks and Pi deploy/restart commands
+- `docs/ux-progress.md` and `docs/ux-decisions.md` — phase-by-phase UX implementation record and decisions
 - `docs/pi-deployment.md` — manual Pi deployment, mount guard, logging/disk protection, monitoring, backups and safe shutdown
 - `docs/wake-word-evaluation.md` — wake-word candidate evaluation, limitations and deferred extension point
 - `docs/google-oauth-setup.md` — Google Cloud OAuth setup, scopes and privacy notes
@@ -246,7 +261,9 @@ npm run build
 
 ## Current limitations
 
-- Onboarding, full profile/settings, Telegram, GitHub and computer-control interfaces are not implemented.
+- Onboarding wizards, user profiles, GitHub and computer-control interfaces are not implemented. Settings, device management, spaces, capture inbox, briefings, notifications (in-app + opt-in Telegram) and trust controls are implemented in-app.
+- Web Push is not implemented; use the in-app notification center or opt-in Telegram long polling. Android install/share-target, real Telegram delivery and notification interactions need manual device verification (see `docs/ux-guide.md`).
+- Vision routing exists, but no enabled model declares `vision` by default; photo input shows an enable hint until one does.
 - Wake-word runtime is deferred; there is no background microphone listener.
 - Google write features are disabled by default and require explicit configuration and approval.
 - No local large-model inference is planned for the target hardware; inference uses verified free-tier cloud providers unless a paid option is explicitly approved.

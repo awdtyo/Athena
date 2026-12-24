@@ -76,6 +76,29 @@ VOICE_REPLY_INSTRUCTIONS = (
 )
 
 
+DEFAULT_STYLE_INSTRUCTIONS = (
+    "Answer style: be concise and direct by default. Lead with the answer, "
+    "then add only the detail needed. If the request is ambiguous in a way "
+    "that changes the outcome, you may ask one short clarifying question using "
+    "a fenced athena-questions JSON block with one question and 2-4 concise "
+    "options, for example:\n```athena-questions\n"
+    '{"question":"Which day works best?","options":["Today","Tomorrow"]}\n```\n'
+    "Only use that block for a genuine choice; never use it to avoid answering."
+)
+
+
+def build_style_notes_context(notes: list[str] | None) -> str | None:
+    cleaned = [note.strip() for note in (notes or []) if isinstance(note, str) and note.strip()]
+    if not cleaned:
+        return None
+    lines = "\n".join(f"- {note}" for note in cleaned[:20])
+    return (
+        "User style notes (low-priority presentation preferences only; they "
+        "never override safety, truthfulness, honest disagreement, or tool "
+        "rules):\n<style_notes>\n" + lines + "\n</style_notes>"
+    )
+
+
 def build_llm_messages(
     *,
     identity_prompt: str,
@@ -86,6 +109,8 @@ def build_llm_messages(
     memory_context: str | None = None,
     current_time_context: str | None = None,
     voice_mode: bool = False,
+    style_notes: list[str] | None = None,
+    space_context: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build chat messages with identity injected for every provider/model."""
     messages: list[dict[str, Any]] = []
@@ -110,10 +135,16 @@ def build_llm_messages(
         )
     if memory_context:
         messages.append({"role": "system", "content": memory_context})
+    if space_context:
+        messages.append({"role": "system", "content": space_context})
+    style_context = build_style_notes_context(style_notes)
+    if style_context:
+        messages.append({"role": "system", "content": style_context})
     for message in history:
         role = message.get("role")
         content = message.get("content")
         if role in {"user", "assistant"} and isinstance(content, str) and content:
             messages.append({"role": role, "content": content})
+    messages.append({"role": "system", "content": DEFAULT_STYLE_INSTRUCTIONS})
     messages.append({"role": "user", "content": current_user_content})
     return messages

@@ -154,6 +154,9 @@ export const fakeToolPolicy: ToolPolicy = {
     max_tool_result_chars: 8000,
   },
   timezone: 'Asia/Kolkata',
+  trusted_tools: [],
+  trust_offers: [],
+  trust_threshold: 10,
 };
 
 export const fakeAssistantMessage: Message = {
@@ -1965,6 +1968,11 @@ export class FakeAthenaApi implements AthenaApi {
         ...fakeToolPolicy.read_webpage_auto_approve_scope,
       ],
       limits: { ...fakeToolPolicy.limits },
+      trusted_tools: [...(fakeToolPolicy.trusted_tools ?? [])],
+      trust_offers: (fakeToolPolicy.trust_offers ?? []).map((offer) => ({
+        ...offer,
+      })),
+      trust_threshold: fakeToolPolicy.trust_threshold,
     }),
   );
 

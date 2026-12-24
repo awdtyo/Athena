@@ -49,6 +49,7 @@ class RoutePlan:
     mode: str
     task_category: str
     targets: tuple[RouteTarget, ...]
+    route_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,10 +60,14 @@ class FailureInfo:
     internal: bool = False
 
 
-def required_capabilities(task_category: str) -> set[str]:
+def required_capabilities(
+    task_category: str, *, requires_vision: bool = False
+) -> set[str]:
     required = {"text", "streaming"}
     if task_category == "tool_action_planning":
         required.add("tool_calling")
+    if requires_vision:
+        required.add("vision")
     return required
 
 
@@ -291,6 +296,7 @@ class ModelRouter:
         *,
         task_category: str | None = None,
         check_cooldown: bool = True,
+        requires_vision: bool = False,
     ) -> tuple[bool, str | None]:
         registry = self._require_registry()
         model = registry.get_model(model_key)
@@ -309,11 +315,28 @@ class ModelRouter:
         if task_category is not None:
             if task_category not in model.tasks:
                 return False, "task_not_supported"
-            if not required_capabilities(task_category) <= set(
-                model.capabilities
-            ):
+            if not required_capabilities(
+                task_category, requires_vision=requires_vision
+            ) <= set(model.capabilities):
                 return False, "missing_capability"
+        elif requires_vision and "vision" not in model.capabilities:
+            return False, "missing_capability"
         return True, None
+
+    def vision_availability(self) -> tuple[bool, str | None, str | None]:
+        """Return whether any enabled, configured model declares vision."""
+        from backend.app.images import vision_hint
+
+        registry = self.registry
+        if registry is None:
+            return False, None, vision_hint()
+        for model in registry.models:
+            if "vision" not in model.capabilities:
+                continue
+            available, _reason = self.availability(model.key)
+            if available:
+                return True, model.key, None
+        return False, None, vision_hint()
 
     def _validate_explicit_model(
         self,
@@ -321,6 +344,7 @@ class ModelRouter:
         *,
         task_category: str | None = None,
         check_cooldown: bool = True,
+        requires_vision: bool = False,
     ) -> ModelDefinition:
         registry = self._require_registry()
         key = model_key.strip() if isinstance(model_key, str) else ""
@@ -337,6 +361,7 @@ class ModelRouter:
             key,
             task_category=task_category,
             check_cooldown=check_cooldown,
+            requires_vision=requires_vision,
         )
         if not available:
             raise APIError(
@@ -368,12 +393,14 @@ class ModelRouter:
         *,
         route_mode: str,
         task_category: str,
+        route_reason: str | None = None,
     ) -> RoutePlan:
         registry = self._require_registry()
         return RoutePlan(
             mode=route_mode,
             task_category=task_category,
             targets=(self._make_target(registry, model),),
+            route_reason=route_reason,
         )
 
     def plan_request(
@@ -382,6 +409,8 @@ class ModelRouter:
         task_category: str,
         temporary_model_key: str | None,
         conversation_override_key: str | None,
+        route_reason: str | None = None,
+        requires_vision: bool = False,
     ) -> RoutePlan:
         registry = self._require_registry()
         if task_category not in TASK_CATEGORIES:
@@ -391,21 +420,27 @@ class ModelRouter:
 
         if temporary_model_key is not None:
             model = self._validate_explicit_model(
-                temporary_model_key, task_category=task_category
+                temporary_model_key,
+                task_category=task_category,
+                requires_vision=requires_vision,
             )
             return self._explicit_plan(
                 model,
                 route_mode="temporary_override",
                 task_category=task_category,
+                route_reason=route_reason,
             )
         if conversation_override_key is not None:
             model = self._validate_explicit_model(
-                conversation_override_key, task_category=task_category
+                conversation_override_key,
+                task_category=task_category,
+                requires_vision=requires_vision,
             )
             return self._explicit_plan(
                 model,
                 route_mode="conversation_override",
                 task_category=task_category,
+                route_reason=route_reason,
             )
 
         mode_record = self.routing_repo.get_mode()
@@ -418,10 +453,15 @@ class ModelRouter:
                     "No manual model is configured.",
                 )
             model = self._validate_explicit_model(
-                str(manual_key), task_category=task_category
+                str(manual_key),
+                task_category=task_category,
+                requires_vision=requires_vision,
             )
             return self._explicit_plan(
-                model, route_mode="manual", task_category=task_category
+                model,
+                route_mode="manual",
+                task_category=task_category,
+                route_reason=route_reason,
             )
 
         custom_keys = self.routing_repo.get_task_route(task_category)
@@ -467,7 +507,9 @@ class ModelRouter:
         targets: list[RouteTarget] = []
         for model in models_in_order:
             available, _ = self.availability(
-                model.key, task_category=task_category
+                model.key,
+                task_category=task_category,
+                requires_vision=requires_vision,
             )
             if available:
                 targets.append(self._make_target(registry, model))
@@ -481,6 +523,7 @@ class ModelRouter:
             mode="auto",
             task_category=task_category,
             targets=tuple(targets),
+            route_reason=route_reason,
         )
 
     def record_target_success(

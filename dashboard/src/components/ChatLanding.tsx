@@ -5,7 +5,9 @@ import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
+import type { PendingImageAttachment } from '../lib/imageAttach';
 import { LANDING_COPY } from '../lib/copy';
+import type { SmartInputTarget } from '../lib/smartInput';
 import {
   VoiceMicButton,
   VoiceStatus,
@@ -53,11 +55,20 @@ interface ChatLandingProps {
   onExecuteApproval: (approvalId: string) => void;
   onExpireApproval: (approvalId: string) => void;
   focusSignal: number;
+  draft: string;
+  onDraftChange: (value: string) => void;
   onSend: (content: string) => void;
   onStop: () => void;
   onRetryChat: () => void;
   onReloadChat: () => void;
   onDismissChatError: () => void;
+  onNavigate?: (target: SmartInputTarget) => void;
+  pendingImages?: PendingImageAttachment[];
+  onAddImages?: (files: File[]) => void;
+  onRemoveImage?: (id: string) => void;
+  imageError?: string | null;
+  imageHint?: string | null;
+  imageBusy?: boolean;
 }
 
 export function ChatLanding({
@@ -79,23 +90,31 @@ export function ChatLanding({
   onExecuteApproval,
   onExpireApproval,
   focusSignal,
+  draft,
+  onDraftChange,
   onSend,
   onStop,
   onRetryChat,
   onReloadChat,
   onDismissChatError,
+  onNavigate,
+  pendingImages,
+  onAddImages,
+  onRemoveImage,
+  imageError,
+  imageHint,
+  imageBusy,
 }: ChatLandingProps) {
-  const [draft, setDraft] = useState('');
   const [starterFocus, setStarterFocus] = useState(0);
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
 
   const handleSend = (content: string) => {
-    setDraft('');
+    onDraftChange('');
     onSend(content);
   };
 
   const chooseStarter = (prompt: string) => {
-    setDraft(prompt);
+    onDraftChange(prompt);
     setStarterFocus((nonce) => nonce + 1);
   };
 
@@ -134,7 +153,7 @@ export function ChatLanding({
           <Composer
             variant="hero"
             value={draft}
-            onChange={setDraft}
+            onChange={onDraftChange}
             onSubmit={handleSend}
             onStop={onStop}
             isStreaming={isStreaming}
@@ -151,6 +170,13 @@ export function ChatLanding({
             selectedModelKey={routing.temporaryModelKey}
             onSelectModel={routing.onSelectTemporaryModel}
             modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
+            onNavigate={onNavigate}
+            pendingImages={pendingImages}
+            onAddImages={onAddImages}
+            onRemoveImage={onRemoveImage}
+            imageError={imageError}
+            imageHint={imageHint}
+            imageBusy={imageBusy}
           />
         </div>
 

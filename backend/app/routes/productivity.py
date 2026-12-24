@@ -26,6 +26,10 @@ def _service(request: Request) -> Any:
     return request.app.state.productivity
 
 
+def _activity(request: Request) -> Any:
+    return getattr(request.app.state, "activity", None)
+
+
 def _translate(
     exc: Exception, *, not_found_code: str = "productivity_not_found"
 ) -> APIError:
@@ -77,6 +81,12 @@ def create_task(
         )
     except ProductivityValidationError as exc:
         raise _translate(exc) from exc
+    activity = _activity(request)
+    if activity is not None:
+        try:
+            activity.record_task_created(task)
+        except Exception:
+            pass
     return {"task": task}
 
 
@@ -101,12 +111,23 @@ def update_task(
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
     changes = payload.model_dump(exclude_unset=True)
+    service = _service(request)
     try:
-        task = _service(request).update_task(task_id, changes)
+        previous = service.get_task(task_id)
+    except ProductivityNotFoundError:
+        previous = None
+    try:
+        task = service.update_task(task_id, changes)
     except ProductivityNotFoundError as exc:
         raise _translate(exc, not_found_code="task_not_found") from exc
     except (ProductivityValidationError, ProductivityRuleError) as exc:
         raise _translate(exc) from exc
+    activity = _activity(request)
+    if activity is not None and previous is not None:
+        try:
+            activity.record_task_changed("updated", previous, task)
+        except Exception:
+            pass
     return {"task": task}
 
 
@@ -116,12 +137,23 @@ def complete_task(
     request: Request,
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
+    service = _service(request)
     try:
-        task = _service(request).complete_task(task_id)
+        previous = service.get_task(task_id)
+    except ProductivityNotFoundError:
+        previous = None
+    try:
+        task = service.complete_task(task_id)
     except ProductivityNotFoundError as exc:
         raise _translate(exc, not_found_code="task_not_found") from exc
     except ProductivityRuleError as exc:
         raise _translate(exc) from exc
+    activity = _activity(request)
+    if activity is not None and previous is not None:
+        try:
+            activity.record_task_changed("completed", previous, task)
+        except Exception:
+            pass
     return {"task": task}
 
 
@@ -131,12 +163,23 @@ def archive_task(
     request: Request,
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
+    service = _service(request)
     try:
-        task = _service(request).archive_task(task_id)
+        previous = service.get_task(task_id)
+    except ProductivityNotFoundError:
+        previous = None
+    try:
+        task = service.archive_task(task_id)
     except ProductivityNotFoundError as exc:
         raise _translate(exc, not_found_code="task_not_found") from exc
     except ProductivityRuleError as exc:
         raise _translate(exc) from exc
+    activity = _activity(request)
+    if activity is not None and previous is not None:
+        try:
+            activity.record_task_changed("archived", previous, task)
+        except Exception:
+            pass
     return {"task": task}
 
 
@@ -181,6 +224,12 @@ def create_reminder(
         raise _translate(exc) from exc
     except ProductivityNotFoundError as exc:
         raise _translate(exc, not_found_code="task_not_found") from exc
+    activity = _activity(request)
+    if activity is not None:
+        try:
+            activity.record_reminder_created(reminder)
+        except Exception:
+            pass
     return {"reminder": reminder}
 
 
@@ -216,12 +265,28 @@ def cancel_reminder(
     request: Request,
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
+    service = _service(request)
     try:
-        reminder = _service(request).cancel_reminder(reminder_id)
+        previous = service.get_reminder(reminder_id)
+    except ProductivityNotFoundError:
+        previous = None
+    try:
+        reminder = service.cancel_reminder(reminder_id)
     except ProductivityNotFoundError as exc:
         raise _translate(exc, not_found_code="reminder_not_found") from exc
     except ProductivityRuleError as exc:
         raise _translate(exc) from exc
+    activity = _activity(request)
+    if (
+        activity is not None
+        and previous is not None
+        and previous.get("status") == "pending"
+        and reminder.get("status") == "cancelled"
+    ):
+        try:
+            activity.record_reminder_cancelled(previous)
+        except Exception:
+            pass
     return {"reminder": reminder}
 
 

@@ -574,6 +574,239 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=11,
+        name="durable_chat_jobs",
+        statements=(
+            """
+            CREATE TABLE chat_jobs (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                user_message_id TEXT NOT NULL,
+                assistant_message_id TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (
+                    status IN ('running', 'complete', 'failed', 'cancelled')
+                ),
+                error_code TEXT,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX chat_jobs_conversation_idx
+                ON chat_jobs (conversation_id)
+            """,
+            """
+            CREATE INDEX chat_jobs_assistant_message_idx
+                ON chat_jobs (assistant_message_id)
+            """,
+            """
+            CREATE TABLE chat_job_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL
+                    REFERENCES chat_jobs(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                event TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (job_id, seq)
+            )
+            """,
+            """
+            CREATE INDEX chat_job_events_job_seq_idx
+                ON chat_job_events (job_id, seq)
+            """,
+            """
+            CREATE TABLE message_idempotency (
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                idempotency_key TEXT NOT NULL,
+                user_message_id TEXT NOT NULL,
+                assistant_message_id TEXT NOT NULL,
+                job_id TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (conversation_id, idempotency_key)
+            )
+            """,
+            """
+            CREATE TABLE conversation_drafts (
+                conversation_id TEXT PRIMARY KEY
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE ui_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
+    Migration(
+        version=12,
+        name="named_devices_and_sessions",
+        statements=(
+            "ALTER TABLE sessions ADD COLUMN device_id TEXT",
+            "ALTER TABLE sessions ADD COLUMN device_name TEXT",
+            "ALTER TABLE sessions ADD COLUMN user_agent TEXT",
+            "ALTER TABLE sessions ADD COLUMN ip_prefix TEXT",
+            "ALTER TABLE sessions ADD COLUMN last_seen_at TEXT",
+            """
+            CREATE INDEX sessions_device_id_idx ON sessions (device_id)
+            """,
+        ),
+    ),
+    Migration(
+        version=13,
+        name="route_reason_metadata",
+        statements=(
+            "ALTER TABLE messages ADD COLUMN route_reason TEXT",
+        ),
+    ),
+    Migration(
+        version=14,
+        name="spaces_capture_vision_briefs",
+        statements=(
+            """
+            CREATE TABLE spaces (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                instructions TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "ALTER TABLE conversations ADD COLUMN space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL",
+            "ALTER TABLE memories ADD COLUMN space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL",
+            "CREATE INDEX conversations_space_idx ON conversations (space_id)",
+            "CREATE INDEX memories_space_idx ON memories (space_id)",
+            """
+            CREATE TABLE inbox_items (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL CHECK (source IN ('gmail', 'drive')),
+                external_id TEXT NOT NULL,
+                space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new' CHECK (
+                    status IN ('new', 'accepted', 'dismissed')
+                ),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (source, external_id)
+            )
+            """,
+            "CREATE INDEX inbox_items_created_idx ON inbox_items (created_at DESC)",
+            """
+            CREATE TABLE inbox_processed (
+                source TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                item_id TEXT,
+                processed_at TEXT NOT NULL,
+                PRIMARY KEY (source, external_id)
+            )
+            """,
+            """
+            CREATE TABLE briefings (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN ('calendar_event', 'task_deadline')),
+                ref_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                due_at TEXT NOT NULL,
+                deliver_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                    status IN ('pending', 'delivered', 'dismissed')
+                ),
+                created_at TEXT NOT NULL,
+                delivered_at TEXT,
+                UNIQUE (kind, ref_id, due_at)
+            )
+            """,
+            "CREATE INDEX briefings_deliver_idx ON briefings (status, deliver_at)",
+        ),
+    ),
+    Migration(
+        version=15,
+        name="notification_center",
+        statements=(
+            """
+            CREATE TABLE notifications (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'normal' CHECK (
+                    priority IN ('low', 'normal', 'urgent')
+                ),
+                action_label TEXT,
+                action_target TEXT,
+                dedupe_key TEXT,
+                status TEXT NOT NULL DEFAULT 'unread' CHECK (
+                    status IN ('unread', 'read', 'dismissed')
+                ),
+                channel_state TEXT NOT NULL DEFAULT 'pending' CHECK (
+                    channel_state IN (
+                        'pending', 'held', 'delivered', 'skipped', 'failed'
+                    )
+                ),
+                deliver_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                delivered_at TEXT,
+                read_at TEXT
+            )
+            """,
+            "CREATE INDEX notifications_created_idx ON notifications (created_at DESC)",
+            "CREATE INDEX notifications_status_idx ON notifications (status, created_at DESC)",
+            "CREATE INDEX notifications_dedupe_idx ON notifications (dedupe_key, created_at DESC)",
+            "CREATE INDEX notifications_channel_idx ON notifications (channel_state, deliver_at)",
+        ),
+    ),
+    Migration(
+        version=16,
+        name="activity_trust_and_message_context",
+        statements=(
+            """
+            CREATE TABLE activity_log (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                target_id TEXT,
+                summary TEXT NOT NULL,
+                undoable INTEGER NOT NULL DEFAULT 0,
+                undo_state TEXT NOT NULL DEFAULT 'none' CHECK (
+                    undo_state IN (
+                        'none', 'available', 'used', 'expired', 'failed'
+                    )
+                ),
+                undo_data_json TEXT,
+                source TEXT NOT NULL DEFAULT 'user',
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                undone_at TEXT
+            )
+            """,
+            "CREATE INDEX activity_log_created_idx ON activity_log (created_at DESC)",
+            "CREATE INDEX activity_log_state_idx ON activity_log (undo_state, expires_at)",
+            "CREATE INDEX activity_log_target_idx ON activity_log (target_type, target_id)",
+            """
+            CREATE TABLE trust_rules (
+                id TEXT PRIMARY KEY,
+                tool_name TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "ALTER TABLE messages ADD COLUMN context_json TEXT",
+        ),
+    ),
 )
 
 

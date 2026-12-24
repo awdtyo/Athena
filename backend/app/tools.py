@@ -40,6 +40,7 @@ from backend.app.research import (
     ResearchValidationError,
 )
 from backend.app.search import SearchError
+from backend.app.tool_policy import is_trust_eligible
 from backend.app.tools_repository import (
     APPROVAL_STATUSES,
     ToolApprovalsRepository,
@@ -120,6 +121,14 @@ class ToolApprovalRequiredError(ToolError):
     status_code = 409
     public_message = (
         "This tool requires explicit approval before it can be executed."
+    )
+
+
+class ToolTrustNotEligibleError(ToolError):
+    code = "trust_not_eligible"
+    status_code = 409
+    public_message = (
+        "This tool is not eligible for a trust rule yet."
     )
 
 
@@ -373,7 +382,18 @@ def tool_save_memory(
         raise ToolExecutionError("Autonomous memory saving is disabled.")
     if not context.chat_conversation_id or not context.chat_message_id:
         raise ToolExecutionError("Memory saving is only available in chat.")
-    memory = context.memory_service.store_autonomous_chat_memory(
+    service = context.memory_service
+    created = True
+    try:
+        clean_category = service._clean_category(category)
+        clean_content = service._clean_content(content)
+        existing = service.repository.find_exact_active(
+            clean_category, clean_content, space_id=None
+        )
+        created = existing is None
+    except Exception:
+        created = True
+    memory = service.store_autonomous_chat_memory(
         content=content,
         category=category,
         subject=subject,
@@ -383,6 +403,7 @@ def tool_save_memory(
     )
     return {
         "stored": True,
+        "created": created,
         "id": memory["id"],
         "category": memory["category"],
         "subject": memory.get("subject"),
@@ -2196,6 +2217,12 @@ class ToolRegistry:
             return None
         return self._tools.get(name.strip())
 
+    def definitions(self) -> list[ToolDefinition]:
+        return list(self._tools.values())
+
+    def is_available(self, spec: ToolSpec) -> bool:
+        return self._is_available(spec)
+
     def is_chat_tool_allowed(self, name: Any) -> bool:
         if not isinstance(name, str):
             return False
@@ -2566,13 +2593,139 @@ class ToolService:
         ttl_seconds: int = 600,
         now_fn: Callable[[], datetime] | None = None,
         policy: Any | None = None,
+        activity: Any | None = None,
+        trust_repository: Any | None = None,
+        trust_threshold: int = 10,
     ) -> None:
         self.registry = registry
         self.repository = repository
         self.ttl_seconds = max(1, int(ttl_seconds))
         self._now_fn = now_fn
         self.policy = policy
+        self.activity = activity
+        self.trust_repository = trust_repository
+        self.trust_threshold = max(2, int(trust_threshold))
         self.chat_tool_calls: Any = None
+
+    # ------------------------------------------------------------------
+    # Progressive trust (bounded local approval-tier tools)
+    # ------------------------------------------------------------------
+
+    def _trust_rule_active(self, spec: Any) -> bool:
+        if self.trust_repository is None:
+            return False
+        if not is_trust_eligible(spec):
+            return False
+        try:
+            return bool(self.trust_repository.is_trusted(spec.name))
+        except Exception:
+            return False
+
+    def auto_approves(self, tool_name: Any) -> bool:
+        """True when YAML policy or a user trust rule allows auto-approval."""
+        definition = self.registry.raw_definition(tool_name)
+        if definition is None:
+            return False
+        spec = definition.spec
+        if spec.tier != "approval":
+            return False
+        if getattr(spec, "service", None) in _GOOGLE_SERVICES:
+            return False
+        if self.policy is not None and self.policy.auto_approves(spec.name):
+            return True
+        return self._trust_rule_active(spec)
+
+    def trusted_tools(self) -> list[str]:
+        if self.trust_repository is None:
+            return []
+        try:
+            rules = self.trust_repository.list_rules()
+        except Exception:
+            return []
+        names: list[str] = []
+        for rule in rules:
+            name = rule.get("tool_name")
+            definition = self.registry.raw_definition(name)
+            if definition is None or not is_trust_eligible(definition.spec):
+                continue
+            names.append(definition.spec.name)
+        return sorted(names)
+
+    def trust_offers(self) -> list[dict[str, Any]]:
+        if self.trust_repository is None:
+            return []
+        try:
+            rules = self.trust_repository.list_rules()
+            streaks = self.trust_repository.approval_streaks()
+        except Exception:
+            return []
+        trusted = {
+            str(rule.get("tool_name"))
+            for rule in rules
+            if isinstance(rule, dict)
+        }
+        offers: list[dict[str, Any]] = []
+        for definition in self.registry.definitions():
+            spec = definition.spec
+            if not is_trust_eligible(spec):
+                continue
+            if not self.registry.is_available(spec):
+                continue
+            if spec.name in trusted:
+                continue
+            count = int(streaks.get(spec.name, 0))
+            if count >= self.trust_threshold:
+                offers.append(
+                    {
+                        "tool_name": spec.name,
+                        "approvals_count": count,
+                        "threshold": self.trust_threshold,
+                    }
+                )
+        offers.sort(key=lambda item: item["tool_name"])
+        return offers
+
+    def add_trust_rule(self, tool_name: Any) -> dict[str, Any]:
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ToolValidationError("tool_name must be a non-empty string.")
+        clean_name = tool_name.strip()
+        definition = self.registry.raw_definition(clean_name)
+        if definition is None or not is_trust_eligible(definition.spec):
+            raise ToolTrustNotEligibleError()
+        if self.trust_repository is None:
+            raise ToolTrustNotEligibleError()
+        streak = self.trust_repository.approval_streak(clean_name)
+        if streak < self.trust_threshold:
+            raise ToolTrustNotEligibleError()
+        rule = self.trust_repository.add_rule(clean_name)
+        logger.info(
+            "tool_trust_granted",
+            extra={"fields": {"tool_name": clean_name}},
+        )
+        return {
+            "trust_rule": rule,
+            "trusted_tools": self.trusted_tools(),
+            "trust_offers": self.trust_offers(),
+        }
+
+    def remove_trust_rule(self, tool_name: Any) -> dict[str, Any]:
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ToolValidationError("tool_name must be a non-empty string.")
+        clean_name = tool_name.strip()
+        removed = False
+        if self.trust_repository is not None:
+            removed = bool(self.trust_repository.remove_rule(clean_name))
+        if removed:
+            logger.info(
+                "tool_trust_revoked",
+                extra={"fields": {"tool_name": clean_name}},
+            )
+        return {
+            "removed": removed,
+            "tool_name": clean_name,
+            "trusted_tools": self.trusted_tools(),
+            "trust_offers": self.trust_offers(),
+        }
 
     def _sync_linked_call(self, approval_id: str, **fields: Any) -> None:
         repository = self.chat_tool_calls
@@ -2742,10 +2895,16 @@ class ToolService:
                     "tool_name": spec.name,
                     "tier": spec.tier,
                     "success": True,
+                    "authorization": "chat_write",
                 }
             },
         )
-        return {"tool": spec.name, "tier": spec.tier, "result": result}
+        payload = {"tool": spec.name, "tier": spec.tier, "result": result}
+        if self.activity is not None:
+            entry = self.activity.record_tool_result(spec.name, result)
+            if entry is not None:
+                payload["activity"] = entry
+        return payload
 
     async def execute_chat_auto_approved(
         self, tool_name: Any, arguments: Any
@@ -2767,8 +2926,13 @@ class ToolService:
             )
         if getattr(spec, "service", None) in _GOOGLE_SERVICES:
             raise ToolApprovalRequiredError()
-        if self.policy is None or not self.policy.auto_approves(spec.name):
+        if not self.auto_approves(spec.name):
             raise ToolApprovalRequiredError()
+        authorization = (
+            "policy_auto_approve"
+            if self.policy is not None and self.policy.auto_approves(spec.name)
+            else "trust_rule"
+        )
         validated = self.registry.validate_arguments(spec, arguments)
         try:
             result = await self.registry.execute_policy_approved(
@@ -2782,7 +2946,7 @@ class ToolService:
                         "tool_name": spec.name,
                         "tier": spec.tier,
                         "error_code": exc.code,
-                        "authorization": "policy_auto_approve",
+                        "authorization": authorization,
                     }
                 },
             )
@@ -2794,11 +2958,16 @@ class ToolService:
                     "tool_name": spec.name,
                     "tier": spec.tier,
                     "success": True,
-                    "authorization": "policy_auto_approve",
+                    "authorization": authorization,
                 }
             },
         )
-        return {"tool": spec.name, "tier": spec.tier, "result": result}
+        payload = {"tool": spec.name, "tier": spec.tier, "result": result}
+        if self.activity is not None:
+            entry = self.activity.record_tool_result(spec.name, result)
+            if entry is not None:
+                payload["activity"] = entry
+        return payload
 
     def request_approval(
         self,
@@ -3085,7 +3254,12 @@ class ToolService:
         )
         if updated is None:  # pragma: no cover - defensive
             raise ToolApprovalNotFoundError()
-        return {"approval": self._serialize(updated), "result": result}
+        payload = {"approval": self._serialize(updated), "result": result}
+        if self.activity is not None:
+            entry = self.activity.record_tool_result(spec.name, result)
+            if entry is not None:
+                payload["activity"] = entry
+        return payload
 
 
 class ToolApprovalNotApprovedError(ToolError):

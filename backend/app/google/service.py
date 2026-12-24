@@ -76,6 +76,7 @@ class GoogleService:
         self.settings = settings
         self.repository = repository
         self._now_fn = now_fn
+        self.on_reauth_required: Callable[[], None] | None = None
         self.token_store = GoogleTokenStore(settings.google_token_file)
         self.oauth = GoogleOAuth(
             settings=settings,
@@ -84,6 +85,7 @@ class GoogleService:
             audit=self.audit,
             transport=transport,
             now_fn=now_fn,
+            on_reauth_required=self._notify_reauth_required,
         )
         self.client = GoogleAPIClient(
             self.oauth,
@@ -99,6 +101,18 @@ class GoogleService:
     # ------------------------------------------------------------------
     # Time and audit helpers
     # ------------------------------------------------------------------
+
+    def _notify_reauth_required(self) -> None:
+        callback = self.on_reauth_required
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as exc:
+            logger.error(
+                "google_reauth_callback_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
 
     def _now(self) -> datetime:
         if self._now_fn is not None:
@@ -966,6 +980,19 @@ class GoogleService:
         self._require_read("drive", "drive_search_files")
         return self.drive.search_files(
             query=query, mime_type=mime_type, max_results=max_results
+        )
+
+    def drive_find_folder(self, *, name: str) -> dict[str, Any] | None:
+        self._require_read("drive", "drive_find_folder")
+        result = self.drive.find_folder(name=name)
+        return result.get("folder")
+
+    def drive_list_folder_files(
+        self, *, folder_id: str, max_results: int | None = None
+    ) -> dict[str, Any]:
+        self._require_read("drive", "drive_list_folder_files")
+        return self.drive.list_folder_files(
+            folder_id=folder_id, max_results=max_results
         )
 
     def drive_get_file(self, *, file_id: str) -> dict[str, Any]:

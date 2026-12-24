@@ -9,11 +9,18 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.auth import get_current_session
 from backend.app.errors import APIError
 from backend.app.schemas import ToolApprovalRequest, ToolExecuteRequest
 from backend.app.tools import ToolError
+
+
+class TrustRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = Field(min_length=1, max_length=120)
 
 router = APIRouter(prefix="/tools", tags=["tools"])
 logger = logging.getLogger("athena")
@@ -121,11 +128,40 @@ def get_tool_policy(
 ) -> dict[str, Any]:
     settings = request.app.state.settings
     policy = request.app.state.tool_policy
-    return policy.public_dict(
+    payload = policy.public_dict(
         chat_tools_enabled=settings.chat_tools_enabled,
         voice_chat_tools_enabled=settings.voice_chat_tools_enabled,
         timezone=settings.timezone,
     )
+    service = _service(request)
+    payload["trusted_tools"] = service.trusted_tools()
+    payload["trust_offers"] = service.trust_offers()
+    payload["trust_threshold"] = service.trust_threshold
+    return payload
+
+
+@router.post("/trust")
+def add_trust_rule(
+    payload: TrustRuleRequest,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    try:
+        return _service(request).add_trust_rule(payload.tool_name)
+    except ToolError as exc:
+        raise _translate(exc) from exc
+
+
+@router.delete("/trust/{tool_name}")
+def remove_trust_rule(
+    tool_name: str,
+    request: Request,
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    try:
+        return _service(request).remove_trust_rule(tool_name)
+    except ToolError as exc:
+        raise _translate(exc) from exc
 
 
 @router.post("/execute")

@@ -238,6 +238,85 @@ class DriveAdapter:
             metadata=lambda result: {"result_count": result["count"]},
         )
 
+    def find_folder(self, *, name: str) -> dict[str, Any]:
+        """Find a Drive folder by exact name."""
+
+        def run() -> dict[str, Any]:
+            clean_name = require_text(
+                name, "name", max_length=200, allow_newlines=False
+            )
+            clauses = [
+                "trashed = false",
+                "mimeType = '" + _FOLDER_MIME + "'",
+                "name = '" + _drive_query_escape(clean_name) + "'",
+            ]
+            payload = self.client.get_json(
+                f"{DRIVE_BASE}/files",
+                params={
+                    "q": " and ".join(clauses),
+                    "pageSize": 1,
+                    "fields": f"files({_FILE_FIELDS})",
+                },
+            )
+            if not isinstance(payload, dict):
+                raise GoogleAPIError("Google Drive returned an invalid folder response.")
+            raw_files = payload.get("files")
+            folder = None
+            if isinstance(raw_files, list) and raw_files:
+                folder = _normalize_file(raw_files[0])
+            return {"folder": folder}
+
+        return self._audited("drive_find_folder", run)
+
+    def list_folder_files(
+        self, *, folder_id: str, max_results: int | None = None
+    ) -> dict[str, Any]:
+        """List non-trashed files directly inside one Drive folder."""
+
+        def run() -> dict[str, Any]:
+            clean_folder = require_id(folder_id, "folder_id")
+            limit = int_range(
+                max_results
+                if max_results is not None
+                else self.settings.google_max_results,
+                "max_results",
+                minimum=1,
+                maximum=100,
+            )
+            query = (
+                "'"
+                + _drive_query_escape(clean_folder)
+                + "' in parents and trashed = false"
+            )
+            payload = self.client.get_json(
+                f"{DRIVE_BASE}/files",
+                params={
+                    "q": query,
+                    "pageSize": limit,
+                    "orderBy": "modifiedTime desc",
+                    "fields": f"files({_FILE_FIELDS}),nextPageToken",
+                },
+            )
+            if not isinstance(payload, dict):
+                raise GoogleAPIError("Google Drive returned an invalid file list.")
+            files: list[dict[str, Any]] = []
+            raw_files = payload.get("files")
+            if isinstance(raw_files, list):
+                for item in raw_files[:limit]:
+                    files.append(_normalize_file(item))
+            return {
+                "folder_id": clean_folder,
+                "files": files,
+                "count": len(files),
+                "next_page_token": payload.get("nextPageToken"),
+            }
+
+        return self._audited(
+            "drive_list_folder_files",
+            run,
+            metadata=lambda result: {"result_count": result["count"]},
+        )
+
     def get_file(self, *, file_id: str) -> dict[str, Any]:
         """Read metadata for one Drive file."""
 

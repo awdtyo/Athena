@@ -112,29 +112,35 @@ class MemoryRepository:
             ),
         )
 
-    def find_active_by_subject(self, category: str, subject: str) -> dict[str, Any] | None:
+    def find_active_by_subject(
+        self, category: str, subject: str, *, space_id: str | None = None
+    ) -> dict[str, Any] | None:
         with self.database.connect() as conn:
             row = conn.execute(
                 """
                 SELECT * FROM memories
                 WHERE category = ? AND subject = ? AND status = 'active'
+                  AND space_id IS ?
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,
-                (category, subject),
+                (category, subject, space_id),
             ).fetchone()
         return _row_to_memory(row)
 
-    def find_exact_active(self, category: str, content: str) -> dict[str, Any] | None:
+    def find_exact_active(
+        self, category: str, content: str, *, space_id: str | None = None
+    ) -> dict[str, Any] | None:
         with self.database.connect() as conn:
             row = conn.execute(
                 """
                 SELECT * FROM memories
                 WHERE category = ? AND content = ? AND status = 'active'
+                  AND space_id IS ?
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,
-                (category, content),
+                (category, content, space_id),
             ).fetchone()
         return _row_to_memory(row)
 
@@ -150,6 +156,7 @@ class MemoryRepository:
         conversation_id: str | None,
         actor: str,
         supersede_id: str | None = None,
+        space_id: str | None = None,
     ) -> dict[str, Any]:
         memory_id = str(uuid4())
         now = utc_now_iso()
@@ -166,8 +173,8 @@ class MemoryRepository:
                     INSERT INTO memories
                         (id, category, content, subject, source, source_ref,
                          confidence, status, supersedes_id, superseded_by,
-                         conversation_id, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?, ?)
+                         conversation_id, space_id, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?, ?, ?)
                     """,
                     (
                         memory_id,
@@ -179,6 +186,7 @@ class MemoryRepository:
                         confidence,
                         supersede_id,
                         conversation_id,
+                        space_id,
                         now,
                         now,
                     ),
@@ -246,6 +254,7 @@ class MemoryRepository:
         source: str,
         actor: str,
         action: str = "updated",
+        space_id: str | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self.database.connect() as conn:
@@ -259,7 +268,7 @@ class MemoryRepository:
                     """
                     UPDATE memories
                     SET content = ?, category = ?, subject = ?, confidence = ?,
-                        source = ?, updated_at = ?
+                        source = ?, space_id = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -268,6 +277,7 @@ class MemoryRepository:
                         subject,
                         confidence,
                         source,
+                        space_id,
                         now,
                         memory_id,
                     ),
@@ -329,12 +339,116 @@ class MemoryRepository:
                 )
         return cursor.rowcount > 0
 
+    def restore_memory(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
+        """Restore a memory snapshot for undo, including deleted records."""
+        memory_id = snapshot.get("id")
+        if not isinstance(memory_id, str) or not memory_id:
+            return None
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                existing = conn.execute(
+                    "SELECT 1 FROM memories WHERE id = ?", (memory_id,)
+                ).fetchone()
+                if existing is None:
+                    conn.execute(
+                        """
+                        INSERT INTO memories
+                            (id, category, content, subject, source, source_ref,
+                             confidence, status, supersedes_id, superseded_by,
+                             conversation_id, space_id, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            memory_id,
+                            str(snapshot.get("category") or "user_fact"),
+                            str(snapshot.get("content") or ""),
+                            snapshot.get("subject"),
+                            str(snapshot.get("source") or "user_explicit"),
+                            snapshot.get("source_ref"),
+                            float(snapshot.get("confidence", 1.0)),
+                            str(snapshot.get("status") or "active"),
+                            snapshot.get("supersedes_id"),
+                            snapshot.get("superseded_by"),
+                            snapshot.get("conversation_id"),
+                            snapshot.get("space_id"),
+                            str(snapshot.get("created_at") or now),
+                            now,
+                        ),
+                    )
+                    self._record_history(
+                        conn,
+                        memory_id=memory_id,
+                        action="created",
+                        previous_content=None,
+                        new_content=str(snapshot.get("content") or ""),
+                        actor="user",
+                        created_at=now,
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE memories
+                        SET category = ?, content = ?, subject = ?, source = ?,
+                            source_ref = ?, confidence = ?, status = ?,
+                            supersedes_id = ?, superseded_by = ?,
+                            conversation_id = ?, space_id = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            str(snapshot.get("category") or "user_fact"),
+                            str(snapshot.get("content") or ""),
+                            snapshot.get("subject"),
+                            str(snapshot.get("source") or "user_explicit"),
+                            snapshot.get("source_ref"),
+                            float(snapshot.get("confidence", 1.0)),
+                            str(snapshot.get("status") or "active"),
+                            snapshot.get("supersedes_id"),
+                            snapshot.get("superseded_by"),
+                            snapshot.get("conversation_id"),
+                            snapshot.get("space_id"),
+                            now,
+                            memory_id,
+                        ),
+                    )
+                    self._record_history(
+                        conn,
+                        memory_id=memory_id,
+                        action="updated",
+                        previous_content=str(snapshot.get("content") or ""),
+                        new_content=str(snapshot.get("content") or ""),
+                        actor="user",
+                        created_at=now,
+                    )
+                self._sync_fts(
+                    conn,
+                    memory_id,
+                    str(snapshot.get("content") or ""),
+                    snapshot.get("subject"),
+                )
+        return self.get_memory(memory_id)
+
+    def set_memory_status(
+        self, memory_id: str, *, status: str, superseded_by: str | None = None
+    ) -> None:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE memories
+                    SET status = ?, superseded_by = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, superseded_by, utc_now_iso(), memory_id),
+                )
+
     def _build_filters(
         self,
         *,
         category: str | None,
         source: str | None,
         status: str | None,
+        space_id: str | None = None,
     ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -347,6 +461,9 @@ class MemoryRepository:
         if status:
             clauses.append("m.status = ?")
             params.append(status)
+        if space_id:
+            clauses.append("m.space_id = ?")
+            params.append(space_id)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -357,11 +474,12 @@ class MemoryRepository:
         category: str | None = None,
         source: str | None = None,
         status: str | None = None,
+        space_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         where, params = self._build_filters(
-            category=category, source=source, status=status
+            category=category, source=source, status=status, space_id=space_id
         )
         tokens = tokenize_query(query or "")
         with self.database.connect() as conn:
@@ -404,9 +522,17 @@ class MemoryRepository:
         return [dict(row) for row in rows], int(total_row["total"]) if total_row else 0
 
     def search_active(
-        self, query: str, *, limit: int = 40
+        self,
+        query: str,
+        *,
+        limit: int = 40,
+        space_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return bounded active FTS candidates for relevance scoring."""
+        """Return bounded active FTS candidates for relevance scoring.
+
+        Retrieval is scoped to the active space plus global (space_id NULL)
+        memories and never includes memories from other spaces.
+        """
         tokens = tokenize_query(query)
         if not tokens:
             return []
@@ -418,10 +544,11 @@ class MemoryRepository:
                 FROM memories_fts f
                 JOIN memories m ON m.id = f.memory_id
                 WHERE memories_fts MATCH ? AND m.status = 'active'
+                  AND (m.space_id IS NULL OR m.space_id = ?)
                 ORDER BY _rank ASC, m.updated_at DESC
                 LIMIT ?
                 """,
-                (match_query, limit),
+                (match_query, space_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
 

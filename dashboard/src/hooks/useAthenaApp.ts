@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { withViewTransition } from '../lib/motion';
 import type {
+  ActivityEntry,
   AthenaApi,
+  AthenaNotification,
+  AuthDevice,
   Briefing,
+  BriefingItem,
+  CaptureSettings,
+  CaptureStatusResponse,
   ChatStreamEvent,
   ChatToolCall,
   ChatToolSource,
@@ -24,6 +30,7 @@ import type {
   GoogleCheckResult,
   GoogleServiceId,
   GoogleStatusResponse,
+  InboxItem,
   IntelligenceResponse,
   Memory,
   MemoryCategory,
@@ -34,7 +41,13 @@ import type {
   MemoryStatus,
   MemoryUpdateInput,
   Message,
+  MessageContext,
   ModelTestResult,
+  PermissionSummary,
+  ProviderTestResult,
+  SearchCacheStats,
+  SetupChecklist,
+  UserPreferences,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ReadyResponse,
@@ -54,10 +67,13 @@ import type {
   ResearchSynthesisResponse,
   SearchUsageResponse,
   RoutingMode,
+  Space,
+  SpaceInput,
   SystemStatusResponse,
   TaskCategory,
   ToolApproval,
   ToolPolicy,
+  UiState,
   TaskCreateInput,
   TaskItem,
   TaskPriority,
@@ -68,6 +84,18 @@ import type {
   VoiceTimings,
 } from '../api/types';
 import { browserTimezone } from '../lib/timezone';
+import { ConnectivityMonitor, formatReachability } from '../lib/connectivity';
+import { consumeShareTarget } from '../lib/shareTarget';
+import {
+  MAX_IMAGE_ATTACHMENTS,
+  prepareImageFile,
+  type PendingImageAttachment,
+} from '../lib/imageAttach';
+import {
+  InMemoryOutbox,
+  createIdempotencyKey,
+  type OutboxEntry,
+} from '../lib/outbox';
 import {
   ApiError,
   errorMessage,
@@ -96,7 +124,10 @@ export type DashboardView =
   | 'intelligence'
   | 'memory'
   | 'google'
-  | 'system';
+  | 'workspace'
+  | 'system'
+  | 'permissions'
+  | 'settings';
 
 export interface MemoryFilters {
   query: string;
@@ -120,6 +151,12 @@ const EMPTY_TASK_FILTERS: TaskFilters = {
 export interface ModelTestState {
   status: 'testing' | 'success' | 'error';
   result?: ModelTestResult;
+  error?: string;
+}
+
+export interface ProviderTestState {
+  status: 'testing' | 'success' | 'error';
+  result?: ProviderTestResult;
   error?: string;
 }
 
@@ -230,7 +267,13 @@ function applyApprovalToMessages(
         return call;
       }
       changed = true;
-      return { ...call, approval_id: approval.id, approval };
+      const status =
+        approval.status === 'pending'
+          ? 'pending_approval'
+          : approval.status === 'executed'
+            ? 'executed'
+            : approval.status;
+      return { ...call, approval_id: approval.id, approval, status };
     });
     return changed ? { ...message, tool_calls: toolCalls } : message;
   });
@@ -255,6 +298,9 @@ export function useAthenaApp(api: AthenaApi) {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const activeConversationRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [composerDraft, setComposerDraft] = useState('');
+  const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
+  const [lastSeenAt, setLastSeenAt] = useState<number | null>(null);
   const [messagesStatus, setMessagesStatus] = useState<LoadStatus>('idle');
   const [messagesError, setMessagesError] = useState<string | null>(null);
 
@@ -263,6 +309,38 @@ export function useAthenaApp(api: AthenaApi) {
   const [chatError, setChatError] = useState<ChatErrorState | null>(null);
   const [accessError, setAccessError] = useState<AccessErrorState | null>(null);
   const [announcement, setAnnouncement] = useState('');
+
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [spacesStatus, setSpacesStatus] = useState<LoadStatus>('idle');
+  const [spacesError, setSpacesError] = useState<string | null>(null);
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const activeSpaceRef = useRef<string | null>(null);
+  const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null);
+  const [isSavingSpace, setIsSavingSpace] = useState(false);
+  const [spaceBusyId, setSpaceBusyId] = useState<string | null>(null);
+
+  const [captureStatus, setCaptureStatus] = useState<CaptureStatusResponse | null>(null);
+  const [captureLoadStatus, setCaptureLoadStatus] = useState<LoadStatus>('idle');
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const [isUpdatingCapture, setIsUpdatingCapture] = useState(false);
+  const [isPollingCapture, setIsPollingCapture] = useState(false);
+
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [inboxStatus, setInboxStatus] = useState<LoadStatus>('idle');
+  const [inboxError, setInboxError] = useState<string | null>(null);
+  const [inboxBusyId, setInboxBusyId] = useState<string | null>(null);
+
+  const [briefingItems, setBriefingItems] = useState<BriefingItem[]>([]);
+  const [briefingItemsStatus, setBriefingItemsStatus] = useState<LoadStatus>('idle');
+  const [briefingItemsError, setBriefingItemsError] = useState<string | null>(null);
+  const [isRefreshingBriefingItems, setIsRefreshingBriefingItems] = useState(false);
+  const [briefingItemsBusyId, setBriefingItemsBusyId] = useState<string | null>(null);
+
+  const [pendingImages, setPendingImages] = useState<PendingImageAttachment[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageHint, setImageHint] = useState<string | null>(null);
+  const [isPreparingImages, setIsPreparingImages] = useState(false);
 
   // Conversation tools toggle is component state only and is never persisted.
   const [toolsEnabled, setToolsEnabled] = useState(true);
@@ -444,6 +522,61 @@ export function useAthenaApp(api: AthenaApi) {
     Partial<Record<GoogleServiceId, GoogleCheckResult>>
   >({});
 
+  const [notifications, setNotifications] = useState<AthenaNotification[]>([]);
+  const [notificationTotal, setNotificationTotal] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsStatus, setNotificationsStatus] =
+    useState<LoadStatus>('idle');
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationBusyId, setNotificationBusyId] = useState<string | null>(null);
+  const [isMarkingAllNotificationsRead, setIsMarkingAllNotificationsRead] =
+    useState(false);
+  const [notificationActionError, setNotificationActionError] = useState<
+    string | null
+  >(null);
+
+  const [activityToast, setActivityToast] = useState<ActivityEntry | null>(null);
+  const [isUndoingActivity, setIsUndoingActivity] = useState(false);
+  const [activityActionError, setActivityActionError] = useState<string | null>(
+    null,
+  );
+
+  const [permissions, setPermissions] = useState<PermissionSummary | null>(null);
+  const [permissionsStatus, setPermissionsStatus] =
+    useState<LoadStatus>('idle');
+  const [permissionsError, setPermissionsError] = useState<string | null>(null);
+  const [trustBusyTool, setTrustBusyTool] = useState<string | null>(null);
+  const [trustActionError, setTrustActionError] = useState<string | null>(null);
+
+  const [settingsPreferences, setSettingsPreferences] = useState<UserPreferences>({
+    default_view: 'today',
+    compact_mode: false,
+  });
+  const [settingsStatus, setSettingsStatus] = useState<LoadStatus>('idle');
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [preferencesBusy, setPreferencesBusy] = useState(false);
+  const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [styleNotes, setStyleNotes] = useState<string[]>([]);
+  const [styleNotesBusy, setStyleNotesBusy] = useState(false);
+  const [styleNotesError, setStyleNotesError] = useState<string | null>(null);
+  const [checklist, setChecklist] = useState<SetupChecklist | null>(null);
+  const [checklistBusy, setChecklistBusy] = useState(false);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [searchCache, setSearchCache] = useState<SearchCacheStats | null>(null);
+  const [isClearingSearchCache, setIsClearingSearchCache] = useState(false);
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
+  const [maintenanceNotice, setMaintenanceNotice] = useState<string | null>(null);
+  const [devices, setDevices] = useState<AuthDevice[]>([]);
+  const [devicesStatus, setDevicesStatus] = useState<LoadStatus>('idle');
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [devicesActionError, setDevicesActionError] = useState<string | null>(null);
+  const [deviceBusyId, setDeviceBusyId] = useState<string | null>(null);
+  const [isRevokingOtherDevices, setIsRevokingOtherDevices] = useState(false);
+  const [providerTestStates, setProviderTestStates] = useState<
+    Record<string, ProviderTestState>
+  >({});
+
   const [systemStatusInfo, setSystemStatusInfo] =
     useState<SystemStatusResponse | null>(null);
   const [systemLoadStatus, setSystemLoadStatus] = useState<LoadStatus>('idle');
@@ -464,8 +597,22 @@ export function useAthenaApp(api: AthenaApi) {
 
   const operationRef = useRef(0);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const activeStreamRef = useRef<{ conversationId: string; assistantId: string } | null>(null);
+  const outboxRef = useRef(new InMemoryOutbox());
+  const connectivityRef = useRef(new ConnectivityMonitor());
+  const uiStateRef = useRef<UiState>({
+    last_conversation_id: null,
+    scroll_offsets: {},
+  });
+  const uiStateLoadedRef = useRef(false);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const scrollSaveTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const messagesRequestRef = useRef(0);
+  const spacesRequestRef = useRef(0);
+  const inboxRequestRef = useRef(0);
+  const briefingItemsRequestRef = useRef(0);
+  const captureRequestRef = useRef(0);
   const intelligenceRequestRef = useRef(0);
   const customProviderRequestRef = useRef(0);
   const toolPolicyRequestRef = useRef(0);
@@ -491,6 +638,16 @@ export function useAthenaApp(api: AthenaApi) {
   const documentDetailRequestRef = useRef(0);
   const googleRequestRef = useRef(0);
   const googleAuditRequestRef = useRef(0);
+  const notificationsRequestRef = useRef(0);
+  const activityRequestRef = useRef(0);
+  const lastActivityIdRef = useRef<string | null>(null);
+  const permissionsRequestRef = useRef(0);
+  const settingsRequestRef = useRef(0);
+  const devicesRequestRef = useRef(0);
+  const defaultViewAppliedRef = useRef(false);
+  const navigatedRef = useRef(false);
+  const uiStateSessionRef = useRef(0);
+  const [uiStateResolved, setUiStateResolved] = useState(false);
   const systemRequestRef = useRef(0);
   const researchSelectionInitializedRef = useRef(false);
   const selectedResearchSourceIdRef = useRef<string | null>(null);
@@ -690,7 +847,13 @@ export function useAthenaApp(api: AthenaApi) {
     memoryDetailRequestRef.current += 1;
     selectedMemoryIdRef.current = null;
     activeConversationRef.current = null;
+    activeStreamRef.current = null;
     setActiveConversationId(null);
+    setComposerDraft('');
+    outboxRef.current.clear();
+    setOutboxEntries([]);
+    uiStateLoadedRef.current = false;
+    uiStateRef.current = { last_conversation_id: null, scroll_offsets: {} };
     setMessages([]);
     setMessagesStatus('idle');
     setMessagesError(null);
@@ -765,6 +928,7 @@ export function useAthenaApp(api: AthenaApi) {
     documentDetailRequestRef.current += 1;
     googleRequestRef.current += 1;
     googleAuditRequestRef.current += 1;
+    notificationsRequestRef.current += 1;
     systemRequestRef.current += 1;
     researchSelectionInitializedRef.current = false;
     selectedResearchSourceIdRef.current = null;
@@ -858,9 +1022,84 @@ export function useAthenaApp(api: AthenaApi) {
     setGoogleConsentBusyService(null);
     setGoogleCheckBusyService(null);
     setGoogleCheckResults({});
+    setNotifications([]);
+    setNotificationTotal(0);
+    setUnreadCount(0);
+    setNotificationsStatus('idle');
+    setNotificationsError(null);
+    setNotificationsOpen(false);
+    setNotificationBusyId(null);
+    setIsMarkingAllNotificationsRead(false);
+    setNotificationActionError(null);
+    setActivityToast(null);
+    setIsUndoingActivity(false);
+    setActivityActionError(null);
+    activityRequestRef.current += 1;
+    lastActivityIdRef.current = null;
+    setPermissions(null);
+    setPermissionsStatus('idle');
+    setPermissionsError(null);
+    setTrustBusyTool(null);
+    setTrustActionError(null);
+    permissionsRequestRef.current += 1;
+    setSettingsPreferences({ default_view: 'today', compact_mode: false });
+    setSettingsStatus('idle');
+    setSettingsError(null);
+    setPreferencesBusy(false);
+    setPreferencesError(null);
+    setStyleNotes([]);
+    setStyleNotesBusy(false);
+    setStyleNotesError(null);
+    setChecklist(null);
+    setChecklistBusy(false);
+    setChecklistError(null);
+    setSearchCache(null);
+    setIsClearingSearchCache(false);
+    setMaintenanceError(null);
+    setMaintenanceNotice(null);
+    setDevices([]);
+    setDevicesStatus('idle');
+    setDevicesError(null);
+    setDevicesActionError(null);
+    setDeviceBusyId(null);
+    setIsRevokingOtherDevices(false);
+    setProviderTestStates({});
+    settingsRequestRef.current += 1;
+    devicesRequestRef.current += 1;
+    defaultViewAppliedRef.current = false;
+    navigatedRef.current = false;
+    uiStateSessionRef.current += 1;
+    setUiStateResolved(false);
     setSystemStatusInfo(null);
     setSystemLoadStatus('idle');
     setSystemError(null);
+    setSpaces([]);
+    setSpacesStatus('idle');
+    setSpacesError(null);
+    setActiveSpaceId(null);
+    activeSpaceRef.current = null;
+    setWorkspaceActionError(null);
+    setIsSavingSpace(false);
+    setSpaceBusyId(null);
+    setCaptureStatus(null);
+    setCaptureLoadStatus('idle');
+    setCaptureError(null);
+    setCaptureNotice(null);
+    setIsUpdatingCapture(false);
+    setIsPollingCapture(false);
+    setInboxItems([]);
+    setInboxStatus('idle');
+    setInboxError(null);
+    setInboxBusyId(null);
+    setBriefingItems([]);
+    setBriefingItemsStatus('idle');
+    setBriefingItemsError(null);
+    setIsRefreshingBriefingItems(false);
+    setBriefingItemsBusyId(null);
+    setPendingImages([]);
+    setImageError(null);
+    setImageHint(null);
+    setIsPreparingImages(false);
   }, [resetVoiceUi, stopVoiceResources]);
 
   const handleAccessError = useCallback(
@@ -1205,6 +1444,8 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(readyResponse);
         setConnectionStatus('online');
         setStatusError(null);
+        connectivityRef.current.recordSuccess();
+        setLastSeenAt(Date.now());
       } catch (error) {
         if (signal?.aborted || isAbortError(error)) {
           return;
@@ -1212,6 +1453,7 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(null);
         setConnectionStatus('offline');
         setStatusError(errorMessage(error));
+        connectivityRef.current.recordFailure();
       }
     },
     [fetchStatusSnapshot],
@@ -1228,6 +1470,8 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(readyResponse);
         setConnectionStatus('online');
         setStatusError(null);
+        connectivityRef.current.recordSuccess();
+        setLastSeenAt(Date.now());
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {
           return;
@@ -1235,6 +1479,7 @@ export function useAthenaApp(api: AthenaApi) {
         setReadiness(null);
         setConnectionStatus('offline');
         setStatusError(errorMessage(error));
+        connectivityRef.current.recordFailure();
       }
     };
     void syncStatus();
@@ -1247,18 +1492,27 @@ export function useAthenaApp(api: AthenaApi) {
       setReadiness(null);
       setStatusError('This device appears to be offline.');
     };
-    const handleInterval = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshStatus({ silent: true });
-      }
+    let timerId = 0;
+    const scheduleNext = () => {
+      const delay =
+        connectivityRef.current.failures > 0
+          ? connectivityRef.current.delayMs()
+          : 30_000;
+      timerId = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') {
+          void refreshStatus({ silent: true }).finally(scheduleNext);
+        } else {
+          scheduleNext();
+        }
+      }, delay);
     };
+    scheduleNext();
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    const intervalId = window.setInterval(handleInterval, 30_000);
     return () => {
       controller.abort();
-      window.clearInterval(intervalId);
+      window.clearTimeout(timerId);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -1371,6 +1625,1190 @@ export function useAthenaApp(api: AthenaApi) {
   const retryConversations = useCallback(() => {
     void loadConversations();
   }, [loadConversations]);
+
+  const loadSpaces = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.listSpaces) {
+        return;
+      }
+      const requestId = ++spacesRequestRef.current;
+      setSpacesStatus('loading');
+      setSpacesError(null);
+      try {
+        const items = await api.listSpaces({ signal });
+        if (requestId !== spacesRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSpaces(items);
+        setSpacesStatus('ready');
+        setActiveSpaceId((current) => {
+          const valid =
+            current && items.some((space) => space.id === current) ? current : null;
+          activeSpaceRef.current = valid;
+          return valid;
+        });
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setSpacesError(errorMessage(error));
+        setSpacesStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadCaptureStatus = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.getCaptureStatus) {
+        return;
+      }
+      const requestId = ++captureRequestRef.current;
+      setCaptureLoadStatus('loading');
+      setCaptureError(null);
+      try {
+        const status = await api.getCaptureStatus({ signal });
+        if (requestId !== captureRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setCaptureStatus(status);
+        setCaptureLoadStatus('ready');
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setCaptureError(errorMessage(error));
+        setCaptureLoadStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadInbox = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.listInbox) {
+        return;
+      }
+      const requestId = ++inboxRequestRef.current;
+      setInboxStatus('loading');
+      setInboxError(null);
+      try {
+        const response = await api.listInbox({ signal });
+        if (requestId !== inboxRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setInboxItems(response.items);
+        setInboxStatus('ready');
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setInboxError(errorMessage(error));
+        setInboxStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadBriefingItems = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      if (!api.listBriefingItems) {
+        return;
+      }
+      const requestId = ++briefingItemsRequestRef.current;
+      setBriefingItemsStatus('loading');
+      setBriefingItemsError(null);
+      try {
+        const response = await api.listBriefingItems({ signal });
+        if (requestId !== briefingItemsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setBriefingItems(response.briefings);
+        setBriefingItemsStatus('ready');
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setBriefingItemsError(errorMessage(error));
+        setBriefingItemsStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSpaces(controller.signal);
+    void loadCaptureStatus(controller.signal);
+    void loadInbox(controller.signal);
+    void loadBriefingItems(controller.signal);
+    return () => controller.abort();
+  }, [authStatus, loadSpaces, loadCaptureStatus, loadInbox, loadBriefingItems]);
+
+  const loadNotifications = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.listNotifications) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++notificationsRequestRef.current;
+      if (!silent) {
+        setNotificationsStatus('loading');
+        setNotificationsError(null);
+      }
+      try {
+        const payload = await api.listNotifications({ limit: 50, signal });
+        if (requestId !== notificationsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setNotifications(payload.notifications);
+        setNotificationTotal(payload.total);
+        setUnreadCount(payload.unread_count);
+        setNotificationsStatus('ready');
+        setNotificationsError(null);
+      } catch (error) {
+        if (
+          requestId !== notificationsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setNotificationsError(errorMessage(error));
+        if (!silent) {
+          setNotificationsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.listNotifications) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadNotifications({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadNotifications]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.listNotifications) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadNotifications({ silent: true });
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [api, authStatus, loadNotifications]);
+
+  const presentActivity = useCallback(
+    (entry: ActivityEntry | null | undefined): void => {
+      if (!entry || !entry.undoable || entry.undo_state !== 'available') {
+        return;
+      }
+      if (lastActivityIdRef.current === entry.id) {
+        return;
+      }
+      lastActivityIdRef.current = entry.id;
+      setActivityActionError(null);
+      setActivityToast(entry);
+    },
+    [],
+  );
+
+  const syncActivity = useCallback(
+    async (options: { prime?: boolean } = {}): Promise<void> => {
+      if (!api.listActivity) {
+        return;
+      }
+      const requestId = ++activityRequestRef.current;
+      try {
+        const payload = await api.listActivity({ limit: 1 });
+        if (requestId !== activityRequestRef.current) {
+          return;
+        }
+        const latest = payload.activity[0] ?? null;
+        if (options.prime) {
+          lastActivityIdRef.current = latest?.id ?? null;
+          return;
+        }
+        if (!latest) {
+          return;
+        }
+        presentActivity(latest);
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        handleAccessError(error);
+      }
+    },
+    [api, handleAccessError, presentActivity],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.listActivity) {
+      return;
+    }
+    void syncActivity({ prime: true });
+  }, [api, authStatus, syncActivity]);
+
+  useEffect(() => {
+    if (!activityToast) {
+      return;
+    }
+    const expiresMs = activityToast.expires_at
+      ? Date.parse(activityToast.expires_at)
+      : Number.NaN;
+    const delay = Number.isFinite(expiresMs)
+      ? Math.max(0, Math.min(expiresMs - Date.now(), 10_000))
+      : 10_000;
+    const timer = window.setTimeout(() => {
+      setActivityToast((current) =>
+        current?.id === activityToast.id ? null : current,
+      );
+    }, Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [activityToast]);
+
+  const dismissActivityToast = useCallback(() => {
+    setActivityToast(null);
+    setActivityActionError(null);
+  }, []);
+
+  const loadPermissions = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.getPermissions) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++permissionsRequestRef.current;
+      if (!silent) {
+        setPermissionsStatus('loading');
+        setPermissionsError(null);
+      }
+      try {
+        const payload = await api.getPermissions({ signal });
+        if (requestId !== permissionsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setPermissions(payload);
+        setPermissionsStatus('ready');
+        setPermissionsError(null);
+      } catch (error) {
+        if (
+          requestId !== permissionsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setPermissionsError(errorMessage(error));
+          setPermissionsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.getPermissions) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadPermissions({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadPermissions]);
+
+  const refreshPermissions = useCallback(() => {
+    setPermissionsError(null);
+    setTrustActionError(null);
+    void loadPermissions();
+  }, [loadPermissions]);
+
+  const grantTrust = useCallback(
+    async (toolName: string): Promise<void> => {
+      if (!api.addTrustRule) {
+        return;
+      }
+      setTrustBusyTool(toolName);
+      setTrustActionError(null);
+      try {
+        const response = await api.addTrustRule(toolName);
+        setToolPolicy((previous) =>
+          previous
+            ? {
+                ...previous,
+                trusted_tools: response.trusted_tools,
+                trust_offers: response.trust_offers,
+              }
+            : previous,
+        );
+        setAnnouncement(`Trusted ${toolName} for automatic approval.`);
+        await loadPermissions({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setTrustActionError(errorMessage(error));
+      } finally {
+        setTrustBusyTool((current) => (current === toolName ? null : current));
+      }
+    },
+    [api, handleAccessError, loadPermissions],
+  );
+
+  const revokeTrust = useCallback(
+    async (toolName: string): Promise<void> => {
+      if (!api.removeTrustRule) {
+        return;
+      }
+      setTrustBusyTool(toolName);
+      setTrustActionError(null);
+      try {
+        const response = await api.removeTrustRule(toolName);
+        setToolPolicy((previous) =>
+          previous
+            ? {
+                ...previous,
+                trusted_tools: response.trusted_tools,
+                trust_offers: response.trust_offers,
+              }
+            : previous,
+        );
+        setAnnouncement(`Removed trust for ${toolName}.`);
+        await loadPermissions({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setTrustActionError(errorMessage(error));
+      } finally {
+        setTrustBusyTool((current) => (current === toolName ? null : current));
+      }
+    },
+    [api, handleAccessError, loadPermissions],
+  );
+
+  const loadSettingsOverview = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.getSettingsOverview) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++settingsRequestRef.current;
+      if (!silent) {
+        setSettingsStatus('loading');
+        setSettingsError(null);
+      }
+      try {
+        const payload = await api.getSettingsOverview({ signal });
+        if (requestId !== settingsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSettingsPreferences(payload.preferences);
+        setStyleNotes(payload.style_notes);
+        setChecklist(payload.checklist);
+        setSearchCache(payload.search_cache);
+        setSettingsStatus('ready');
+        setSettingsError(null);
+      } catch (error) {
+        if (
+          requestId !== settingsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setSettingsError(errorMessage(error));
+          setSettingsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadDevices = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.listDevices) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++devicesRequestRef.current;
+      if (!silent) {
+        setDevicesStatus('loading');
+        setDevicesError(null);
+      }
+      try {
+        const payload = await api.listDevices({ signal });
+        if (requestId !== devicesRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setDevices(payload.devices);
+        setDevicesStatus('ready');
+        setDevicesError(null);
+      } catch (error) {
+        if (
+          requestId !== devicesRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        if (!silent) {
+          setDevicesError(errorMessage(error));
+          setDevicesStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.getSettingsOverview) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSettingsOverview({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadSettingsOverview]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'settings') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadSettingsOverview({ silent: true, signal: controller.signal });
+    void loadDevices({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, activeView, authStatus, loadDevices, loadSettingsOverview]);
+
+  const refreshSettings = useCallback(() => {
+    setSettingsError(null);
+    setPreferencesError(null);
+    setStyleNotesError(null);
+    setChecklistError(null);
+    setMaintenanceError(null);
+    setMaintenanceNotice(null);
+    void loadSettingsOverview();
+    void loadDevices();
+  }, [loadDevices, loadSettingsOverview]);
+
+  const savePreferences = useCallback(
+    async (preferences: UserPreferences): Promise<boolean> => {
+      if (!api.updatePreferences) {
+        return false;
+      }
+      setPreferencesBusy(true);
+      setPreferencesError(null);
+      try {
+        const response = await api.updatePreferences(preferences);
+        setSettingsPreferences(response.preferences);
+        setAnnouncement('Preferences saved.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setPreferencesError(errorMessage(error));
+        return false;
+      } finally {
+        setPreferencesBusy(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const saveStyleNotes = useCallback(
+    async (notes: string[]): Promise<boolean> => {
+      if (!api.saveStyleNotes) {
+        return false;
+      }
+      setStyleNotesBusy(true);
+      setStyleNotesError(null);
+      try {
+        const response = await api.saveStyleNotes(notes);
+        setStyleNotes(response.notes);
+        setAnnouncement('Answer style notes saved.');
+        await loadSettingsOverview({ silent: true });
+        await syncActivity();
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setStyleNotesError(errorMessage(error));
+        return false;
+      } finally {
+        setStyleNotesBusy(false);
+      }
+    },
+    [api, handleAccessError, loadSettingsOverview, syncActivity],
+  );
+
+  const dismissChecklist = useCallback(async (): Promise<boolean> => {
+    if (!api.dismissChecklist) {
+      return false;
+    }
+    setChecklistBusy(true);
+    setChecklistError(null);
+    try {
+      const response = await api.dismissChecklist();
+      setChecklist(response.checklist);
+      setAnnouncement('Setup checklist dismissed.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setChecklistError(errorMessage(error));
+      return false;
+    } finally {
+      setChecklistBusy(false);
+    }
+  }, [api, handleAccessError]);
+
+  const restoreChecklist = useCallback(async (): Promise<boolean> => {
+    if (!api.restoreChecklist) {
+      return false;
+    }
+    setChecklistBusy(true);
+    setChecklistError(null);
+    try {
+      const response = await api.restoreChecklist();
+      setChecklist(response.checklist);
+      setAnnouncement('Setup checklist restored.');
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setChecklistError(errorMessage(error));
+      return false;
+    } finally {
+      setChecklistBusy(false);
+    }
+  }, [api, handleAccessError]);
+
+  const clearSearchCache = useCallback(async (): Promise<boolean> => {
+    if (!api.clearSearchCache) {
+      return false;
+    }
+    setIsClearingSearchCache(true);
+    setMaintenanceError(null);
+    setMaintenanceNotice(null);
+    try {
+      const response = await api.clearSearchCache();
+      setSearchCache(response.cache);
+      const message = `Cleared ${response.cleared} cached search ${
+        response.cleared === 1 ? 'entry' : 'entries'
+      }.`;
+      setMaintenanceNotice(message);
+      setAnnouncement(message);
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setMaintenanceError(errorMessage(error));
+      return false;
+    } finally {
+      setIsClearingSearchCache(false);
+    }
+  }, [api, handleAccessError]);
+
+  const runProviderTestFromSettings = useCallback(
+    async (modelKey: string): Promise<void> => {
+      if (!api.testProviderFromSettings) {
+        return;
+      }
+      setProviderTestStates((previous) => ({
+        ...previous,
+        [modelKey]: { status: 'testing' },
+      }));
+      try {
+        const result = await api.testProviderFromSettings(modelKey);
+        setProviderTestStates((previous) => ({
+          ...previous,
+          [modelKey]: {
+            status: result.ok ? 'success' : 'error',
+            result,
+          },
+        }));
+        setAnnouncement(
+          result.ok
+            ? 'Provider test succeeded.'
+            : `Provider test failed: ${result.message}`,
+        );
+        await loadSettingsOverview({ silent: true });
+      } catch (error) {
+        if (isAbortError(error)) {
+          setProviderTestStates((previous) => {
+            const next = { ...previous };
+            delete next[modelKey];
+            return next;
+          });
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        const message =
+          error instanceof ApiError && error.code === 'rate_limited'
+            ? 'Rate limited: wait about a minute before testing this provider again.'
+            : errorMessage(error);
+        setProviderTestStates((previous) => ({
+          ...previous,
+          [modelKey]: { status: 'error', error: message },
+        }));
+      }
+    },
+    [api, handleAccessError, loadSettingsOverview],
+  );
+
+  const renameDevice = useCallback(
+    async (deviceId: string, deviceName: string): Promise<boolean> => {
+      if (!api.renameDevice) {
+        return false;
+      }
+      setDeviceBusyId(deviceId);
+      setDevicesActionError(null);
+      try {
+        const response = await api.renameDevice(deviceId, deviceName);
+        setDevices((previous) =>
+          previous.map((device) =>
+            device.id === deviceId ? response.device : device,
+          ),
+        );
+        setAnnouncement('Device renamed.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setDevicesActionError(errorMessage(error));
+        return false;
+      } finally {
+        setDeviceBusyId((current) => (current === deviceId ? null : current));
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const revokeDevice = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      if (!api.revokeDevice) {
+        return false;
+      }
+      setDeviceBusyId(deviceId);
+      setDevicesActionError(null);
+      try {
+        const response = await api.revokeDevice(deviceId);
+        if (response.current) {
+          resetWorkspace();
+          setAccessError(null);
+          setSessionNotice('This device was signed out. Sign in again to continue.');
+          setAuthStatus('unauthenticated');
+          return true;
+        }
+        setDevices((previous) =>
+          previous.filter((device) => device.id !== deviceId),
+        );
+        setAnnouncement('Device revoked.');
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return false;
+        }
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setDevicesActionError(errorMessage(error));
+        return false;
+      } finally {
+        setDeviceBusyId((current) => (current === deviceId ? null : current));
+      }
+    },
+    [api, handleAccessError, resetWorkspace],
+  );
+
+  const revokeOtherDevices = useCallback(async (): Promise<boolean> => {
+    if (!api.revokeOtherDevices) {
+      return false;
+    }
+    setIsRevokingOtherDevices(true);
+    setDevicesActionError(null);
+    try {
+      const response = await api.revokeOtherDevices();
+      setDevices((previous) =>
+        previous.filter(
+          (device) => device.current || device.id === response.current_device_id,
+        ),
+      );
+      const message = `Signed out ${response.revoked_count} other ${
+        response.revoked_count === 1 ? 'device' : 'devices'
+      }.`;
+      setAnnouncement(message);
+      return true;
+    } catch (error) {
+      if (isAbortError(error)) {
+        return false;
+      }
+      if (handleAccessError(error)) {
+        return false;
+      }
+      setDevicesActionError(errorMessage(error));
+      return false;
+    } finally {
+      setIsRevokingOtherDevices(false);
+    }
+  }, [api, handleAccessError]);
+
+  const getMessageContext = useCallback(
+    async (
+      conversationId: string,
+      messageId: string,
+    ): Promise<MessageContext | null> => {
+      if (!api.getMessageContext) {
+        return null;
+      }
+      try {
+        return await api.getMessageContext(conversationId, messageId);
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        handleAccessError(error);
+        return null;
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const selectActiveSpace = useCallback(
+    async (spaceId: string | null): Promise<void> => {
+      const previous = activeSpaceRef.current;
+      activeSpaceRef.current = spaceId;
+      setActiveSpaceId(spaceId);
+      setWorkspaceActionError(null);
+      uiStateRef.current = { ...uiStateRef.current, active_space_id: spaceId };
+      if (!api.saveUiState) {
+        return;
+      }
+      try {
+        await api.saveUiState(uiStateRef.current);
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        activeSpaceRef.current = previous;
+        setActiveSpaceId(previous);
+        uiStateRef.current = { ...uiStateRef.current, active_space_id: previous };
+        setWorkspaceActionError(errorMessage(error));
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const createSpace = useCallback(
+    async (input: SpaceInput): Promise<boolean> => {
+      if (!api.createSpace) {
+        setWorkspaceActionError('Spaces are unavailable in this mode.');
+        return false;
+      }
+      setIsSavingSpace(true);
+      setWorkspaceActionError(null);
+      try {
+        const created = await api.createSpace(input);
+        setSpaces((previous) =>
+          [...previous.filter((item) => item.id !== created.id), created].sort((a, b) =>
+            a.name.localeCompare(b.name),
+          ),
+        );
+        setSpacesStatus('ready');
+        setAnnouncement(`Space ${created.name} created.`);
+        return true;
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setWorkspaceActionError(errorMessage(error));
+        return false;
+      } finally {
+        setIsSavingSpace(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const updateSpace = useCallback(
+    async (spaceId: string, input: Partial<SpaceInput>): Promise<boolean> => {
+      if (!api.updateSpace) {
+        setWorkspaceActionError('Spaces are unavailable in this mode.');
+        return false;
+      }
+      setSpaceBusyId(spaceId);
+      setWorkspaceActionError(null);
+      try {
+        const updated = await api.updateSpace(spaceId, input);
+        setSpaces((previous) =>
+          previous
+            .map((item) => (item.id === updated.id ? updated : item))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        );
+        setAnnouncement(`Space ${updated.name} updated.`);
+        return true;
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return false;
+        }
+        setWorkspaceActionError(errorMessage(error));
+        return false;
+      } finally {
+        setSpaceBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const deleteSpace = useCallback(
+    async (spaceId: string): Promise<void> => {
+      if (!api.deleteSpace) {
+        setWorkspaceActionError('Spaces are unavailable in this mode.');
+        return;
+      }
+      setSpaceBusyId(spaceId);
+      setWorkspaceActionError(null);
+      try {
+        await api.deleteSpace(spaceId);
+        setSpaces((previous) => previous.filter((item) => item.id !== spaceId));
+        setConversations((previous) =>
+          previous.map((conversation) =>
+            conversation.space_id === spaceId
+              ? { ...conversation, space_id: null }
+              : conversation,
+          ),
+        );
+        if (activeSpaceRef.current === spaceId) {
+          activeSpaceRef.current = null;
+          setActiveSpaceId(null);
+          uiStateRef.current = { ...uiStateRef.current, active_space_id: null };
+          if (api.saveUiState) {
+            void api.saveUiState(uiStateRef.current).catch(() => undefined);
+          }
+        }
+        setAnnouncement('Space deleted.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setWorkspaceActionError(errorMessage(error));
+      } finally {
+        setSpaceBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const updateCaptureSettings = useCallback(
+    async (input: Partial<CaptureSettings>): Promise<void> => {
+      if (!api.updateCaptureSettings) {
+        setCaptureError('Capture is unavailable in this mode.');
+        return;
+      }
+      setIsUpdatingCapture(true);
+      setCaptureError(null);
+      try {
+        const status = await api.updateCaptureSettings(input);
+        setCaptureStatus(status);
+        setCaptureLoadStatus('ready');
+        setAnnouncement('Capture settings updated.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setCaptureError(errorMessage(error));
+      } finally {
+        setIsUpdatingCapture(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const pollCapture = useCallback(
+    async (source?: 'gmail' | 'drive'): Promise<void> => {
+      if (!api.pollCapture) {
+        setCaptureError('Capture is unavailable in this mode.');
+        return;
+      }
+      setIsPollingCapture(true);
+      setCaptureError(null);
+      setCaptureNotice(null);
+      try {
+        const result = source
+          ? await api.pollCapture({ source })
+          : await api.pollCapture({});
+        const parts = result.sources.map((entry) =>
+          entry.error
+            ? `${entry.source}: ${entry.error}`
+            : `${entry.source}: ${entry.captured} captured`,
+        );
+        setCaptureNotice(
+          `Capture finished — ${result.captured} new item${
+            result.captured === 1 ? '' : 's'
+          }${parts.length ? ` (${parts.join(' · ')})` : ''}.`,
+        );
+        await loadInbox();
+        setAnnouncement(`Capture finished with ${result.captured} new items.`);
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setCaptureError(errorMessage(error));
+      } finally {
+        setIsPollingCapture(false);
+      }
+    },
+    [api, handleAccessError, loadInbox],
+  );
+
+  const updateInboxItem = useCallback(
+    async (
+      itemId: string,
+      status: InboxItem['status'],
+    ): Promise<void> => {
+      if (!api.updateInboxItem) {
+        return;
+      }
+      setInboxBusyId(itemId);
+      setInboxError(null);
+      try {
+        const updated = await api.updateInboxItem(itemId, status);
+        setInboxItems((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setAnnouncement(status === 'accepted' ? 'Inbox item accepted.' : 'Inbox item dismissed.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setInboxError(errorMessage(error));
+      } finally {
+        setInboxBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const refreshBriefingItems = useCallback(async (): Promise<void> => {
+    if (!api.refreshBriefingItems) {
+      return;
+    }
+    setIsRefreshingBriefingItems(true);
+    setBriefingItemsError(null);
+    try {
+      await api.refreshBriefingItems();
+      await loadBriefingItems();
+      setAnnouncement('Briefings refreshed.');
+    } catch (error) {
+      if (handleAccessError(error)) {
+        return;
+      }
+      setBriefingItemsError(errorMessage(error));
+    } finally {
+      setIsRefreshingBriefingItems(false);
+    }
+  }, [api, handleAccessError, loadBriefingItems]);
+
+  const dismissBriefingItem = useCallback(
+    async (briefingId: string): Promise<void> => {
+      if (!api.dismissBriefingItem) {
+        return;
+      }
+      setBriefingItemsBusyId(briefingId);
+      setBriefingItemsError(null);
+      try {
+        const updated = await api.dismissBriefingItem(briefingId);
+        setBriefingItems((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setAnnouncement('Briefing dismissed.');
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setBriefingItemsError(errorMessage(error));
+      } finally {
+        setBriefingItemsBusyId(null);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const clearWorkspaceActionError = useCallback(() => {
+    setWorkspaceActionError(null);
+  }, []);
+
+  const clearCaptureNotice = useCallback(() => {
+    setCaptureNotice(null);
+  }, []);
+
+  const addImages = useCallback(
+    async (files: File[]): Promise<void> => {
+      if (!api.uploadImage) {
+        setImageError('Photo input is unavailable in this mode.');
+        return;
+      }
+      setImageError(null);
+      setImageHint(null);
+      let currentCount = pendingImages.length;
+      if (currentCount >= MAX_IMAGE_ATTACHMENTS) {
+        setImageError('You can attach up to 3 images.');
+        return;
+      }
+      const accepted = files.slice(0, MAX_IMAGE_ATTACHMENTS - currentCount);
+      if (files.length > accepted.length) {
+        setImageError('You can attach up to 3 images. Extra files were skipped.');
+      }
+      setIsPreparingImages(true);
+      try {
+        for (const file of accepted) {
+          if (currentCount >= MAX_IMAGE_ATTACHMENTS) {
+            break;
+          }
+          const localId = `pending-image-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 8)}`;
+          try {
+            const prepared = await prepareImageFile(file);
+            setPendingImages((previous) => [
+              ...previous,
+              {
+                id: localId,
+                name: file.name || 'image',
+                mimeType: prepared.mimeType,
+                status: 'uploading',
+              },
+            ]);
+            currentCount += 1;
+            const uploaded = await api.uploadImage(prepared.bytes, prepared.mimeType);
+            if (!uploaded.vision_available) {
+              setPendingImages((previous) =>
+                previous.filter((item) => item.id !== localId),
+              );
+              currentCount = Math.max(0, currentCount - 1);
+              setImageHint(
+                uploaded.vision_hint ??
+                  'No enabled model supports image input. Add vision capability to a model to use photos.',
+              );
+              continue;
+            }
+            setPendingImages((previous) =>
+              previous.map((item) =>
+                item.id === localId
+                  ? { ...item, status: 'ready', imageId: uploaded.image.id }
+                  : item,
+              ),
+            );
+          } catch (error) {
+            setPendingImages((previous) =>
+              previous.filter((item) => item.id !== localId),
+            );
+            if (handleAccessError(error)) {
+              return;
+            }
+            setImageError(errorMessage(error));
+          }
+        }
+      } finally {
+        setIsPreparingImages(false);
+      }
+    },
+    [api, handleAccessError, pendingImages.length],
+  );
+
+  const removePendingImage = useCallback((imageId: string) => {
+    setPendingImages((previous) => previous.filter((item) => item.id !== imageId));
+  }, []);
+
+  const clearImageMessages = useCallback(() => {
+    setImageError(null);
+    setImageHint(null);
+  }, []);
+
+  useEffect(() => {
+    const shared = consumeShareTarget();
+    if (!shared?.prefill) {
+      return;
+    }
+    setComposerDraft((current) => current || shared.prefill);
+    setAnnouncement('Shared content added to the message box.');
+  }, []);
+
 
   const loadIntelligence = useCallback(
     async (options: { silent?: boolean; signal?: AbortSignal } = {}): Promise<void> => {
@@ -1792,6 +3230,7 @@ export function useAthenaApp(api: AthenaApi) {
   }, []);
 
   const navigateTo = useCallback((view: DashboardView) => {
+    navigatedRef.current = true;
     withViewTransition(() => setActiveView(view));
   }, []);
 
@@ -1839,6 +3278,29 @@ export function useAthenaApp(api: AthenaApi) {
     navigateTo('system');
     setSidebarOpen(false);
   }, [navigateTo]);
+
+  const showWorkspace = useCallback(() => {
+    navigateTo('workspace');
+    setSidebarOpen(false);
+  }, [navigateTo]);
+
+  const showPermissions = useCallback(() => {
+    navigateTo('permissions');
+    setSidebarOpen(false);
+    if (api.getPermissions) {
+      void loadPermissions({ silent: true });
+    }
+    void loadToolPolicy({ silent: true });
+  }, [api, loadPermissions, loadToolPolicy, navigateTo]);
+
+  const showSettings = useCallback(() => {
+    navigateTo('settings');
+    setSidebarOpen(false);
+  }, [navigateTo]);
+
+  const clearMaintenanceNotice = useCallback(() => {
+    setMaintenanceNotice(null);
+  }, []);
 
   const clearIntelligenceActionError = useCallback(
     () => setIntelligenceActionError(null),
@@ -1968,6 +3430,7 @@ export function useAthenaApp(api: AthenaApi) {
         const created = await api.createMemory(input);
         setAnnouncement('Memory saved.');
         await loadMemories({ silent: true });
+        void syncActivity();
         return created;
       } catch (error) {
         if (isAbortError(error)) {
@@ -1982,7 +3445,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingMemory(false);
       }
     },
-    [api, handleAccessError, loadMemories],
+    [api, handleAccessError, loadMemories, syncActivity],
   );
 
   const updateMemory = useCallback(
@@ -2014,6 +3477,7 @@ export function useAthenaApp(api: AthenaApi) {
           }
         }
         await loadMemories({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2028,7 +3492,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingMemory(false);
       }
     },
-    [api, handleAccessError, loadMemories],
+    [api, handleAccessError, loadMemories, syncActivity],
   );
 
   const deleteMemory = useCallback(
@@ -2049,6 +3513,7 @@ export function useAthenaApp(api: AthenaApi) {
         setMemoryTotal((previous) => Math.max(0, previous - 1));
         setAnnouncement('Stored memory deleted. Conversation history was not changed.');
         await loadMemories({ silent: true });
+        void syncActivity();
         return true;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2063,7 +3528,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsDeletingMemoryId(null);
       }
     },
-    [api, handleAccessError, loadMemories],
+    [api, handleAccessError, loadMemories, syncActivity],
   );
 
   const exportMemories = useCallback(async (): Promise<MemoryExport | null> => {
@@ -2273,6 +3738,7 @@ export function useAthenaApp(api: AthenaApi) {
         const created = await api.createTask(input);
         setAnnouncement('Task created.');
         await loadTasks({ silent: true });
+        void syncActivity();
         return created;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2287,7 +3753,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingTask(false);
       }
     },
-    [api, handleAccessError, loadTasks],
+    [api, handleAccessError, loadTasks, syncActivity],
   );
 
   const updateTask = useCallback(
@@ -2298,6 +3764,7 @@ export function useAthenaApp(api: AthenaApi) {
         const updated = await api.updateTask(taskId, input);
         setAnnouncement('Task updated.');
         await loadTasks({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2312,7 +3779,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingTask(false);
       }
     },
-    [api, handleAccessError, loadTasks],
+    [api, handleAccessError, loadTasks, syncActivity],
   );
 
   const completeTask = useCallback(
@@ -2324,6 +3791,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Task marked done.');
         await loadTasks({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2338,7 +3806,7 @@ export function useAthenaApp(api: AthenaApi) {
         setTaskBusyId(null);
       }
     },
-    [api, handleAccessError, loadBriefings, loadTasks],
+    [api, handleAccessError, loadBriefings, loadTasks, syncActivity],
   );
 
   const archiveTask = useCallback(
@@ -2350,6 +3818,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Task archived.');
         await loadTasks({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2364,7 +3833,7 @@ export function useAthenaApp(api: AthenaApi) {
         setTaskBusyId(null);
       }
     },
-    [api, handleAccessError, loadBriefings, loadTasks],
+    [api, handleAccessError, loadBriefings, loadTasks, syncActivity],
   );
 
   const createReminder = useCallback(
@@ -2376,6 +3845,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Reminder created.');
         await loadReminders({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return created;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2390,7 +3860,7 @@ export function useAthenaApp(api: AthenaApi) {
         setIsSavingReminder(false);
       }
     },
-    [api, handleAccessError, loadBriefings, loadReminders],
+    [api, handleAccessError, loadBriefings, loadReminders, syncActivity],
   );
 
   const cancelReminder = useCallback(
@@ -2402,6 +3872,7 @@ export function useAthenaApp(api: AthenaApi) {
         setAnnouncement('Reminder cancelled.');
         await loadReminders({ silent: true });
         await loadBriefings({ silent: true });
+        void syncActivity();
         return updated;
       } catch (error) {
         if (isAbortError(error)) {
@@ -2416,8 +3887,52 @@ export function useAthenaApp(api: AthenaApi) {
         setReminderBusyId(null);
       }
     },
-    [api, handleAccessError, loadBriefings, loadReminders],
+    [api, handleAccessError, loadBriefings, loadReminders, syncActivity],
   );
+
+  const undoActivity = useCallback(async (): Promise<void> => {
+    if (!activityToast || !api.undoActivity) {
+      return;
+    }
+    const entry = activityToast;
+    setIsUndoingActivity(true);
+    setActivityActionError(null);
+    try {
+      const response = await api.undoActivity(entry.id);
+      setActivityToast(null);
+      setAnnouncement('Action undone.');
+      const kind = response.activity.kind;
+      if (kind === 'task') {
+        await loadTasks({ silent: true });
+        await loadBriefings({ silent: true });
+      } else if (kind === 'reminder') {
+        await loadReminders({ silent: true });
+        await loadBriefings({ silent: true });
+      } else if (kind === 'memory') {
+        await loadMemories({ silent: true });
+      }
+      void syncActivity();
+    } catch (error) {
+      if (isAbortError(error)) {
+        return;
+      }
+      if (handleAccessError(error)) {
+        return;
+      }
+      setActivityActionError(errorMessage(error));
+    } finally {
+      setIsUndoingActivity(false);
+    }
+  }, [
+    activityToast,
+    api,
+    handleAccessError,
+    loadBriefings,
+    loadMemories,
+    loadReminders,
+    loadTasks,
+    syncActivity,
+  ]);
 
   const loadResearchStatus = useCallback(
     async (
@@ -3430,6 +4945,206 @@ export function useAthenaApp(api: AthenaApi) {
     [api, clearSelectedDocument, handleAccessError, loadDocuments],
   );
 
+  const updateComposerDraft = useCallback((value: string) => {
+    setComposerDraft(value);
+  }, []);
+
+  useEffect(() => {
+    if (!activeConversationId || !api.saveDraft) {
+      return;
+    }
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+    }
+    const conversationId = activeConversationId;
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      if (activeConversationRef.current !== conversationId) {
+        return;
+      }
+      void api.saveDraft?.(conversationId, composerDraft).catch(() => undefined);
+    }, 500);
+    return () => {
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+    };
+  }, [api, activeConversationId, composerDraft]);
+
+  useEffect(() => {
+    if (!activeConversationId || !api.getDraft) {
+      return;
+    }
+    let cancelled = false;
+    const conversationId = activeConversationId;
+    void api
+      .getDraft(conversationId)
+      .then((draft) => {
+        if (cancelled || activeConversationRef.current !== conversationId) {
+          return;
+        }
+        setComposerDraft(draft?.content ?? '');
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, activeConversationId]);
+
+  const saveScrollOffset = useCallback(
+    (offset: number) => {
+      const conversationId = activeConversationRef.current;
+      if (!conversationId || !api.saveUiState) {
+        return;
+      }
+      const bounded = Math.max(0, Math.min(Math.round(offset), 5_000_000));
+      uiStateRef.current = {
+        ...uiStateRef.current,
+        last_conversation_id: conversationId,
+        scroll_offsets: {
+          ...uiStateRef.current.scroll_offsets,
+          [conversationId]: bounded,
+        },
+      };
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+      }
+      scrollSaveTimerRef.current = window.setTimeout(() => {
+        scrollSaveTimerRef.current = null;
+        void api.saveUiState?.(uiStateRef.current).catch(() => undefined);
+      }, 800);
+    },
+    [api],
+  );
+
+  const followStreamingMessage = useCallback(
+    async (conversationId: string, assistantId: string): Promise<void> => {
+      if (!api.reattachMessageEvents) {
+        return;
+      }
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+      activeStreamRef.current = { conversationId, assistantId };
+      busyRef.current = true;
+      setIsStreaming(true);
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === assistantId
+            ? { ...message, content: '', status: 'streaming' }
+            : message,
+        ),
+      );
+      try {
+        await api.reattachMessageEvents(conversationId, assistantId, {
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (activeConversationRef.current !== conversationId) {
+              return;
+            }
+            switch (event.type) {
+              case 'start':
+                activeStreamRef.current = {
+                  conversationId,
+                  assistantId: event.assistant_message_id,
+                };
+                break;
+              case 'delta':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? {
+                          ...message,
+                          content: message.content + event.text,
+                          updated_at: new Date().toISOString(),
+                        }
+                      : message,
+                  ),
+                );
+                break;
+              case 'sources':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? {
+                          ...message,
+                          sources: mergeToolSources(message.sources, event.sources),
+                        }
+                      : message,
+                  ),
+                );
+                break;
+              case 'notice':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? { ...message, notice: event.message }
+                      : message,
+                  ),
+                );
+                break;
+              case 'done':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? event.assistant_message
+                      : message,
+                  ),
+                );
+                setAnnouncement('Response complete.');
+                break;
+              case 'error':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? { ...event.assistant_message, notice: event.message }
+                      : message,
+                  ),
+                );
+                setChatError({
+                  message: event.message,
+                  code: event.code,
+                  canReload: true,
+                });
+                break;
+              case 'cancelled':
+                setMessages((previous) =>
+                  previous.map((message) =>
+                    message.id === assistantId
+                      ? event.assistant_message
+                      : message,
+                  ),
+                );
+                setAnnouncement('Generation stopped.');
+                break;
+              default:
+                break;
+            }
+          },
+        });
+      } catch (error) {
+        if (!isAbortError(error) && !handleAccessError(error)) {
+          void api
+            .getMessages(conversationId)
+            .then((result) => {
+              if (activeConversationRef.current === conversationId) {
+                setMessages(result.messages);
+              }
+            })
+            .catch(() => undefined);
+        }
+      } finally {
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+          activeStreamRef.current = null;
+          busyRef.current = false;
+          setIsStreaming(false);
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
   const loadMessages = useCallback(
     async (conversationId: string, showLoading = true): Promise<void> => {
       const requestId = ++messagesRequestRef.current;
@@ -3448,6 +5163,13 @@ export function useAthenaApp(api: AthenaApi) {
         setMessages(result.messages);
         setMessagesStatus('ready');
         setMessagesError(null);
+        const running = result.messages.find(
+          (message) =>
+            message.role === 'assistant' && message.status === 'streaming',
+        );
+        if (running && api.reattachMessageEvents) {
+          void followStreamingMessage(conversationId, running.id);
+        }
         setConversations((previous) =>
           sortConversations(
             previous.map((conversation) =>
@@ -3472,7 +5194,7 @@ export function useAthenaApp(api: AthenaApi) {
         setMessagesStatus('error');
       }
     },
-    [api, handleAccessError],
+    [api, handleAccessError, followStreamingMessage],
   );
 
   const resolveToolApproval = useCallback(
@@ -3514,6 +5236,13 @@ export function useAthenaApp(api: AthenaApi) {
             await loadMessages(conversationId, false);
           }
         }
+        if (action === 'execute') {
+          if (response.activity) {
+            presentActivity(response.activity);
+          } else {
+            void syncActivity();
+          }
+        }
         await loadToolApprovals({ silent: true });
       } catch (error) {
         if (isAbortError(error)) {
@@ -3530,7 +5259,7 @@ export function useAthenaApp(api: AthenaApi) {
         setApprovalBusyId(null);
       }
     },
-    [api, handleAccessError, loadMessages, loadToolApprovals],
+    [api, handleAccessError, loadMessages, loadToolApprovals, presentActivity, syncActivity],
   );
 
   const expireToolApproval = useCallback(
@@ -4206,13 +5935,21 @@ export function useAthenaApp(api: AthenaApi) {
       abortActiveStream();
       activeConversationRef.current = conversationId;
       setActiveConversationId(conversationId);
+      setComposerDraft('');
       setMessages([]);
       setMessagesStatus('loading');
       setMessagesError(null);
       setChatError(null);
+      uiStateRef.current = {
+        ...uiStateRef.current,
+        last_conversation_id: conversationId,
+      };
+      if (uiStateLoadedRef.current && api.saveUiState) {
+        void api.saveUiState(uiStateRef.current).catch(() => undefined);
+      }
       void loadMessages(conversationId, true);
     },
-    [abortActiveStream, loadMessages],
+    [abortActiveStream, api, loadMessages],
   );
 
   const reloadActiveConversation = useCallback(() => {
@@ -4229,15 +5966,96 @@ export function useAthenaApp(api: AthenaApi) {
     messagesRequestRef.current += 1;
     activeConversationRef.current = null;
     setActiveConversationId(null);
+    setComposerDraft('');
+    setPendingImages([]);
+    setImageError(null);
+    setImageHint(null);
     setMessages([]);
     setMessagesStatus('idle');
+    uiStateRef.current = { ...uiStateRef.current, last_conversation_id: null };
+    if (uiStateLoadedRef.current && api.saveUiState) {
+      void api.saveUiState(uiStateRef.current).catch(() => undefined);
+    }
     setMessagesError(null);
     setChatError(null);
     setOverrideError(null);
     setSidebarOpen(false);
     setActiveView('chat');
     setFocusComposerNonce((nonce) => nonce + 1);
-  }, [abortActiveStream]);
+  }, [abortActiveStream, api]);
+
+  // Restore handoff state from the server (never localStorage).
+  useEffect(() => {
+    if (
+      authStatus !== 'authenticated' ||
+      conversationsStatus !== 'ready' ||
+      uiStateLoadedRef.current ||
+      !api.getUiState
+    ) {
+      return;
+    }
+    uiStateLoadedRef.current = true;
+    let cancelled = false;
+    const uiStateSession = uiStateSessionRef.current;
+    void api
+      .getUiState()
+      .then((state) => {
+        if (cancelled) {
+          return;
+        }
+        uiStateRef.current = state;
+        if (state.active_space_id) {
+          activeSpaceRef.current = state.active_space_id;
+          setActiveSpaceId(state.active_space_id);
+        }
+        const lastId = state.last_conversation_id;
+        if (
+          lastId &&
+          !activeConversationRef.current &&
+          conversations.some((conversation) => conversation.id === lastId)
+        ) {
+          selectConversation(lastId);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (uiStateSessionRef.current === uiStateSession) {
+          setUiStateResolved(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, authStatus, conversations, conversationsStatus, selectConversation]);
+
+  useEffect(() => {
+    if (
+      authStatus !== 'authenticated' ||
+      settingsStatus !== 'ready' ||
+      defaultViewAppliedRef.current
+    ) {
+      return;
+    }
+    if (api.getUiState && !uiStateResolved) {
+      return;
+    }
+    defaultViewAppliedRef.current = true;
+    if (navigatedRef.current) {
+      return;
+    }
+    if (
+      settingsPreferences.default_view === 'chat' &&
+      !activeConversationRef.current
+    ) {
+      setActiveView('chat');
+    }
+  }, [
+    api,
+    authStatus,
+    settingsPreferences.default_view,
+    settingsStatus,
+    uiStateResolved,
+  ]);
 
   const openSidebar = useCallback(() => setSidebarOpen(true), []);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
@@ -4325,8 +6143,22 @@ export function useAthenaApp(api: AthenaApi) {
       const operation = ++operationRef.current;
       const taskCategory = selectedTaskCategory;
       const temporaryOverride = temporaryModelKey;
+      const requestKey = createIdempotencyKey();
+      const pendingImageIds = pendingImages
+        .filter((item) => item.status === 'ready' && item.imageId)
+        .map((item) => item.imageId as string);
       setChatError(null);
       setLogoutError(null);
+      setComposerDraft('');
+      if (pendingImageIds.length > 0) {
+        setPendingImages([]);
+        setImageError(null);
+        setImageHint(null);
+      }
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
 
       let conversationId = activeConversationRef.current;
       let createdConversation = false;
@@ -4334,7 +6166,11 @@ export function useAthenaApp(api: AthenaApi) {
       setIsStarting(true);
       try {
         if (!conversationId) {
-          const created = await api.createConversation();
+          const created = activeSpaceRef.current
+            ? await api.createConversation(undefined, {
+                spaceId: activeSpaceRef.current,
+              })
+            : await api.createConversation();
           if (operationRef.current !== operation) {
             return;
           }
@@ -4408,6 +6244,10 @@ export function useAthenaApp(api: AthenaApi) {
       setMessagesStatus('ready');
       setMessagesError(null);
       setIsStreaming(true);
+      activeStreamRef.current = {
+        conversationId: targetConversationId,
+        assistantId: localAssistantId,
+      };
       updateConversationAfterSend(targetConversationId, content);
       setAnnouncement(
         createdConversation ? 'New conversation started. ATHENA is responding.' : 'ATHENA is responding.',
@@ -4430,6 +6270,10 @@ export function useAthenaApp(api: AthenaApi) {
           case 'start':
             started = true;
             assistantId = event.assistant_message_id;
+            activeStreamRef.current = {
+              conversationId: targetConversationId,
+              assistantId: event.assistant_message_id,
+            };
             setMessages((previous) =>
               previous.map((message) => {
                 if (message.id === localUserId) {
@@ -4605,6 +6449,17 @@ export function useAthenaApp(api: AthenaApi) {
             streamAbortRef.current = null;
             setAnnouncement(`Response failed: ${event.message}`);
             break;
+          case 'cancelled':
+            terminal = true;
+            setMessages((previous) =>
+              previous.map((message) =>
+                message.id === assistantId ? event.assistant_message : message,
+              ),
+            );
+            setIsStreaming(false);
+            streamAbortRef.current = null;
+            setAnnouncement('Generation stopped.');
+            break;
         }
       };
 
@@ -4615,6 +6470,8 @@ export function useAthenaApp(api: AthenaApi) {
           taskCategory,
           temporaryModelKey: temporaryOverride,
           toolsEnabled,
+          idempotencyKey: requestKey,
+          ...(pendingImageIds.length > 0 ? { imageIds: pendingImageIds } : {}),
         });
         if (operationRef.current !== operation) {
           return;
@@ -4662,6 +6519,22 @@ export function useAthenaApp(api: AthenaApi) {
                 item.id !== assistantId,
             ),
           );
+          const isNetworkFailure =
+            !(error instanceof ApiError) || error.status >= 500;
+          if (isNetworkFailure) {
+            outboxRef.current.enqueue(
+              {
+                conversationId: targetConversationId,
+                content,
+                taskCategory,
+                temporaryModelKey: temporaryOverride,
+                toolsEnabled,
+                idempotencyKey: requestKey,
+              },
+              Date.now(),
+            );
+            setOutboxEntries(outboxRef.current.list());
+          }
           setChatError({
             message: errorMessage(error),
             code: error instanceof ApiError ? error.code : undefined,
@@ -4692,6 +6565,7 @@ export function useAthenaApp(api: AthenaApi) {
       } finally {
         if (operationRef.current === operation) {
           streamAbortRef.current = null;
+          activeStreamRef.current = null;
           busyRef.current = false;
           setIsStreaming(false);
           setIsStarting(false);
@@ -4724,6 +6598,7 @@ export function useAthenaApp(api: AthenaApi) {
       selectedTaskCategory,
       temporaryModelKey,
       toolsEnabled,
+      pendingImages,
       updateConversationAfterSend,
     ],
   );
@@ -4733,17 +6608,226 @@ export function useAthenaApp(api: AthenaApi) {
     if (!controller) {
       return;
     }
+    const active = activeStreamRef.current;
+    if (active && api.cancelMessageGeneration) {
+      void api
+        .cancelMessageGeneration(active.conversationId, active.assistantId)
+        .catch(() => undefined);
+    }
     setAnnouncement('Stopping generation.');
     controller.abort();
-  }, []);
+  }, [api]);
 
   const dismissChatError = useCallback(() => setChatError(null), []);
+
+  const dismissOutboxEntry = useCallback((id: string) => {
+    outboxRef.current.remove(id);
+    setOutboxEntries(outboxRef.current.list());
+  }, []);
+
+  const retryOutboxEntry = useCallback(async (id: string): Promise<void> => {
+    const entry = outboxRef.current.list().find((item) => item.id === id);
+    if (!entry) {
+      return;
+    }
+    outboxRef.current.markQueued(id);
+    setOutboxEntries(outboxRef.current.list());
+    if (
+      entry.conversationId &&
+      entry.conversationId !== activeConversationRef.current &&
+      conversations.some((item) => item.id === entry.conversationId)
+    ) {
+      selectConversation(entry.conversationId);
+    }
+    outboxRef.current.remove(id);
+    setOutboxEntries(outboxRef.current.list());
+    await sendMessage(entry.content);
+  }, [conversations, selectConversation, sendMessage]);
 
   const retryChatMessage = useCallback(() => {
     if (chatError?.retryContent) {
       void sendMessage(chatError.retryContent);
     }
   }, [chatError, sendMessage]);
+
+  const openNotifications = useCallback(() => {
+    setNotificationsOpen(true);
+    setNotificationActionError(null);
+    if (api.listNotifications) {
+      void loadNotifications({ silent: true });
+    }
+  }, [api, loadNotifications]);
+
+  const closeNotifications = useCallback(() => {
+    setNotificationsOpen(false);
+  }, []);
+
+  const toggleNotifications = useCallback(() => {
+    if (notificationsOpen) {
+      setNotificationsOpen(false);
+      return;
+    }
+    setNotificationsOpen(true);
+    setNotificationActionError(null);
+    if (api.listNotifications) {
+      void loadNotifications({ silent: true });
+    }
+  }, [api, loadNotifications, notificationsOpen]);
+
+  const refreshNotifications = useCallback(() => {
+    setNotificationActionError(null);
+    void loadNotifications();
+  }, [loadNotifications]);
+
+  const markNotificationRead = useCallback(
+    async (notificationId: string): Promise<void> => {
+      if (!api.markNotificationRead) {
+        return;
+      }
+      const target = notifications.find((item) => item.id === notificationId);
+      setNotificationBusyId(notificationId);
+      setNotificationActionError(null);
+      try {
+        const updated = await api.markNotificationRead(notificationId);
+        setNotifications((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        if (target?.status === 'unread' && updated.status === 'read') {
+          setUnreadCount((count) => Math.max(0, count - 1));
+        }
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setNotificationActionError(errorMessage(error));
+      } finally {
+        setNotificationBusyId((current) =>
+          current === notificationId ? null : current,
+        );
+      }
+    },
+    [api, handleAccessError, notifications],
+  );
+
+  const dismissNotification = useCallback(
+    async (notificationId: string): Promise<void> => {
+      if (!api.dismissNotification) {
+        return;
+      }
+      const target = notifications.find((item) => item.id === notificationId);
+      setNotificationBusyId(notificationId);
+      setNotificationActionError(null);
+      try {
+        const updated = await api.dismissNotification(notificationId);
+        setNotifications((previous) =>
+          previous.filter((item) => item.id !== updated.id),
+        );
+        setNotificationTotal((total) => Math.max(0, total - 1));
+        if (target?.status === 'unread') {
+          setUnreadCount((count) => Math.max(0, count - 1));
+        }
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setNotificationActionError(errorMessage(error));
+      } finally {
+        setNotificationBusyId((current) =>
+          current === notificationId ? null : current,
+        );
+      }
+    },
+    [api, handleAccessError, notifications],
+  );
+
+  const markAllNotificationsRead = useCallback(async (): Promise<void> => {
+    if (!api.markAllNotificationsRead) {
+      return;
+    }
+    setIsMarkingAllNotificationsRead(true);
+    setNotificationActionError(null);
+    try {
+      await api.markAllNotificationsRead();
+      const timestamp = new Date().toISOString();
+      setNotifications((previous) =>
+        previous.map((item) =>
+          item.status === 'unread'
+            ? {
+                ...item,
+                status: 'read',
+                read_at: item.read_at ?? timestamp,
+                updated_at: timestamp,
+              }
+            : item,
+        ),
+      );
+      setUnreadCount(0);
+    } catch (error) {
+      if (handleAccessError(error)) {
+        return;
+      }
+      setNotificationActionError(errorMessage(error));
+    } finally {
+      setIsMarkingAllNotificationsRead(false);
+    }
+  }, [api, handleAccessError]);
+
+  const handleNotificationAction = useCallback(
+    (notification: AthenaNotification): void => {
+      setNotificationsOpen(false);
+      if (notification.status === 'unread' && api.markNotificationRead) {
+        void markNotificationRead(notification.id);
+      }
+      switch (notification.action_target) {
+        case 'google':
+          showGoogle();
+          break;
+        case 'workspace':
+          showWorkspace();
+          break;
+        case 'tasks':
+          showTasks();
+          break;
+        case 'today':
+          showToday();
+          break;
+        case 'chat':
+          showChat();
+          break;
+        case 'research':
+          showResearch();
+          break;
+        case 'files':
+          showFiles();
+          break;
+        case 'memory':
+          showMemory();
+          break;
+        case 'intelligence':
+          showIntelligence();
+          break;
+        case 'system':
+          showSystem();
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      api,
+      markNotificationRead,
+      showChat,
+      showFiles,
+      showGoogle,
+      showIntelligence,
+      showMemory,
+      showResearch,
+      showSystem,
+      showTasks,
+      showToday,
+      showWorkspace,
+    ],
+  );
 
   const dismissAccessErrorAndRetry = useCallback(() => {
     setAccessError(null);
@@ -4766,9 +6850,136 @@ export function useAthenaApp(api: AthenaApi) {
   const activeConversation =
     conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
 
+  const reachabilityMessage = formatReachability(
+    connectionStatus === 'online',
+    lastSeenAt,
+  );
+  const restoredScrollTop = activeConversationId
+    ? (uiStateRef.current.scroll_offsets[activeConversationId] ?? 0)
+    : 0;
+
   return {
     mode: api.mode,
     authStatus,
+    composerDraft,
+    updateComposerDraft,
+    spaces,
+    spacesStatus,
+    spacesError,
+    activeSpaceId,
+    workspaceActionError,
+    clearWorkspaceActionError,
+    isSavingSpace,
+    spaceBusyId,
+    refreshSpaces: loadSpaces,
+    selectActiveSpace,
+    createSpace,
+    updateSpace,
+    deleteSpace,
+    captureStatus,
+    captureLoadStatus,
+    captureError,
+    captureNotice,
+    clearCaptureNotice,
+    isUpdatingCapture,
+    isPollingCapture,
+    refreshCaptureStatus: loadCaptureStatus,
+    updateCaptureSettings,
+    pollCapture,
+    inboxItems,
+    inboxStatus,
+    inboxError,
+    inboxBusyId,
+    refreshInbox: loadInbox,
+    updateInboxItem,
+    briefingItems,
+    briefingItemsStatus,
+    briefingItemsError,
+    isRefreshingBriefingItems,
+    briefingItemsBusyId,
+    refreshBriefingItems,
+    dismissBriefingItem,
+    notifications,
+    notificationTotal,
+    unreadCount,
+    notificationsStatus,
+    notificationsError,
+    notificationsOpen,
+    notificationBusyId,
+    isMarkingAllNotificationsRead,
+    notificationActionError,
+    notificationsSupported: typeof api.listNotifications === 'function',
+    openNotifications,
+    closeNotifications,
+    toggleNotifications,
+    refreshNotifications,
+    markNotificationRead,
+    dismissNotification,
+    markAllNotificationsRead,
+    handleNotificationAction,
+    activityToast,
+    isUndoingActivity,
+    activityActionError,
+    undoActivity,
+    dismissActivityToast,
+    permissions,
+    permissionsStatus,
+    permissionsError,
+    trustBusyTool,
+    trustActionError,
+    refreshPermissions,
+    grantTrust,
+    revokeTrust,
+    getMessageContext,
+    settingsSupported: typeof api.getSettingsOverview === 'function',
+    settingsPreferences,
+    settingsStatus,
+    settingsError,
+    preferencesBusy,
+    preferencesError,
+    styleNotes,
+    styleNotesBusy,
+    styleNotesError,
+    checklist,
+    checklistBusy,
+    checklistError,
+    searchCache,
+    isClearingSearchCache,
+    maintenanceError,
+    maintenanceNotice,
+    clearMaintenanceNotice,
+    devices,
+    devicesStatus,
+    devicesError,
+    devicesActionError,
+    deviceBusyId,
+    isRevokingOtherDevices,
+    providerTestStates,
+    refreshSettings,
+    refreshDevices: loadDevices,
+    savePreferences,
+    saveStyleNotes,
+    dismissChecklist,
+    restoreChecklist,
+    clearSearchCache,
+    runProviderTestFromSettings,
+    renameDevice,
+    revokeDevice,
+    revokeOtherDevices,
+    pendingImages,
+    imageError,
+    imageHint,
+    isPreparingImages,
+    addImages,
+    removePendingImage,
+    clearImageMessages,
+    outboxEntries,
+    dismissOutboxEntry,
+    retryOutboxEntry,
+    reachabilityMessage,
+    lastSeenAt,
+    restoredScrollTop,
+    saveScrollOffset,
     sessionNotice,
     reconnectNotice,
     dismissReconnectNotice,
@@ -4974,7 +7185,10 @@ export function useAthenaApp(api: AthenaApi) {
     showResearch,
     showFiles,
     showGoogle,
+    showWorkspace,
     showSystem,
+    showPermissions,
+    showSettings,
     setSelectedTaskCategory,
     selectTemporaryModel,
     updateRoutingMode,

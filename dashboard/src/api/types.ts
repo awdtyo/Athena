@@ -19,6 +19,8 @@ export interface Conversation {
   title: string;
   /** Conversation-scoped model override; null means use the global routing mode. */
   override_model_key?: string | null;
+  /** Optional workspace space binding (Phase 4). */
+  space_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +80,12 @@ export interface ToolPolicyLimits {
   max_tool_result_chars: number;
 }
 
+export interface TrustOffer {
+  tool_name: string;
+  approvals_count: number;
+  threshold: number;
+}
+
 export interface ToolPolicy {
   version: number;
   chat_tools_enabled: boolean;
@@ -86,6 +94,9 @@ export interface ToolPolicy {
   read_webpage_auto_approve_scope: string[];
   limits: ToolPolicyLimits;
   timezone: string;
+  trusted_tools?: string[];
+  trust_offers?: TrustOffer[];
+  trust_threshold?: number;
 }
 
 export interface ToolApprovalListResponse {
@@ -96,6 +107,47 @@ export interface ToolApprovalListResponse {
 export interface ToolApprovalActionResponse {
   approval: ToolApproval;
   result?: unknown;
+  activity?: ActivityEntry;
+}
+
+export interface MessageContextRoute {
+  mode: string | null;
+  task_category: string | null;
+  route_reason: string | null;
+  fallback_used?: boolean;
+}
+
+export interface MessageContextModel {
+  provider_id: string | null;
+  model_id: string | null;
+  model_key: string | null;
+}
+
+export interface MessageContextMemory {
+  id: string;
+  category: string;
+  subject: string;
+}
+
+export interface MessageContextStyleNotes {
+  count: number;
+  preview: string[];
+}
+
+export interface MessageContextTool {
+  tool_name: string;
+  status: string;
+  summary: string;
+}
+
+export interface MessageContext {
+  route: MessageContextRoute;
+  model: MessageContextModel;
+  space: { id: string; name: string } | null;
+  memories: MessageContextMemory[];
+  style_notes: MessageContextStyleNotes;
+  sources: ChatToolSource[];
+  tools: MessageContextTool[];
 }
 
 export interface Message {
@@ -112,10 +164,13 @@ export interface Message {
   model_id?: string | null;
   route_mode?: string | null;
   task_category?: string | null;
+  route_reason?: string | null;
   fallback_used?: boolean;
   /** Persisted tool calls and safe source metadata enriched by the backend. */
   tool_calls?: ChatToolCall[];
   sources?: ChatToolSource[];
+  /** Safe, bounded why-this-answer context returned by the backend. */
+  context?: MessageContext | null;
   /** Client-only safe error/status detail shown alongside an error message. */
   notice?: string;
 }
@@ -164,6 +219,38 @@ export interface ReadyResponse {
 export interface SessionResponse {
   authenticated: true;
   expires_at: string;
+  device_id?: string | null;
+}
+
+export interface AuthDevice {
+  id: string;
+  name: string;
+  user_agent_summary: string;
+  ip_prefix: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
+export interface DevicesResponse {
+  devices: AuthDevice[];
+  current_device_id: string;
+}
+
+export interface RenameDeviceResponse {
+  device: AuthDevice;
+}
+
+export interface RevokeDeviceResponse {
+  revoked: boolean;
+  current: boolean;
+  device_id: string;
+}
+
+export interface RevokeOtherDevicesResponse {
+  revoked_count: number;
+  current_device_id: string;
 }
 
 export interface LogoutResponse {
@@ -257,6 +344,65 @@ export interface ModelTestResult {
   health: ModelHealth;
 }
 
+export interface ProviderTestResult {
+  model_key: string;
+  ok: boolean;
+  code: string | null;
+  message: string;
+  latency_ms: number;
+  quota: string;
+  health: ModelHealth;
+}
+
+export type DefaultView = 'today' | 'chat';
+
+export interface UserPreferences {
+  default_view: DefaultView;
+  compact_mode: boolean;
+}
+
+export interface SetupChecklistItem {
+  id: string;
+  label: string;
+  complete: boolean;
+  optional: boolean;
+}
+
+export interface SetupChecklist {
+  items: SetupChecklistItem[];
+  dismissed: boolean;
+}
+
+export interface SearchCacheStats {
+  entries: number;
+  size_chars: number;
+  hits: number;
+}
+
+export interface SettingsOverviewResponse {
+  preferences: UserPreferences;
+  style_notes: string[];
+  checklist: SetupChecklist;
+  search_cache: SearchCacheStats;
+}
+
+export interface PreferencesResponse {
+  preferences: UserPreferences;
+}
+
+export interface ChecklistResponse {
+  checklist: SetupChecklist;
+}
+
+export interface StyleNotesResponse {
+  notes: string[];
+}
+
+export interface SearchCacheClearResponse {
+  cleared: number;
+  cache: SearchCacheStats;
+}
+
 export interface CustomProviderInfo {
   configured: boolean;
   provider_id: string;
@@ -311,6 +457,13 @@ export interface MessageStreamErrorEvent {
   type: 'error';
   code: string;
   message: string;
+  conversation_id: string;
+  assistant_message_id: string;
+  assistant_message: Message;
+}
+
+export interface MessageStreamCancelledEvent {
+  type: 'cancelled';
   conversation_id: string;
   assistant_message_id: string;
   assistant_message: Message;
@@ -374,6 +527,7 @@ export type ChatStreamEvent =
   | MessageStreamDeltaEvent
   | MessageStreamDoneEvent
   | MessageStreamErrorEvent
+  | MessageStreamCancelledEvent
   | MessageStreamToolStartedEvent
   | MessageStreamToolFinishedEvent
   | MessageStreamApprovalRequiredEvent
@@ -388,6 +542,30 @@ export interface StreamMessageOptions extends RequestOptions {
   taskCategory?: TaskCategory;
   temporaryModelKey?: string | null;
   toolsEnabled?: boolean;
+  idempotencyKey?: string;
+  imageIds?: string[];
+  onEvent: (event: ChatStreamEvent) => void;
+}
+
+export interface CreateConversationOptions extends RequestOptions {
+  /** Explicit space binding; null clears the default active space. */
+  spaceId?: string | null;
+}
+
+export interface ConversationDraft {
+  conversation_id: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface UiState {
+  last_conversation_id: string | null;
+  scroll_offsets: Record<string, number>;
+  active_space_id?: string | null;
+}
+
+export interface MessageEventsOptions extends RequestOptions {
+  afterSeq?: number;
   onEvent: (event: ChatStreamEvent) => void;
 }
 
@@ -1548,15 +1726,406 @@ export interface SystemStatusResponse {
   restart: SystemRestartInfo;
 }
 
+export interface Space {
+  id: string;
+  name: string;
+  instructions: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpaceInput {
+  name: string;
+  instructions?: string;
+}
+
+export interface SpaceListResponse {
+  spaces: Space[];
+}
+
+export interface SpaceResponse {
+  space: Space;
+}
+
+export interface CaptureSettings {
+  gmail_enabled: boolean;
+  drive_enabled: boolean;
+}
+
+export interface CaptureStatusResponse {
+  enabled: CaptureSettings;
+  gmail_available: boolean;
+  drive_available: boolean;
+  gmail_label: string;
+  drive_folder: string;
+  min_poll_interval_seconds: number;
+  auto_accept: false;
+}
+
+export interface CapturePollInput {
+  source?: 'gmail' | 'drive';
+}
+
+export interface CaptureSourceResult {
+  source: string;
+  enabled?: boolean;
+  captured: number;
+  skipped?: number;
+  folder_found?: boolean;
+  error?: string;
+}
+
+export interface CapturePollResponse {
+  captured: number;
+  sources: CaptureSourceResult[];
+}
+
+export interface InboxItem {
+  id: string;
+  source: 'gmail' | 'drive';
+  space_id: string | null;
+  title: string;
+  summary: string;
+  status: 'new' | 'accepted' | 'dismissed';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InboxListOptions extends RequestOptions {
+  status?: InboxItem['status'];
+  source?: InboxItem['source'];
+  limit?: number;
+  offset?: number;
+}
+
+export interface InboxListResponse {
+  items: InboxItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface BriefingItem {
+  id: string;
+  kind: 'task_deadline' | 'calendar_event';
+  ref_id: string;
+  title: string;
+  body: string;
+  due_at: string;
+  deliver_at: string;
+  status: 'pending' | 'delivered' | 'dismissed';
+  created_at: string;
+  delivered_at: string | null;
+}
+
+export interface BriefingItemsResponse {
+  briefings: BriefingItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type NotificationPriority = 'low' | 'normal' | 'urgent';
+
+export type NotificationStatus = 'unread' | 'read' | 'dismissed';
+
+export type NotificationChannelState =
+  | 'pending'
+  | 'held'
+  | 'delivered'
+  | 'skipped'
+  | 'failed';
+
+export interface AthenaNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  priority: NotificationPriority;
+  action_label: string | null;
+  action_target: string | null;
+  status: NotificationStatus;
+  channel_state: NotificationChannelState;
+  deliver_at: string;
+  created_at: string;
+  updated_at: string;
+  delivered_at: string | null;
+  read_at: string | null;
+}
+
+export interface NotificationListOptions extends RequestOptions {
+  status?: NotificationStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export interface NotificationListResponse {
+  notifications: AthenaNotification[];
+  total: number;
+  unread_count: number;
+  limit: number;
+  offset: number;
+}
+
+export interface NotificationReadAllResponse {
+  updated: number;
+}
+
+export interface UploadedImage {
+  id: string;
+  mime_type: 'image/png' | 'image/jpeg';
+  bytes: number;
+  expires_at: string;
+}
+
+export interface ImageUploadResponse {
+  image: UploadedImage;
+  vision_available: boolean;
+  vision_hint?: string;
+}
+
+export type ActivityUndoState = 'none' | 'available' | 'used' | 'expired' | 'failed';
+
+export interface ActivityEntry {
+  id: string;
+  kind: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  summary: string;
+  undoable: boolean;
+  undo_state: ActivityUndoState | string;
+  source: string;
+  expires_at: string | null;
+  created_at: string;
+  undone_at: string | null;
+}
+
+export interface ActivityListOptions extends RequestOptions {
+  limit?: number;
+  offset?: number;
+}
+
+export interface ActivityListResponse {
+  activity: ActivityEntry[];
+  total: number;
+}
+
+export interface ActivityUndoResponse {
+  activity: ActivityEntry;
+}
+
+export interface TrustRuleResponse {
+  trust_rule: {
+    tool_name: string;
+    created_at?: string;
+  };
+  trusted_tools: string[];
+  trust_offers: TrustOffer[];
+}
+
+export interface TrustRevokeResponse {
+  removed: boolean;
+  tool_name: string;
+  trusted_tools: string[];
+  trust_offers: TrustOffer[];
+}
+
+export interface PermissionProviderSummary {
+  name: string;
+  configured: boolean;
+}
+
+export interface PermissionSearchSummary {
+  provider: string;
+  configured: boolean;
+  order: string[];
+  providers: {
+    tavily: boolean;
+    exa: boolean;
+    searxng: boolean;
+    brave: boolean;
+  };
+}
+
+export interface PermissionGoogleReadService {
+  id: string;
+  enabled: boolean;
+  available: boolean;
+}
+
+export interface PermissionGoogleWriteFeature {
+  id: string;
+  service: string;
+  enabled: boolean;
+  available: boolean;
+}
+
+export interface PermissionGoogleSummary {
+  enabled: boolean;
+  configured: boolean;
+  connected: boolean;
+  needs_reauth: boolean;
+  read_services: PermissionGoogleReadService[];
+  write_features: PermissionGoogleWriteFeature[];
+}
+
+export interface PermissionSummary {
+  auth_configured: boolean;
+  provider: PermissionProviderSummary;
+  search: PermissionSearchSummary;
+  google: PermissionGoogleSummary;
+  telegram: { configured: boolean };
+  voice: {
+    enabled: boolean;
+    stt_configured: boolean;
+    tts_configured: boolean;
+  };
+  capture: {
+    gmail_enabled: boolean;
+    drive_enabled: boolean;
+  };
+  drive_delete_enabled: boolean;
+  notifications: {
+    telegram_configured: boolean;
+  };
+}
+
+export interface MessageContextResponse {
+  context: MessageContext;
+}
+
 export interface AthenaApi {
   readonly mode: DashboardMode;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
   getReadiness(options?: RequestOptions): Promise<ReadyResponse>;
   getSession(options?: RequestOptions): Promise<SessionResponse>;
-  login(password: string, options?: RequestOptions): Promise<SessionResponse>;
+  login(
+    password: string,
+    options?: RequestOptions,
+    deviceName?: string,
+  ): Promise<SessionResponse>;
   logout(options?: RequestOptions): Promise<LogoutResponse>;
+  listDevices?(options?: RequestOptions): Promise<DevicesResponse>;
+  renameDevice?(
+    deviceId: string,
+    deviceName: string,
+    options?: RequestOptions,
+  ): Promise<RenameDeviceResponse>;
+  revokeDevice?(
+    deviceId: string,
+    options?: RequestOptions,
+  ): Promise<RevokeDeviceResponse>;
+  revokeOtherDevices?(
+    options?: RequestOptions,
+  ): Promise<RevokeOtherDevicesResponse>;
   listConversations(options?: RequestOptions): Promise<Conversation[]>;
-  createConversation(title?: string, options?: RequestOptions): Promise<Conversation>;
+  createConversation(
+    title?: string,
+    options?: CreateConversationOptions,
+  ): Promise<Conversation>;
+  listSpaces?(options?: RequestOptions): Promise<Space[]>;
+  createSpace?(input: SpaceInput, options?: RequestOptions): Promise<Space>;
+  updateSpace?(
+    spaceId: string,
+    input: Partial<SpaceInput>,
+    options?: RequestOptions,
+  ): Promise<Space>;
+  deleteSpace?(
+    spaceId: string,
+    options?: RequestOptions,
+  ): Promise<{ deleted: true; id: string }>;
+  setConversationSpace?(
+    conversationId: string,
+    spaceId: string | null,
+    options?: RequestOptions,
+  ): Promise<Conversation>;
+  getCaptureStatus?(options?: RequestOptions): Promise<CaptureStatusResponse>;
+  updateCaptureSettings?(
+    input: Partial<CaptureSettings>,
+    options?: RequestOptions,
+  ): Promise<CaptureStatusResponse>;
+  pollCapture?(
+    input: CapturePollInput,
+    options?: RequestOptions,
+  ): Promise<CapturePollResponse>;
+  listInbox?(
+    options?: InboxListOptions,
+  ): Promise<InboxListResponse>;
+  updateInboxItem?(
+    itemId: string,
+    status: InboxItem['status'],
+    options?: RequestOptions,
+  ): Promise<InboxItem>;
+  listBriefingItems?(
+    options?: RequestOptions & { status?: BriefingItem['status'] },
+  ): Promise<BriefingItemsResponse>;
+  refreshBriefingItems?(options?: RequestOptions): Promise<Record<string, unknown>>;
+  dismissBriefingItem?(
+    briefingId: string,
+    options?: RequestOptions,
+  ): Promise<BriefingItem>;
+  listNotifications?(
+    options?: NotificationListOptions,
+  ): Promise<NotificationListResponse>;
+  markNotificationRead?(
+    notificationId: string,
+    options?: RequestOptions,
+  ): Promise<AthenaNotification>;
+  dismissNotification?(
+    notificationId: string,
+    options?: RequestOptions,
+  ): Promise<AthenaNotification>;
+  markAllNotificationsRead?(
+    options?: RequestOptions,
+  ): Promise<NotificationReadAllResponse>;
+  listActivity?(
+    options?: ActivityListOptions,
+  ): Promise<ActivityListResponse>;
+  undoActivity?(
+    activityId: string,
+    options?: RequestOptions,
+  ): Promise<ActivityUndoResponse>;
+  getPermissions?(options?: RequestOptions): Promise<PermissionSummary>;
+  getSettingsOverview?(
+    options?: RequestOptions,
+  ): Promise<SettingsOverviewResponse>;
+  updatePreferences?(
+    preferences: UserPreferences,
+    options?: RequestOptions,
+  ): Promise<PreferencesResponse>;
+  getStyleNotes?(options?: RequestOptions): Promise<StyleNotesResponse>;
+  saveStyleNotes?(
+    notes: string[],
+    options?: RequestOptions,
+  ): Promise<StyleNotesResponse>;
+  dismissChecklist?(options?: RequestOptions): Promise<ChecklistResponse>;
+  restoreChecklist?(options?: RequestOptions): Promise<ChecklistResponse>;
+  clearSearchCache?(
+    options?: RequestOptions,
+  ): Promise<SearchCacheClearResponse>;
+  testProviderFromSettings?(
+    modelKey: string,
+    options?: RequestOptions,
+  ): Promise<ProviderTestResult>;
+  addTrustRule?(
+    toolName: string,
+    options?: RequestOptions,
+  ): Promise<TrustRuleResponse>;
+  removeTrustRule?(
+    toolName: string,
+    options?: RequestOptions,
+  ): Promise<TrustRevokeResponse>;
+  getMessageContext?(
+    conversationId: string,
+    messageId: string,
+    options?: RequestOptions,
+  ): Promise<MessageContext>;
+  uploadImage?(
+    data: Blob | ArrayBuffer | Uint8Array,
+    mimeType: string,
+    options?: RequestOptions,
+  ): Promise<ImageUploadResponse>;
   getMessages(
     conversationId: string,
     options?: RequestOptions,
@@ -1570,6 +2139,27 @@ export interface AthenaApi {
     conversationId: string,
     content: string,
     options: StreamMessageOptions,
+  ): Promise<void>;
+  getDraft?(
+    conversationId: string,
+    options?: RequestOptions,
+  ): Promise<ConversationDraft | null>;
+  saveDraft?(
+    conversationId: string,
+    content: string,
+    options?: RequestOptions,
+  ): Promise<ConversationDraft | null>;
+  getUiState?(options?: RequestOptions): Promise<UiState>;
+  saveUiState?(state: UiState, options?: RequestOptions): Promise<UiState>;
+  cancelMessageGeneration?(
+    conversationId: string,
+    messageId: string,
+    options?: RequestOptions,
+  ): Promise<{ cancelled: boolean }>;
+  reattachMessageEvents?(
+    conversationId: string,
+    messageId: string,
+    options: MessageEventsOptions,
   ): Promise<void>;
   streamVoiceTurn(options: StreamVoiceTurnOptions): Promise<void>;
   cancelVoiceSession(

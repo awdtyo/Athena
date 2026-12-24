@@ -79,6 +79,34 @@ class ToolPolicy:
 _NON_AUTO_APPROVABLE_TOKENS = frozenset({"delete", "cancel", "send"})
 _NON_AUTO_APPROVABLE_NAMES = frozenset({"summarize_document_external"})
 
+# Progressive trust is narrower than YAML auto-approval: it applies only to
+# local, non-destructive approval-tier tools and never to outbound/quota tools.
+_TRUST_INELIGIBLE_NAMES = frozenset(
+    {
+        "summarize_document_external",
+        "web_search",
+        "read_webpage",
+        "web_research",
+    }
+)
+
+
+def is_trust_eligible(spec: Any) -> bool:
+    """Return True when a tool may be offered a user-granted trust rule."""
+    if getattr(spec, "tier", None) != "approval":
+        return False
+    if getattr(spec, "service", None) is not None:
+        return False
+    if getattr(spec, "feature", None) is not None:
+        return False
+    name = str(getattr(spec, "name", ""))
+    if not name or name in _TRUST_INELIGIBLE_NAMES:
+        return False
+    tokens = set(name.split("_"))
+    if tokens & _NON_AUTO_APPROVABLE_TOKENS:
+        return False
+    return True
+
 
 def _validate_against_registry(
     policy: ToolPolicy, registry: Any

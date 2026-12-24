@@ -16,8 +16,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend import __version__
+from backend.app.activity import ActivityService
 from backend.app.config import Settings
 from backend.app.custom_provider import CustomProviderStore
+from backend.app.briefings import BriefingRepository, BriefingScheduler, BriefingService
+from backend.app.capture import CaptureRepository, CaptureScheduler, CaptureService
+from backend.app.chat_jobs import ChatJobManager
+from backend.app.chat_jobs_repository import ChatJobRepository
 from backend.app.chat_tools_repository import ChatToolCallsRepository
 from backend.app.conversation_turns import ConversationTurnService
 from backend.app.db import Database
@@ -31,6 +36,14 @@ from backend.app.logging_config import (
     register_secret,
     request_id_var,
 )
+from backend.app.notifications import (
+    NotificationRepository,
+    NotificationScheduler,
+    NotificationService,
+    TelegramChannel,
+    TelegramPoller,
+)
+from backend.app.images import ImageStore
 from backend.app.identity import (
     IdentityConfigError,
     load_identity_config,
@@ -38,6 +51,7 @@ from backend.app.identity import (
 )
 from backend.app.memory import MemoryService
 from backend.app.memory_repository import MemoryRepository
+from backend.app.login_throttle import LoginThrottle
 from backend.app.middleware import OriginCheckMiddleware, RequestContextMiddleware
 from backend.app.productivity import ProductivityService, ReminderScheduler
 from backend.app.productivity_repository import ProductivityRepository
@@ -46,21 +60,32 @@ from backend.app.repositories import (
     ConversationRepository,
     SessionRepository,
 )
+from backend.app.spaces import SpaceRepository, SpaceService
 from backend.app.research import ResearchService
 from backend.app.research_repository import ResearchRepository
 from backend.app.routes import (
+    activity,
     auth,
+    briefings,
+    capture,
     conversations,
+    images,
+    permissions,
+    settings as settings_router,
+    spaces,
+    ux,
     files,
     google,
     health,
     intelligence,
     memories,
+    notifications,
     productivity,
     research,
     search,
     system,
     tools,
+    ui_state,
     voice,
 )
 from backend.app.routing import ModelRouter
@@ -70,8 +95,12 @@ from backend.app.search_repository import SearchRepository
 from backend.app.storage_guard import StorageMountError, ensure_storage_ready
 from backend.app.system_monitor import SystemMonitor
 from backend.app.tool_policy import ToolPolicyError, load_tool_policy
+from backend.app.user_settings import ProviderTestLimiter
 from backend.app.tools import ToolContext, ToolRegistry, ToolService
-from backend.app.tools_repository import ToolApprovalsRepository
+from backend.app.tools_repository import (
+    ToolApprovalsRepository,
+    TrustRuleRepository,
+)
 from backend.app.wake_word import build_wake_word_detector
 from backend.app.web_research import WebFetcher
 from backend.llm import LLMProvider, build_provider
@@ -94,6 +123,7 @@ def create_app(
     web_fetcher: WebFetcher | None = None,
     google_transport: httpx.BaseTransport | None = None,
     custom_provider_transport: httpx.AsyncBaseTransport | None = None,
+    telegram_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -122,6 +152,7 @@ def create_app(
         database.initialize()
         conversation_repository = ConversationRepository(database)
         conversation_repository.recover_interrupted_messages()
+        chat_jobs_repository = ChatJobRepository(database)
         chat_tool_calls_repository = ChatToolCallsRepository(database)
         chat_tool_calls_repository.recover_interrupted_calls()
         app.state.chat_tool_calls = chat_tool_calls_repository
@@ -129,8 +160,14 @@ def create_app(
         session_repository.delete_expired_sessions()
         routing_repository = RoutingRepository(database)
         memory_repository = MemoryRepository(database)
+        space_service = SpaceService(SpaceRepository(database))
         app.state.db = database
+        app.state.spaces = space_service
+        app.state.images = ImageStore(
+            ttl_seconds=settings.image_ttl_seconds
+        )
         app.state.conversations = conversation_repository
+        app.state.chat_jobs_repo = chat_jobs_repository
         app.state.sessions = session_repository
         app.state.app_settings = AppSettingsRepository(database)
         app.state.routing_repo = routing_repository
@@ -200,6 +237,17 @@ def create_app(
             memory_service=app.state.memory_service,
             identity_prompt=app.state.identity_prompt,
         )
+        app.state.conversation_turns.space_service = space_service
+        app.state.conversation_turns.ui_state_repo = chat_jobs_repository
+        app.state.conversation_turns.image_store = app.state.images
+        chat_jobs_manager = ChatJobManager(
+            settings=settings,
+            service=app.state.conversation_turns,
+            repository=conversation_repository,
+            jobs_repository=chat_jobs_repository,
+        )
+        chat_jobs_manager.recover_stale_jobs()
+        app.state.chat_jobs = chat_jobs_manager
         app.state.voice_stt = (
             voice_stt_adapter
             if voice_stt_adapter is not None
@@ -285,6 +333,77 @@ def create_app(
         )
         app.state.google_repo = google_repository
         app.state.google = google_service
+        activity_service = ActivityService(
+            database=database,
+            productivity=productivity_service,
+            memory_service=app.state.memory_service,
+            app_settings=app.state.app_settings,
+            google_service=google_service,
+            undo_seconds=settings.activity_undo_seconds,
+        )
+        app.state.activity = activity_service
+
+        telegram_token = (
+            settings.telegram_bot_token.get_secret_value().strip()
+            if settings.telegram_bot_token is not None
+            else None
+        )
+        telegram_channel = TelegramChannel(
+            token=telegram_token,
+            chat_id=settings.telegram_chat_id,
+            base_url=settings.telegram_api_base_url,
+            poll_timeout_seconds=settings.telegram_poll_timeout_seconds,
+            request_timeout_seconds=settings.telegram_request_timeout_seconds,
+            transport=telegram_transport,
+        )
+        notification_service = NotificationService(
+            settings=settings,
+            repository=NotificationRepository(database),
+            telegram=telegram_channel,
+            google_service=google_service,
+        )
+        google_service.on_reauth_required = notification_service.handle_google_reauth
+        productivity_service.notifier = notification_service.notify_reminder
+        app.state.notifications = notification_service
+        app.state.notification_scheduler = NotificationScheduler(
+            notification_service,
+            interval_seconds=settings.scheduler_interval_seconds,
+            enabled=settings.scheduler_enabled,
+        )
+        app.state.telegram_poller = TelegramPoller(
+            telegram_channel,
+            enabled=settings.scheduler_enabled,
+        )
+
+        capture_service = CaptureService(
+            settings=settings,
+            repository=CaptureRepository(database),
+            google_service=google_service,
+            model_router=app.state.model_router,
+            app_settings=app.state.app_settings,
+        )
+        app.state.capture = capture_service
+        capture_scheduler = CaptureScheduler(
+            capture_service,
+            interval_seconds=settings.capture_poll_interval_seconds,
+            enabled=settings.scheduler_enabled,
+        )
+        app.state.capture_scheduler = capture_scheduler
+
+        briefing_service = BriefingService(
+            settings=settings,
+            repository=BriefingRepository(database),
+            productivity=productivity_service,
+            google_service=google_service,
+            notifier=notification_service.notify_briefing,
+        )
+        app.state.briefings = briefing_service
+        briefing_scheduler = BriefingScheduler(
+            briefing_service,
+            interval_seconds=settings.scheduler_interval_seconds,
+            enabled=settings.scheduler_enabled and settings.briefing_enabled,
+        )
+        app.state.briefing_scheduler = briefing_scheduler
 
         approvals_repository = ToolApprovalsRepository(database)
         tool_context = ToolContext(
@@ -311,6 +430,9 @@ def create_app(
             repository=approvals_repository,
             ttl_seconds=settings.tool_approval_ttl_seconds,
             policy=tool_policy,
+            activity=activity_service,
+            trust_repository=TrustRuleRepository(database),
+            trust_threshold=settings.trust_approval_threshold,
         )
         app.state.tool_approvals_repo = approvals_repository
         app.state.tool_policy = tool_policy
@@ -318,6 +440,7 @@ def create_app(
         app.state.tools = tool_service
         app.state.conversation_turns.tool_service = tool_service
         app.state.conversation_turns.tool_policy = tool_policy
+        app.state.conversation_turns.app_settings = app.state.app_settings
         app.state.conversation_turns.chat_tool_calls = chat_tool_calls_repository
         tool_service.chat_tool_calls = chat_tool_calls_repository
 
@@ -347,9 +470,20 @@ def create_app(
             },
         )
         await reminder_scheduler.start()
+        await capture_scheduler.start()
+        await briefing_scheduler.start()
+        await app.state.notification_scheduler.start()
+        await app.state.telegram_poller.start()
         try:
             yield
         finally:
+            try:
+                await chat_jobs_manager.shutdown()
+            except Exception as exc:
+                logger.error(
+                    "chat_jobs_shutdown_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
             try:
                 await reminder_scheduler.stop()
             except Exception as exc:
@@ -357,14 +491,38 @@ def create_app(
                     "scheduler_shutdown_failed",
                     extra={"fields": {"error_type": type(exc).__name__}},
                 )
+            for scheduler_name, scheduler in (
+                ("capture", capture_scheduler),
+                ("briefing", briefing_scheduler),
+                ("notification", app.state.notification_scheduler),
+                ("telegram_poller", app.state.telegram_poller),
+            ):
+                try:
+                    await scheduler.stop()
+                except Exception as exc:
+                    logger.error(
+                        "scheduler_shutdown_failed",
+                        extra={
+                            "fields": {
+                                "scheduler": scheduler_name,
+                                "error_type": type(exc).__name__,
+                            }
+                        },
+                    )
             logger.info("shutdown_complete")
 
+    docs_enabled = settings.environment != "production"
     app = FastAPI(
         title=settings.app_name,
         version=__version__,
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.settings = settings
+    app.state.login_throttle = LoginThrottle()
+    app.state.provider_test_limiter = ProviderTestLimiter()
     app.state.custom_provider_transport = custom_provider_transport
 
     app.add_middleware(
@@ -442,6 +600,16 @@ def create_app(
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(conversations.router)
+    app.include_router(ui_state.router)
+    app.include_router(ux.router)
+    app.include_router(spaces.router)
+    app.include_router(capture.router)
+    app.include_router(images.router)
+    app.include_router(briefings.router)
+    app.include_router(notifications.router)
+    app.include_router(activity.router)
+    app.include_router(permissions.router)
+    app.include_router(settings_router.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)

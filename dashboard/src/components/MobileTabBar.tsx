@@ -10,6 +10,8 @@ import {
   MemoryIcon,
   MoreIcon,
   ResearchIcon,
+  SettingsIcon,
+  ShieldIcon,
   SparkIcon,
   SystemIcon,
   TaskIcon,
@@ -23,9 +25,12 @@ interface MobileTabBarProps {
   onShowResearch: () => void;
   onShowFiles: () => void;
   onShowGoogle: () => void;
+  onShowWorkspace: () => void;
   onShowMemory: () => void;
   onShowIntelligence: () => void;
   onShowSystem: () => void;
+  onShowPermissions: () => void;
+  onShowSettings: () => void;
 }
 
 interface TabButtonProps {
@@ -59,8 +64,11 @@ const MORE_ITEMS: Array<{
 }> = [
   { view: 'files', label: 'Files', hint: 'Documents', icon: <FilesIcon size={19} /> },
   { view: 'google', label: 'Google', hint: 'Integrations', icon: <GoogleIcon size={19} /> },
+  { view: 'workspace', label: 'Workspace', hint: 'Spaces and capture', icon: <FilesIcon size={19} /> },
   { view: 'memory', label: 'Memory', hint: 'Long-term memory', icon: <MemoryIcon size={19} /> },
   { view: 'intelligence', label: 'Intelligence', hint: 'Models and routing', icon: <SparkIcon size={19} /> },
+  { view: 'permissions', label: 'Permissions', hint: 'Trust and connections', icon: <ShieldIcon size={19} /> },
+  { view: 'settings', label: 'Settings', hint: 'Preferences and maintenance', icon: <SettingsIcon size={19} /> },
   { view: 'system', label: 'System', hint: 'Monitoring', icon: <SystemIcon size={19} /> },
 ];
 
@@ -72,9 +80,12 @@ export function MobileTabBar({
   onShowResearch,
   onShowFiles,
   onShowGoogle,
+  onShowWorkspace,
   onShowMemory,
   onShowIntelligence,
   onShowSystem,
+  onShowPermissions,
+  onShowSettings,
 }: MobileTabBarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -106,11 +117,20 @@ export function MobileTabBar({
       case 'google':
         onShowGoogle();
         break;
+      case 'workspace':
+        onShowWorkspace();
+        break;
       case 'memory':
         onShowMemory();
         break;
       case 'intelligence':
         onShowIntelligence();
+        break;
+      case 'permissions':
+        onShowPermissions();
+        break;
+      case 'settings':
+        onShowSettings();
         break;
       case 'system':
         onShowSystem();

@@ -9,6 +9,7 @@ import {
   NOW_ISO,
   FakeAthenaApi,
   fakeAssistantMessage,
+  fakeConversation,
   fakeToolApproval,
   fakeToolSource,
 } from './test/fakes';
@@ -29,6 +30,49 @@ async function openChatLanding() {
   const nav = await screen.findByRole('navigation', { name: 'Workspace' });
   fireEvent.click(within(nav).getByRole('button', { name: 'Chat' }));
   return screen.findByRole('heading', { name: 'A quiet space to think.' });
+}
+
+async function openConversationWithApproval(
+  api: FakeAthenaApi,
+  approval: ToolApproval,
+) {
+  const conversation = {
+    ...fakeConversation,
+    id: 'conv-approval',
+    title: 'Approval thread',
+  };
+  api.listConversations.mockResolvedValue([conversation]);
+  api.getMessages.mockResolvedValue({
+    conversation,
+    messages: [
+      {
+        ...fakeAssistantMessage,
+        id: 'assistant-approval',
+        conversation_id: 'conv-approval',
+        tool_calls: [
+          {
+            id: 'call-approval',
+            conversation_id: 'conv-approval',
+            user_message_id: 'user-1',
+            assistant_message_id: 'assistant-approval',
+            tool_call_id: 'tool-approval',
+            round_index: 0,
+            tool_name: approval.tool_name,
+            tier: approval.tier,
+            arguments: approval.arguments,
+            status: 'pending_approval',
+            approval_id: approval.id,
+            approval,
+            created_at: NOW_ISO,
+            updated_at: NOW_ISO,
+          },
+        ],
+      },
+    ],
+  });
+  render(<App api={api} />);
+  const button = await screen.findByRole('button', { name: /Approval thread/ });
+  fireEvent.click(button);
 }
 
 
@@ -214,8 +258,7 @@ describe('chat tools dashboard UI', () => {
       return { approval: approvals[0], result: { synthetic: true } };
     });
 
-    render(<App api={api} />);
-    await openChatLanding();
+    await openConversationWithApproval(api, fakeToolApproval);
     const card = await approvalCard(fakeToolApproval);
     expect(card).toHaveTextContent('Pending approval');
     expect(card).toHaveTextContent('Create task: Synthetic approval task');
@@ -230,7 +273,11 @@ describe('chat tools dashboard UI', () => {
 
     await user.click(executeButton);
     expect(api.executeToolApproval).toHaveBeenCalledWith('approval-1');
-    await screen.findByText('Executed');
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('article', { name: 'Approval for create_task' }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it('rejects an approval and displays action errors', async () => {
@@ -259,8 +306,7 @@ describe('chat tools dashboard UI', () => {
       return { approval: updated };
     });
 
-    render(<App api={api} />);
-    await openChatLanding();
+    await openConversationWithApproval(api, fakeToolApproval);
     await approvalCard(fakeToolApproval);
 
     await user.click(screen.getByRole('button', { name: 'Approve' }));
@@ -270,7 +316,11 @@ describe('chat tools dashboard UI', () => {
 
     await user.click(screen.getByRole('button', { name: 'Reject' }));
     expect(api.rejectToolApproval).toHaveBeenCalledWith('approval-1');
-    await screen.findByText('Rejected');
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('article', { name: 'Approval for create_task' }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it('shows the read-only tool policy and its load error with refresh recovery', async () => {

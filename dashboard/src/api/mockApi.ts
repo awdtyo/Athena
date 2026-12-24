@@ -1,9 +1,22 @@
 import type {
+  ActivityEntry,
+  ActivityListOptions,
+  ActivityListResponse,
+  ActivityUndoResponse,
   AthenaApi,
   AggregateFunction,
+  AthenaNotification,
   Briefing,
   BriefingOptions,
+  BriefingItem,
+  BriefingItemsResponse,
+  CapturePollInput,
+  CapturePollResponse,
+  CaptureSettings,
+  CaptureStatusResponse,
   Conversation,
+  DevicesResponse,
+  CreateConversationOptions,
   CustomProviderFetchModelsInput,
   CustomProviderFetchModelsResponse,
   CustomProviderInfo,
@@ -40,6 +53,10 @@ import type {
   GoogleWriteFeature,
   GoogleWriteFeatureId,
   HealthResponse,
+  ImageUploadResponse,
+  InboxItem,
+  InboxListOptions,
+  InboxListResponse,
   IntelligenceResponse,
   LogoutResponse,
   Memory,
@@ -53,9 +70,14 @@ import type {
   MemorySource,
   MemoryUpdateInput,
   Message,
+  MessageContext,
   ModelHealth,
   ModelInfo,
   ModelTestResult,
+  NotificationListOptions,
+  NotificationListResponse,
+  NotificationReadAllResponse,
+  PermissionSummary,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -66,6 +88,9 @@ import type {
   ReminderListOptions,
   ReminderListResponse,
   RequestOptions,
+  ProviderTestResult,
+  PreferencesResponse,
+  ChecklistResponse,
   ResearchAskInput,
   ResearchAskOptions,
   ResearchReadResponse,
@@ -82,12 +107,23 @@ import type {
   ResearchSourcesResponse,
   ResearchStatusResponse,
   ResearchSynthesizeInput,
+  RenameDeviceResponse,
   ResearchSynthesisResponse,
+  RevokeDeviceResponse,
+  RevokeOtherDevicesResponse,
   RoutingMode,
   RoutingModeState,
+  SearchCacheClearResponse,
+  SearchCacheStats,
   SearchProviderUsage,
   SearchUsageResponse,
+  SettingsOverviewResponse,
+  SetupChecklist,
+  StyleNotesResponse,
+  UserPreferences,
   SessionResponse,
+  Space,
+  SpaceInput,
   StreamMessageOptions,
   StreamVoiceTurnOptions,
   SupportedFileFormat,
@@ -102,8 +138,11 @@ import type {
   ToolApprovalActionResponse,
   ToolApprovalListResponse,
   ToolPolicy,
+  TrustRevokeResponse,
+  TrustRuleResponse,
   VoiceCancelResponse,
   VoiceStreamEvent,
+  UiState,
 } from './types';
 import { ApiError, createAbortError } from './errors';
 
@@ -1000,6 +1039,22 @@ export class MockAthenaApi implements AthenaApi {
   private readonly researchSources = new Map<string, ResearchSource>();
   private readonly researchRuns = new Map<string, ResearchRunDetail>();
   private readonly documents = new Map<string, ProcessedDocumentDetail>();
+  private readonly spaces = new Map<string, Space>();
+  private readonly inboxItems = new Map<string, InboxItem>();
+  private readonly briefingItems = new Map<string, BriefingItem>();
+  private readonly notifications = new Map<string, AthenaNotification>();
+  private activeSpaceId: string | null = null;
+  private captureSettings: CaptureSettings = {
+    gmail_enabled: false,
+    drive_enabled: false,
+  };
+  private spaceSequence = 0;
+  private inboxSequence = 0;
+  private uiState: UiState = {
+    last_conversation_id: null,
+    scroll_offsets: {},
+    active_space_id: null,
+  };
   private routingMode: RoutingMode = 'auto';
   private manualModelKey: string | null = null;
   private routingUpdatedAt: string | null = null;
@@ -1025,6 +1080,22 @@ export class MockAthenaApi implements AthenaApi {
   ]);
   private readonly googleAudit: GoogleAuditAction[] = [];
   private googleAuditSequence = 0;
+  private readonly activityLog: ActivityEntry[] = [];
+  private readonly activityUndoers = new Map<string, () => void>();
+  private activitySequence = 0;
+  private readonly trustedTools = new Set<string>();
+  private preferences: UserPreferences = {
+    default_view: 'today',
+    compact_mode: false,
+  };
+  private styleNotes: string[] = [];
+  private checklistDismissed = false;
+  private searchCacheStats: SearchCacheStats = {
+    entries: 2,
+    size_chars: 420,
+    hits: 1,
+  };
+  private readonly providerTestLast = new Map<string, number>();
 
   constructor(options: MockAthenaApiOptions = {}) {
     this.latencyMs = options.latencyMs ?? 140;
@@ -1036,6 +1107,62 @@ export class MockAthenaApi implements AthenaApi {
     this.seedDemoData();
     this.seedPhase6Data();
     this.seedGoogleData();
+    this.seedNotifications();
+  }
+
+  private recordMockActivity(
+    kind: string,
+    action: string,
+    targetType: string,
+    targetId: string | null,
+    summary: string,
+    undo?: () => void,
+    source = 'user',
+  ): ActivityEntry {
+    this.activitySequence += 1;
+    const now = this.now();
+    const id = `demo-activity-${this.activitySequence}`;
+    const entry: ActivityEntry = {
+      id,
+      kind,
+      action,
+      target_type: targetType,
+      target_id: targetId,
+      summary,
+      undoable: typeof undo === 'function',
+      undo_state: typeof undo === 'function' ? 'available' : 'none',
+      source,
+      expires_at:
+        typeof undo === 'function'
+          ? new Date(now.getTime() + 10_000).toISOString()
+          : null,
+      created_at: now.toISOString(),
+      undone_at: null,
+    };
+    this.activityLog.push(entry);
+    if (undo) {
+      this.activityUndoers.set(id, undo);
+    }
+    return { ...entry };
+  }
+
+  private snapshotMaps() {
+    const tasks = new Map([...this.tasks].map(([k, v]) => [k, { ...v }]));
+    const reminders = new Map([...this.reminders].map(([k, v]) => [k, { ...v }]));
+    const memories = new Map([...this.memories].map(([k, v]) => [k, { ...v }]));
+    const memoryHistory = new Map(
+      [...this.memoryHistory].map(([k, v]) => [k, v.map((item) => ({ ...item }))]),
+    );
+    return () => {
+      this.tasks.clear();
+      for (const [k, v] of tasks) this.tasks.set(k, v);
+      this.reminders.clear();
+      for (const [k, v] of reminders) this.reminders.set(k, v);
+      this.memories.clear();
+      for (const [k, v] of memories) this.memories.set(k, v);
+      this.memoryHistory.clear();
+      for (const [k, v] of memoryHistory) this.memoryHistory.set(k, v);
+    };
   }
 
   private demoProviders(): ProviderInfo[] {
@@ -1491,6 +1618,64 @@ export class MockAthenaApi implements AthenaApi {
       metadata: { ...metadata },
       created_at: this.now().toISOString(),
     });
+  }
+
+  private seedNotifications(): void {
+    const nowMs = this.now().getTime();
+    const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+    const seeded: AthenaNotification[] = [
+      {
+        id: 'notification-1',
+        kind: 'reminder',
+        title: 'Demo reminder: check the plan',
+        body: 'Synthetic reminder notification for previewing the notification center.',
+        priority: 'normal',
+        action_label: 'Open tasks',
+        action_target: 'tasks',
+        status: 'unread',
+        channel_state: 'skipped',
+        deliver_at: iso(-5 * 60_000),
+        created_at: iso(-5 * 60_000),
+        updated_at: iso(-5 * 60_000),
+        delivered_at: null,
+        read_at: null,
+      },
+      {
+        id: 'notification-2',
+        kind: 'briefing',
+        title: 'Demo briefing: outline the week',
+        body: 'Synthetic deadline briefing for previewing the notification center.',
+        priority: 'low',
+        action_label: 'Open workspace',
+        action_target: 'workspace',
+        status: 'unread',
+        channel_state: 'skipped',
+        deliver_at: iso(-2 * 60 * 60_000),
+        created_at: iso(-2 * 60 * 60_000),
+        updated_at: iso(-2 * 60 * 60_000),
+        delivered_at: null,
+        read_at: null,
+      },
+      {
+        id: 'notification-3',
+        kind: 'system',
+        title: 'Demo notification: welcome',
+        body: 'Notifications stay in this browser tab in demo mode and are never written to localStorage.',
+        priority: 'normal',
+        action_label: null,
+        action_target: null,
+        status: 'read',
+        channel_state: 'skipped',
+        deliver_at: iso(-24 * 60 * 60_000),
+        created_at: iso(-24 * 60 * 60_000),
+        updated_at: iso(-1 * 60 * 60_000),
+        delivered_at: null,
+        read_at: iso(-1 * 60 * 60_000),
+      },
+    ];
+    for (const item of seeded) {
+      this.notifications.set(item.id, item);
+    }
   }
 
   private seedGoogleData(): void {
@@ -2000,7 +2185,66 @@ export class MockAthenaApi implements AthenaApi {
     return {
       authenticated: true,
       expires_at: new Date(this.now().getTime() + 7 * 24 * 60 * 60_000).toISOString(),
+      device_id: 'demo-current-device',
     };
+  }
+
+  async listDevices(options: RequestOptions = {}): Promise<DevicesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const now = this.now().toISOString();
+    return {
+      devices: [
+        {
+          id: 'demo-current-device',
+          name: 'This browser',
+          user_agent_summary: 'Demo browser',
+          ip_prefix: '127.0.0.0/24',
+          created_at: now,
+          last_seen_at: now,
+          expires_at: new Date(
+            this.now().getTime() + 30 * 24 * 60 * 60_000,
+          ).toISOString(),
+          current: true,
+        },
+      ],
+      current_device_id: 'demo-current-device',
+    };
+  }
+
+  async renameDevice(
+    deviceId: string,
+    deviceName: string,
+    options: RequestOptions = {},
+  ): Promise<RenameDeviceResponse> {
+    const devices = await this.listDevices(options);
+    const device = devices.devices.find((item) => item.id === deviceId);
+    if (!device) {
+      throw new ApiError({
+        status: 404,
+        code: 'device_not_found',
+        message: 'Device not found.',
+      });
+    }
+    return { device: { ...device, name: deviceName.trim() || device.name } };
+  }
+
+  async revokeDevice(
+    deviceId: string,
+    options: RequestOptions = {},
+  ): Promise<RevokeDeviceResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      revoked: true,
+      current: deviceId === 'demo-current-device',
+      device_id: deviceId,
+    };
+  }
+
+  async revokeOtherDevices(
+    options: RequestOptions = {},
+  ): Promise<RevokeOtherDevicesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return { revoked_count: 0, current_device_id: 'demo-current-device' };
   }
 
   async login(password: string, options: RequestOptions = {}): Promise<SessionResponse> {
@@ -2020,6 +2264,367 @@ export class MockAthenaApi implements AthenaApi {
     return { authenticated: false };
   }
 
+  async listSpaces(options: RequestOptions = {}): Promise<Space[]> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return [...this.spaces.values()]
+      .map((space) => ({ ...space }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async createSpace(input: SpaceInput, options: RequestOptions = {}): Promise<Space> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const name = input.name.trim().slice(0, 80);
+    if (!name) {
+      throw mockError(422, 'invalid_space', 'Space name must not be empty.');
+    }
+    this.spaceSequence += 1;
+    const timestamp = this.now().toISOString();
+    const space: Space = {
+      id: `demo-space-${this.spaceSequence}`,
+      name,
+      instructions: (input.instructions ?? '').trim().slice(0, 2000),
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.spaces.set(space.id, space);
+    return { ...space };
+  }
+
+  async updateSpace(
+    spaceId: string,
+    input: Partial<SpaceInput>,
+    options: RequestOptions = {},
+  ): Promise<Space> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const existing = this.spaces.get(spaceId);
+    if (!existing) {
+      throw mockError(404, 'space_not_found', 'Space not found.');
+    }
+    const updated: Space = {
+      ...existing,
+      name:
+        input.name === undefined
+          ? existing.name
+          : input.name.trim().slice(0, 80) || existing.name,
+      instructions:
+        input.instructions === undefined
+          ? existing.instructions
+          : input.instructions.trim().slice(0, 2000),
+      updated_at: this.now().toISOString(),
+    };
+    this.spaces.set(spaceId, updated);
+    return { ...updated };
+  }
+
+  async deleteSpace(
+    spaceId: string,
+    options: RequestOptions = {},
+  ): Promise<{ deleted: true; id: string }> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (!this.spaces.delete(spaceId)) {
+      throw mockError(404, 'space_not_found', 'Space not found.');
+    }
+    for (const [id, conversation] of this.conversations) {
+      if (conversation.space_id === spaceId) {
+        this.conversations.set(id, { ...conversation, space_id: null });
+      }
+    }
+    if (this.activeSpaceId === spaceId) {
+      this.activeSpaceId = null;
+      this.uiState = { ...this.uiState, active_space_id: null };
+    }
+    return { deleted: true, id: spaceId };
+  }
+
+  async setConversationSpace(
+    conversationId: string,
+    spaceId: string | null,
+    options: RequestOptions = {},
+  ): Promise<Conversation> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const conversation = this.conversations.get(conversationId);
+    if (!conversation) {
+      throw mockError(404, 'conversation_not_found', 'Conversation not found.');
+    }
+    if (spaceId !== null && !this.spaces.has(spaceId)) {
+      throw mockError(404, 'space_not_found', 'Space not found.');
+    }
+    const updated = { ...conversation, space_id: spaceId };
+    this.conversations.set(conversationId, updated);
+    return { ...updated };
+  }
+
+  async getUiState(options: RequestOptions = {}): Promise<UiState> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      last_conversation_id: this.uiState.last_conversation_id,
+      scroll_offsets: { ...this.uiState.scroll_offsets },
+      active_space_id: this.activeSpaceId,
+    };
+  }
+
+  async saveUiState(state: UiState, options: RequestOptions = {}): Promise<UiState> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (state.active_space_id !== undefined) {
+      if (state.active_space_id !== null && !this.spaces.has(state.active_space_id)) {
+        throw mockError(404, 'space_not_found', 'Space not found.');
+      }
+      this.activeSpaceId = state.active_space_id;
+    }
+    this.uiState = {
+      last_conversation_id: state.last_conversation_id,
+      scroll_offsets: { ...state.scroll_offsets },
+      active_space_id: this.activeSpaceId,
+    };
+    return { ...this.uiState };
+  }
+
+  async getCaptureStatus(options: RequestOptions = {}): Promise<CaptureStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      enabled: { ...this.captureSettings },
+      gmail_available: this.googleConnected,
+      drive_available: this.googleConnected,
+      gmail_label: 'athena',
+      drive_folder: 'Athena Inbox',
+      min_poll_interval_seconds: 300,
+      auto_accept: false,
+    };
+  }
+
+  async updateCaptureSettings(
+    input: Partial<CaptureSettings>,
+    options: RequestOptions = {},
+  ): Promise<CaptureStatusResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.captureSettings = {
+      gmail_enabled:
+        input.gmail_enabled === undefined
+          ? this.captureSettings.gmail_enabled
+          : Boolean(input.gmail_enabled),
+      drive_enabled:
+        input.drive_enabled === undefined
+          ? this.captureSettings.drive_enabled
+          : Boolean(input.drive_enabled),
+    };
+    return this.getCaptureStatus({ signal: options.signal });
+  }
+
+  async pollCapture(
+    input: CapturePollInput,
+    options: RequestOptions = {},
+  ): Promise<CapturePollResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const source = input.source;
+    if (!source || !this.captureSettings[`${source}_enabled`]) {
+      throw mockError(409, 'capture_disabled', 'Capture is disabled. Enable it first.');
+    }
+    this.inboxSequence += 1;
+    const timestamp = this.now().toISOString();
+    const item: InboxItem = {
+      id: `demo-inbox-${this.inboxSequence}`,
+      source,
+      space_id: this.activeSpaceId,
+      title: source === 'gmail' ? 'Synthetic capture email' : 'Synthetic capture file',
+      summary: 'Synthetic demo summary. No live Gmail or Drive data was read.',
+      status: 'new',
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.inboxItems.set(item.id, item);
+    return {
+      captured: 1,
+      sources: [{ source, enabled: true, captured: 1, skipped: 0 }],
+    };
+  }
+
+  async listInbox(options: InboxListOptions = {}): Promise<InboxListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    let items = [...this.inboxItems.values()];
+    if (options.status) {
+      items = items.filter((item) => item.status === options.status);
+    }
+    if (options.source) {
+      items = items.filter((item) => item.source === options.source);
+    }
+    items.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const total = items.length;
+    const offset = options.offset ?? 0;
+    const limit = options.limit ?? 50;
+    return {
+      items: items.slice(offset, offset + limit).map((item) => ({ ...item })),
+      total,
+      limit,
+      offset,
+    };
+  }
+
+  async updateInboxItem(
+    itemId: string,
+    status: InboxItem['status'],
+    options: RequestOptions = {},
+  ): Promise<InboxItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.inboxItems.get(itemId);
+    if (!item) {
+      throw mockError(404, 'inbox_item_not_found', 'Inbox item not found.');
+    }
+    const updated = { ...item, status, updated_at: this.now().toISOString() };
+    this.inboxItems.set(itemId, updated);
+    return { ...updated };
+  }
+
+  async listBriefingItems(
+    options: RequestOptions & { status?: BriefingItem['status'] } = {},
+  ): Promise<BriefingItemsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    let items = [...this.briefingItems.values()];
+    if (options.status) {
+      items = items.filter((item) => item.status === options.status);
+    }
+    items.sort((a, b) => a.deliver_at.localeCompare(b.deliver_at));
+    return { briefings: items.map((item) => ({ ...item })), total: items.length, limit: 100, offset: 0 };
+  }
+
+  async refreshBriefingItems(options: RequestOptions = {}): Promise<Record<string, unknown>> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return { enabled: true, generated_tasks: 0, generated_calendar: 0, delivered: 0, errors: [] };
+  }
+
+  async dismissBriefingItem(
+    briefingId: string,
+    options: RequestOptions = {},
+  ): Promise<BriefingItem> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.briefingItems.get(briefingId);
+    if (!item) {
+      throw mockError(404, 'briefing_not_found', 'Briefing not found.');
+    }
+    const updated = { ...item, status: 'dismissed' as const };
+    this.briefingItems.set(briefingId, updated);
+    return { ...updated };
+  }
+
+  async listNotifications(
+    options: NotificationListOptions = {},
+  ): Promise<NotificationListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const all = [...this.notifications.values()];
+    const unreadCount = all.filter((item) => item.status === 'unread').length;
+    let filtered = options.status
+      ? all.filter((item) => item.status === options.status)
+      : all.filter((item) => item.status !== 'dismissed');
+    filtered = filtered.sort(
+      (a, b) =>
+        b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+    );
+    const total = filtered.length;
+    const offset = options.offset ?? 0;
+    const limit = options.limit ?? 50;
+    return {
+      notifications: filtered
+        .slice(offset, offset + limit)
+        .map((item) => ({ ...item })),
+      total,
+      unread_count: unreadCount,
+      limit,
+      offset,
+    };
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    options: RequestOptions = {},
+  ): Promise<AthenaNotification> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.notifications.get(notificationId);
+    if (!item) {
+      throw mockError(404, 'notification_not_found', 'Notification not found.');
+    }
+    if (item.status !== 'unread') {
+      return { ...item };
+    }
+    const timestamp = this.now().toISOString();
+    const updated: AthenaNotification = {
+      ...item,
+      status: 'read',
+      read_at: item.read_at ?? timestamp,
+      updated_at: timestamp,
+    };
+    this.notifications.set(notificationId, updated);
+    return { ...updated };
+  }
+
+  async dismissNotification(
+    notificationId: string,
+    options: RequestOptions = {},
+  ): Promise<AthenaNotification> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.notifications.get(notificationId);
+    if (!item) {
+      throw mockError(404, 'notification_not_found', 'Notification not found.');
+    }
+    if (item.status === 'dismissed') {
+      return { ...item };
+    }
+    const updated: AthenaNotification = {
+      ...item,
+      status: 'dismissed',
+      updated_at: this.now().toISOString(),
+    };
+    this.notifications.set(notificationId, updated);
+    return { ...updated };
+  }
+
+  async markAllNotificationsRead(
+    options: RequestOptions = {},
+  ): Promise<NotificationReadAllResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const timestamp = this.now().toISOString();
+    let updated = 0;
+    for (const [id, item] of this.notifications) {
+      if (item.status !== 'unread') {
+        continue;
+      }
+      this.notifications.set(id, {
+        ...item,
+        status: 'read',
+        read_at: item.read_at ?? timestamp,
+        updated_at: timestamp,
+      });
+      updated += 1;
+    }
+    return { updated };
+  }
+
+  async uploadImage(
+    data: Blob | ArrayBuffer | Uint8Array,
+    mimeType: string,
+    options: RequestOptions = {},
+  ): Promise<ImageUploadResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const bytes =
+      data instanceof Blob
+        ? data.size
+        : data instanceof ArrayBuffer
+          ? data.byteLength
+          : data.byteLength;
+    if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') {
+      throw mockError(422, 'unsupported_image_type', 'Only JPEG and PNG images are supported.');
+    }
+    return {
+      image: {
+        id: `demo-image-${Date.now()}`,
+        mime_type: mimeType,
+        bytes,
+        expires_at: new Date(this.now().getTime() + 10 * 60_000).toISOString(),
+      },
+      vision_available: false,
+      vision_hint:
+        "No enabled model declares vision capability. Add 'vision' to an enabled model in config/models.yaml to enable photo input.",
+    };
+  }
+
   async listConversations(options: RequestOptions = {}): Promise<Conversation[]> {
     await abortableDelay(this.latencyMs, options.signal);
     return sortConversations([...this.conversations.values()]).map(cloneConversation);
@@ -2027,7 +2632,7 @@ export class MockAthenaApi implements AthenaApi {
 
   async createConversation(
     title?: string,
-    options: RequestOptions = {},
+    options: CreateConversationOptions = {},
   ): Promise<Conversation> {
     await abortableDelay(this.latencyMs, options.signal);
     this.sequence += 1;
@@ -2036,6 +2641,12 @@ export class MockAthenaApi implements AthenaApi {
       id: `demo-conversation-${this.sequence}`,
       title: (title ?? '').trim().slice(0, 200) || 'New conversation',
       override_model_key: null,
+      space_id:
+        options.spaceId === undefined
+          ? this.activeSpaceId
+          : options.spaceId && this.spaces.has(options.spaceId)
+            ? options.spaceId
+            : null,
       created_at: timestamp,
       updated_at: timestamp,
     };
@@ -2450,6 +3061,7 @@ export class MockAthenaApi implements AthenaApi {
     if (existing && existing.content === content) {
       return cloneMemory(existing);
     }
+    const restore = this.snapshotMaps();
     const timestamp = this.now().toISOString();
     this.memorySequence += 1;
     const memory: Memory = {
@@ -2487,6 +3099,7 @@ export class MockAthenaApi implements AthenaApi {
         createdAt: timestamp,
       });
     }
+    this.recordMockActivity('memory', 'created', 'memory', memory.id, 'Saved memory.', restore);
     return cloneMemory(memory);
   }
 
@@ -2504,6 +3117,7 @@ export class MockAthenaApi implements AthenaApi {
         message: 'Memory not found.',
       });
     }
+    const restore = this.snapshotMaps();
     const previousContent = memory.content;
     const content =
       input.content !== undefined
@@ -2559,6 +3173,7 @@ export class MockAthenaApi implements AthenaApi {
       actor: 'user',
       createdAt: timestamp,
     });
+    this.recordMockActivity('memory', 'updated', 'memory', memory.id, 'Updated memory.', restore);
     return cloneMemory(memory);
   }
 
@@ -2574,8 +3189,10 @@ export class MockAthenaApi implements AthenaApi {
         message: 'Memory not found.',
       });
     }
+    const restore = this.snapshotMaps();
     this.memories.delete(memoryId);
     this.memoryHistory.delete(memoryId);
+    this.recordMockActivity('memory', 'deleted', 'memory', memoryId, 'Deleted memory.', restore);
     return { deleted: true, id: memoryId };
   }
 
@@ -2625,6 +3242,22 @@ export class MockAthenaApi implements AthenaApi {
         status: 422,
         code: 'invalid_task_category',
         message: 'Unknown task category.',
+      });
+    }
+    const imageIds = options.imageIds ?? [];
+    if (imageIds.length > 3) {
+      throw new ApiError({
+        status: 422,
+        code: 'too_many_images',
+        message: 'At most 3 images can be attached to a message.',
+      });
+    }
+    if (imageIds.length > 0) {
+      throw new ApiError({
+        status: 422,
+        code: 'vision_not_available',
+        message:
+          "No enabled model declares vision capability. Add 'vision' to an enabled model in config/models.yaml to enable photo input.",
       });
     }
     const temporaryModelKey = options.temporaryModelKey ?? null;
@@ -3093,7 +3726,9 @@ export class MockAthenaApi implements AthenaApi {
       completed_at: null,
       archived_at: null,
     };
+    const restore = this.snapshotMaps();
     this.tasks.set(task.id, task);
+    this.recordMockActivity('task', 'created', 'task', task.id, 'Created task.', restore);
     return cloneTask(task);
   }
 
@@ -3107,6 +3742,7 @@ export class MockAthenaApi implements AthenaApi {
     if (!task) {
       throw mockError(404, 'task_not_found', 'Record not found.');
     }
+    const restore = this.snapshotMaps();
     const hasChanges =
       input.title !== undefined ||
       input.description !== undefined ||
@@ -3194,6 +3830,7 @@ export class MockAthenaApi implements AthenaApi {
       task.status = status;
     }
     task.updated_at = timestamp;
+    this.recordMockActivity('task', 'updated', 'task', task.id, 'Updated task.', restore);
     return cloneTask(task);
   }
 
@@ -3216,10 +3853,12 @@ export class MockAthenaApi implements AthenaApi {
     if (task.status === 'done') {
       return cloneTask(task);
     }
+    const restore = this.snapshotMaps();
     const timestamp = this.now().toISOString();
     task.status = 'done';
     task.completed_at = timestamp;
     task.updated_at = timestamp;
+    this.recordMockActivity('task', 'completed', 'task', task.id, 'Completed task.', restore);
     return cloneTask(task);
   }
 
@@ -3235,10 +3874,12 @@ export class MockAthenaApi implements AthenaApi {
     if (task.status === 'archived') {
       return cloneTask(task);
     }
+    const restore = this.snapshotMaps();
     const timestamp = this.now().toISOString();
     task.status = 'archived';
     task.archived_at = timestamp;
     task.updated_at = timestamp;
+    this.recordMockActivity('task', 'archived', 'task', task.id, 'Archived task.', restore);
     return cloneTask(task);
   }
 
@@ -3371,7 +4012,9 @@ export class MockAthenaApi implements AthenaApi {
       delivered_at: null,
       fire_count: 0,
     };
+    const restore = this.snapshotMaps();
     this.reminders.set(reminder.id, reminder);
+    this.recordMockActivity('reminder', 'created', 'reminder', reminder.id, 'Created reminder.', restore);
     return cloneReminder(reminder);
   }
 
@@ -3394,8 +4037,10 @@ export class MockAthenaApi implements AthenaApi {
         'Delivered reminders cannot be cancelled.',
       );
     }
+    const restore = this.snapshotMaps();
     reminder.status = 'cancelled';
     reminder.updated_at = this.now().toISOString();
+    this.recordMockActivity('reminder', 'cancelled', 'reminder', reminder.id, 'Cancelled reminder.', restore);
     return cloneReminder(reminder);
   }
 
@@ -5275,6 +5920,376 @@ export class MockAthenaApi implements AthenaApi {
     };
   }
 
+
+  async listActivity(
+    options: ActivityListOptions = {},
+  ): Promise<ActivityListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const now = this.now().toISOString();
+    for (const entry of this.activityLog) {
+      if (
+        entry.undo_state === 'available' &&
+        entry.expires_at !== null &&
+        entry.expires_at <= now
+      ) {
+        entry.undo_state = 'expired';
+      }
+    }
+    const sorted = [...this.activityLog].sort(
+      (a, b) =>
+        b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+    );
+    const limit = options.limit ?? 20;
+    const offset = options.offset ?? 0;
+    return {
+      activity: sorted.slice(offset, offset + limit).map((item) => ({ ...item })),
+      total: sorted.length,
+    };
+  }
+
+  async undoActivity(
+    activityId: string,
+    options: RequestOptions = {},
+  ): Promise<ActivityUndoResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const entry = this.activityLog.find((item) => item.id === activityId);
+    if (!entry) {
+      throw mockError(404, 'activity_not_found', 'Activity entry not found.');
+    }
+    const now = this.now().toISOString();
+    if (
+      entry.undo_state === 'available' &&
+      entry.expires_at !== null &&
+      entry.expires_at <= now
+    ) {
+      entry.undo_state = 'expired';
+    }
+    if (entry.undo_state === 'expired') {
+      throw mockError(409, 'activity_undo_expired', 'This action can no longer be undone.');
+    }
+    if (entry.undo_state !== 'available' || !entry.undoable) {
+      throw mockError(409, 'activity_not_undoable', 'This action cannot be undone.');
+    }
+    const undo = this.activityUndoers.get(entry.id);
+    try {
+      undo?.();
+    } catch {
+      entry.undo_state = 'failed';
+      throw mockError(409, 'activity_undo_failed', 'The action could not be undone.');
+    }
+    entry.undo_state = 'used';
+    entry.undone_at = now;
+    return { activity: { ...entry } };
+  }
+
+  private mockChecklist(): SetupChecklist {
+    return {
+      items: [
+        {
+          id: 'auth',
+          label: 'Password sign-in',
+          complete: true,
+          optional: false,
+        },
+        {
+          id: 'provider',
+          label: 'LLM provider',
+          complete: true,
+          optional: false,
+        },
+        {
+          id: 'search',
+          label: 'Web search',
+          complete: false,
+          optional: true,
+        },
+        {
+          id: 'style_notes',
+          label: 'Answer style notes',
+          complete: this.styleNotes.length > 0,
+          optional: true,
+        },
+        {
+          id: 'google',
+          label: 'Google account',
+          complete: this.googleConnected,
+          optional: true,
+        },
+        {
+          id: 'telegram',
+          label: 'Telegram notifications',
+          complete: false,
+          optional: true,
+        },
+      ],
+      dismissed: this.checklistDismissed,
+    };
+  }
+
+  async getSettingsOverview(
+    options: RequestOptions = {},
+  ): Promise<SettingsOverviewResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      preferences: { ...this.preferences },
+      style_notes: [...this.styleNotes],
+      checklist: this.mockChecklist(),
+      search_cache: { ...this.searchCacheStats },
+    };
+  }
+
+  async updatePreferences(
+    preferences: UserPreferences,
+    options: RequestOptions = {},
+  ): Promise<PreferencesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (
+      (preferences.default_view !== 'today' &&
+        preferences.default_view !== 'chat') ||
+      typeof preferences.compact_mode !== 'boolean'
+    ) {
+      throw mockError(
+        422,
+        'validation_error',
+        'Preferences are invalid.',
+      );
+    }
+    this.preferences = {
+      default_view: preferences.default_view,
+      compact_mode: preferences.compact_mode,
+    };
+    return { preferences: { ...this.preferences } };
+  }
+
+  private validateMockStyleNotes(notes: string[]): string[] {
+    const cleaned: string[] = [];
+    for (const item of notes) {
+      if (typeof item !== 'string') {
+        throw mockError(422, 'invalid_style_note', 'Style notes must be short strings.');
+      }
+      const text = item.trim().split(/\s+/).join(' ');
+      if (!text) {
+        continue;
+      }
+      if (text.length > 200) {
+        throw mockError(
+          422,
+          'invalid_style_note',
+          'Style notes must be at most 200 characters.',
+        );
+      }
+      cleaned.push(text);
+    }
+    if (cleaned.length > 20) {
+      throw mockError(422, 'invalid_style_note', 'At most 20 style notes are allowed.');
+    }
+    if (cleaned.some((note) => /\b(system prompt|jailbreak|developer mode)\b/i.test(note))) {
+      throw mockError(
+        422,
+        'invalid_style_note',
+        'Style notes cannot change truthfulness or safety rules.',
+      );
+    }
+    return cleaned;
+  }
+
+  async getStyleNotes(
+    options: RequestOptions = {},
+  ): Promise<StyleNotesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return { notes: [...this.styleNotes] };
+  }
+
+  async saveStyleNotes(
+    notes: string[],
+    options: RequestOptions = {},
+  ): Promise<StyleNotesResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const cleaned = this.validateMockStyleNotes(notes);
+    const previous = [...this.styleNotes];
+    this.styleNotes = cleaned;
+    if (previous.join('\n') !== cleaned.join('\n')) {
+      this.recordMockActivity(
+        'settings',
+        'updated',
+        'style_notes',
+        null,
+        'Updated answer style notes.',
+        () => {
+          this.styleNotes = previous;
+        },
+      );
+    }
+    return { notes: [...this.styleNotes] };
+  }
+
+  async dismissChecklist(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.checklistDismissed = true;
+    return { checklist: this.mockChecklist() };
+  }
+
+  async restoreChecklist(
+    options: RequestOptions = {},
+  ): Promise<ChecklistResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    this.checklistDismissed = false;
+    return { checklist: this.mockChecklist() };
+  }
+
+  async clearSearchCache(
+    options: RequestOptions = {},
+  ): Promise<SearchCacheClearResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const cleared = this.searchCacheStats.entries;
+    this.searchCacheStats = { entries: 0, size_chars: 0, hits: 0 };
+    return {
+      cleared,
+      cache: { ...this.searchCacheStats },
+    };
+  }
+
+  async testProviderFromSettings(
+    modelKey: string,
+    options: RequestOptions = {},
+  ): Promise<ProviderTestResult> {
+    const nowMs = this.now().getTime();
+    const last = this.providerTestLast.get(modelKey);
+    if (last !== undefined && nowMs - last < 60_000) {
+      throw mockError(
+        429,
+        'rate_limited',
+        'Provider test is rate limited. Try again shortly.',
+      );
+    }
+    this.providerTestLast.set(modelKey, nowMs);
+    const { sample: _sample, ...result } = await this.testModel(modelKey, options);
+    return result;
+  }
+
+  async getPermissions(options: RequestOptions = {}): Promise<PermissionSummary> {
+    await abortableDelay(this.latencyMs, options.signal);
+    return {
+      auth_configured: true,
+      provider: { name: 'demo-provider', configured: true },
+      search: {
+        provider: 'none',
+        configured: false,
+        order: [],
+        providers: { tavily: false, exa: false, searxng: false, brave: false },
+      },
+      google: {
+        enabled: true,
+        configured: true,
+        connected: this.googleConnected,
+        needs_reauth: false,
+        read_services: MOCK_GOOGLE_SERVICE_ORDER.map((id) => ({
+          id,
+          enabled: this.googleConsent.get(id) === true,
+          available: this.googleConnected && this.googleConsent.get(id) === true,
+        })),
+        write_features: [
+          {
+            id: 'calendar_write',
+            service: 'calendar',
+            enabled: this.googleConnected && this.googleConsent.get('calendar') === true,
+            available: this.googleConnected && this.googleConsent.get('calendar') === true,
+          },
+          {
+            id: 'tasks_write',
+            service: 'tasks',
+            enabled: this.googleConnected && this.googleConsent.get('tasks') === true,
+            available: this.googleConnected && this.googleConsent.get('tasks') === true,
+          },
+        ],
+      },
+      telegram: { configured: false },
+      voice: { enabled: true, stt_configured: false, tts_configured: false },
+      capture: {
+        gmail_enabled: this.captureSettings.gmail_enabled,
+        drive_enabled: this.captureSettings.drive_enabled,
+      },
+      drive_delete_enabled: false,
+      notifications: { telegram_configured: false },
+    };
+  }
+
+  async addTrustRule(
+    toolName: string,
+    options: RequestOptions = {},
+  ): Promise<TrustRuleResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    if (toolName !== 'create_task' && toolName !== 'create_reminder') {
+      throw mockError(409, 'trust_not_eligible', 'This tool is not eligible for trust.');
+    }
+    this.trustedTools.add(toolName);
+    return {
+      trust_rule: { tool_name: toolName, created_at: this.now().toISOString() },
+      trusted_tools: [...this.trustedTools].sort(),
+      trust_offers: [],
+    };
+  }
+
+  async removeTrustRule(
+    toolName: string,
+    options: RequestOptions = {},
+  ): Promise<TrustRevokeResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const removed = this.trustedTools.delete(toolName);
+    return {
+      removed,
+      tool_name: toolName,
+      trusted_tools: [...this.trustedTools].sort(),
+      trust_offers: [],
+    };
+  }
+
+  async getMessageContext(
+    conversationId: string,
+    messageId: string,
+    options: RequestOptions = {},
+  ): Promise<MessageContext> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const messages = this.messages.get(conversationId) ?? [];
+    const message = messages.find((item) => item.id === messageId);
+    if (!message) {
+      throw mockError(404, 'message_not_found', 'Message not found.');
+    }
+    const memories = [...this.memories.values()]
+      .filter((memory) => memory.status === 'active')
+      .slice(0, 5)
+      .map((memory) => ({
+        id: memory.id,
+        category: memory.category,
+        subject: memory.subject ?? '',
+      }));
+    const tools = (message.tool_calls ?? []).slice(0, 20).map((call) => ({
+      tool_name: call.tool_name,
+      status: call.status,
+      summary: call.summary ?? 'Tool call recorded.',
+    }));
+    return {
+      route: {
+        mode: message.route_mode ?? null,
+        task_category: message.task_category ?? null,
+        route_reason: message.route_reason ?? null,
+        fallback_used: message.fallback_used ?? false,
+      },
+      model: {
+        provider_id: message.provider_id ?? null,
+        model_id: message.model_id ?? null,
+        model_key: message.model_key ?? null,
+      },
+      space: null,
+      memories,
+      style_notes: { count: 0, preview: [] },
+      sources: (message.sources ?? []).slice(0, 10).map((source) => ({ ...source })),
+      tools,
+    };
+  }
+
   async getToolPolicy(options: RequestOptions = {}): Promise<ToolPolicy> {
     await abortableDelay(this.latencyMs, options.signal);
     return {
@@ -5293,6 +6308,9 @@ export class MockAthenaApi implements AthenaApi {
         max_tool_result_chars: 8000,
       },
       timezone: 'Asia/Kolkata',
+      trusted_tools: [...this.trustedTools].sort(),
+      trust_offers: [],
+      trust_threshold: 10,
     };
   }
 

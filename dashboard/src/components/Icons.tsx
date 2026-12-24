@@ -251,6 +251,15 @@ export function GoogleIcon(props: IconProps) {
   );
 }
 
+export function SettingsIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M18 6l-1.6 1.6M7.6 16.4L6 18" />
+    </IconBase>
+  );
+}
+
 export function SystemIcon(props: IconProps) {
   return (
     <IconBase {...props}>
@@ -376,6 +385,15 @@ export function InfoIcon(props: IconProps) {
     <IconBase {...props}>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 11v5M12 8h.01" />
+    </IconBase>
+  );
+}
+
+export function BellIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 2 6H4c.5-.5 2-2 2-6Z" />
+      <path d="M10 18.5a2 2 0 0 0 4 0" />
     </IconBase>
   );
 }
