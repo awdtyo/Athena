@@ -1848,6 +1848,7 @@ class ConversationTurnService:
             current_time_context=build_current_time_context(
                 timezone_name=settings.timezone
             ),
+            voice_mode=mode == "voice",
         )
 
         user_message, assistant_placeholder = await run_in_threadpool(

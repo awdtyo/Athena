@@ -263,6 +263,7 @@ def create_app(
             search_repository=getattr(
                 active_search_provider, "repository", None
             ),
+            identity_prompt=app.state.identity_prompt,
         )
         app.state.research_repo = research_repository
         app.state.research = research_service

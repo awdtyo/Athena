@@ -60,6 +60,19 @@ details, URLs, or readings. Do not claim to have read any source that is not \
 in the excerpts."""
 
 
+def compose_synthesis_system_prompt(identity_prompt: str, base_prompt: str) -> str:
+    """Apply the persona to cited research answers without weakening rules."""
+    identity = identity_prompt.strip()
+    if not identity:
+        return base_prompt
+    return (
+        f"{identity}\n\n"
+        "The following research rules take precedence for this answer and must "
+        "not be relaxed by the persona above:\n"
+        f"{base_prompt}"
+    )
+
+
 class ResearchError(ValueError):
     """Base class for safe research service errors."""
 
@@ -206,6 +219,7 @@ class ResearchService:
         model_router: Any,
         settings: Settings,
         search_repository: Any | None = None,
+        identity_prompt: str = "",
     ) -> None:
         self.repository = repository
         self.provider = provider
@@ -213,6 +227,7 @@ class ResearchService:
         self.model_router = model_router
         self.settings = settings
         self.search_repository = search_repository
+        self.identity_prompt = identity_prompt
 
     @staticmethod
     def _now_iso() -> str:
@@ -578,7 +593,12 @@ class ResearchService:
         )
         return (
             [
-                {"role": "system", "content": _SYNTHESIS_SYSTEM_PROMPT},
+                {
+                    "role": "system",
+                    "content": compose_synthesis_system_prompt(
+                        self.identity_prompt, _SYNTHESIS_SYSTEM_PROMPT
+                    ),
+                },
                 {"role": "user", "content": user_message},
             ],
             warnings,

@@ -69,6 +69,13 @@ def build_current_time_context(
     )
 
 
+VOICE_REPLY_INSTRUCTIONS = (
+    "Voice reply rules: speak in plain, natural sentences only. Do not use "
+    "markdown, headings, bullet lists, code fences, symbols, emoji or long "
+    "lists that do not read well aloud. Keep the reply easy to listen to."
+)
+
+
 def build_llm_messages(
     *,
     identity_prompt: str,
@@ -78,6 +85,7 @@ def build_llm_messages(
     conversation_summary: str | None = None,
     memory_context: str | None = None,
     current_time_context: str | None = None,
+    voice_mode: bool = False,
 ) -> list[dict[str, Any]]:
     """Build chat messages with identity injected for every provider/model."""
     messages: list[dict[str, Any]] = []
@@ -85,6 +93,8 @@ def build_llm_messages(
         messages.append({"role": "system", "content": behavior_prompt})
     if identity_prompt.strip():
         messages.append({"role": "system", "content": identity_prompt.strip()})
+    if voice_mode:
+        messages.append({"role": "system", "content": VOICE_REPLY_INSTRUCTIONS})
     if current_time_context:
         messages.append({"role": "system", "content": current_time_context})
     if conversation_summary:

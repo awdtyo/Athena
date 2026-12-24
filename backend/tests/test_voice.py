@@ -191,6 +191,19 @@ def test_voice_turn_browser_tts_streams_and_persists(tmp_path):
             "role": "user",
             "content": "Synthetic voice question",
         }
+        voice_systems = [
+            message["content"]
+            for message in provider.calls[0]["messages"]
+            if message["role"] == "system"
+        ]
+        assert any(
+            "butler" in text and 'address the user as "sir"' in text
+            for text in voice_systems
+        )
+        assert any(
+            "Do not use markdown" in text and "symbols" in text
+            for text in voice_systems
+        )
         assert len(tts.calls) == 2
 
         messages = client.get(
