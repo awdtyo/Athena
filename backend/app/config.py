@@ -309,6 +309,19 @@ class Settings(BaseSettings):
     briefing_evening_hour: int = Field(default=18, ge=0, le=23)
     briefing_horizon_hours: int = Field(default=48, ge=1, le=720)
 
+    # Phase 5: in-app notification center and opt-in Telegram channel.
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: str | None = None
+    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_poll_timeout_seconds: float = Field(default=25.0, ge=0.0, le=60.0)
+    telegram_request_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    notify_include_details: bool = False
+    notify_dedupe_minutes: int = Field(default=30, ge=0, le=1440)
+    notify_quiet_start_hour: int = Field(default=22, ge=0, le=23)
+    notify_quiet_end_hour: int = Field(default=7, ge=0, le=23)
+    notify_digest_hour: int = Field(default=9, ge=0, le=23)
+    google_expiry_warning_days: int = Field(default=6, ge=1, le=60)
+
     # Phase 8: monitoring, storage mount safety, logging limits and backups.
     storage_mount_path: Path | None = Path("/mnt/seafile")
     require_storage_mount: bool = False
@@ -870,6 +883,7 @@ class Settings(BaseSettings):
             self.exa_api_key,
             self.brave_search_api_key,
             self.google_client_secret,
+            self.telegram_bot_token,
         ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()

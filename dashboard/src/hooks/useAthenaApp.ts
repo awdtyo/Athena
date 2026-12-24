@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { withViewTransition } from '../lib/motion';
 import type {
   AthenaApi,
+  AthenaNotification,
   Briefing,
   BriefingItem,
   CaptureSettings,
@@ -499,6 +500,20 @@ export function useAthenaApp(api: AthenaApi) {
     Partial<Record<GoogleServiceId, GoogleCheckResult>>
   >({});
 
+  const [notifications, setNotifications] = useState<AthenaNotification[]>([]);
+  const [notificationTotal, setNotificationTotal] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsStatus, setNotificationsStatus] =
+    useState<LoadStatus>('idle');
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationBusyId, setNotificationBusyId] = useState<string | null>(null);
+  const [isMarkingAllNotificationsRead, setIsMarkingAllNotificationsRead] =
+    useState(false);
+  const [notificationActionError, setNotificationActionError] = useState<
+    string | null
+  >(null);
+
   const [systemStatusInfo, setSystemStatusInfo] =
     useState<SystemStatusResponse | null>(null);
   const [systemLoadStatus, setSystemLoadStatus] = useState<LoadStatus>('idle');
@@ -560,6 +575,7 @@ export function useAthenaApp(api: AthenaApi) {
   const documentDetailRequestRef = useRef(0);
   const googleRequestRef = useRef(0);
   const googleAuditRequestRef = useRef(0);
+  const notificationsRequestRef = useRef(0);
   const systemRequestRef = useRef(0);
   const researchSelectionInitializedRef = useRef(false);
   const selectedResearchSourceIdRef = useRef<string | null>(null);
@@ -840,6 +856,7 @@ export function useAthenaApp(api: AthenaApi) {
     documentDetailRequestRef.current += 1;
     googleRequestRef.current += 1;
     googleAuditRequestRef.current += 1;
+    notificationsRequestRef.current += 1;
     systemRequestRef.current += 1;
     researchSelectionInitializedRef.current = false;
     selectedResearchSourceIdRef.current = null;
@@ -933,6 +950,15 @@ export function useAthenaApp(api: AthenaApi) {
     setGoogleConsentBusyService(null);
     setGoogleCheckBusyService(null);
     setGoogleCheckResults({});
+    setNotifications([]);
+    setNotificationTotal(0);
+    setUnreadCount(0);
+    setNotificationsStatus('idle');
+    setNotificationsError(null);
+    setNotificationsOpen(false);
+    setNotificationBusyId(null);
+    setIsMarkingAllNotificationsRead(false);
+    setNotificationActionError(null);
     setSystemStatusInfo(null);
     setSystemLoadStatus('idle');
     setSystemError(null);
@@ -1622,6 +1648,70 @@ export function useAthenaApp(api: AthenaApi) {
     void loadBriefingItems(controller.signal);
     return () => controller.abort();
   }, [authStatus, loadSpaces, loadCaptureStatus, loadInbox, loadBriefingItems]);
+
+  const loadNotifications = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      if (!api.listNotifications) {
+        return;
+      }
+      const { silent = false, signal } = options;
+      const requestId = ++notificationsRequestRef.current;
+      if (!silent) {
+        setNotificationsStatus('loading');
+        setNotificationsError(null);
+      }
+      try {
+        const payload = await api.listNotifications({ limit: 50, signal });
+        if (requestId !== notificationsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setNotifications(payload.notifications);
+        setNotificationTotal(payload.total);
+        setUnreadCount(payload.unread_count);
+        setNotificationsStatus('ready');
+        setNotificationsError(null);
+      } catch (error) {
+        if (
+          requestId !== notificationsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setNotificationsError(errorMessage(error));
+        if (!silent) {
+          setNotificationsStatus('error');
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.listNotifications) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadNotifications({ signal: controller.signal });
+    return () => controller.abort();
+  }, [api, authStatus, loadNotifications]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !api.listNotifications) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadNotifications({ silent: true });
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [api, authStatus, loadNotifications]);
 
   const selectActiveSpace = useCallback(
     async (spaceId: string | null): Promise<void> => {
@@ -5710,6 +5800,185 @@ export function useAthenaApp(api: AthenaApi) {
     }
   }, [chatError, sendMessage]);
 
+  const openNotifications = useCallback(() => {
+    setNotificationsOpen(true);
+    setNotificationActionError(null);
+    if (api.listNotifications) {
+      void loadNotifications({ silent: true });
+    }
+  }, [api, loadNotifications]);
+
+  const closeNotifications = useCallback(() => {
+    setNotificationsOpen(false);
+  }, []);
+
+  const toggleNotifications = useCallback(() => {
+    if (notificationsOpen) {
+      setNotificationsOpen(false);
+      return;
+    }
+    setNotificationsOpen(true);
+    setNotificationActionError(null);
+    if (api.listNotifications) {
+      void loadNotifications({ silent: true });
+    }
+  }, [api, loadNotifications, notificationsOpen]);
+
+  const refreshNotifications = useCallback(() => {
+    setNotificationActionError(null);
+    void loadNotifications();
+  }, [loadNotifications]);
+
+  const markNotificationRead = useCallback(
+    async (notificationId: string): Promise<void> => {
+      if (!api.markNotificationRead) {
+        return;
+      }
+      const target = notifications.find((item) => item.id === notificationId);
+      setNotificationBusyId(notificationId);
+      setNotificationActionError(null);
+      try {
+        const updated = await api.markNotificationRead(notificationId);
+        setNotifications((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        if (target?.status === 'unread' && updated.status === 'read') {
+          setUnreadCount((count) => Math.max(0, count - 1));
+        }
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setNotificationActionError(errorMessage(error));
+      } finally {
+        setNotificationBusyId((current) =>
+          current === notificationId ? null : current,
+        );
+      }
+    },
+    [api, handleAccessError, notifications],
+  );
+
+  const dismissNotification = useCallback(
+    async (notificationId: string): Promise<void> => {
+      if (!api.dismissNotification) {
+        return;
+      }
+      const target = notifications.find((item) => item.id === notificationId);
+      setNotificationBusyId(notificationId);
+      setNotificationActionError(null);
+      try {
+        const updated = await api.dismissNotification(notificationId);
+        setNotifications((previous) =>
+          previous.filter((item) => item.id !== updated.id),
+        );
+        setNotificationTotal((total) => Math.max(0, total - 1));
+        if (target?.status === 'unread') {
+          setUnreadCount((count) => Math.max(0, count - 1));
+        }
+      } catch (error) {
+        if (handleAccessError(error)) {
+          return;
+        }
+        setNotificationActionError(errorMessage(error));
+      } finally {
+        setNotificationBusyId((current) =>
+          current === notificationId ? null : current,
+        );
+      }
+    },
+    [api, handleAccessError, notifications],
+  );
+
+  const markAllNotificationsRead = useCallback(async (): Promise<void> => {
+    if (!api.markAllNotificationsRead) {
+      return;
+    }
+    setIsMarkingAllNotificationsRead(true);
+    setNotificationActionError(null);
+    try {
+      await api.markAllNotificationsRead();
+      const timestamp = new Date().toISOString();
+      setNotifications((previous) =>
+        previous.map((item) =>
+          item.status === 'unread'
+            ? {
+                ...item,
+                status: 'read',
+                read_at: item.read_at ?? timestamp,
+                updated_at: timestamp,
+              }
+            : item,
+        ),
+      );
+      setUnreadCount(0);
+    } catch (error) {
+      if (handleAccessError(error)) {
+        return;
+      }
+      setNotificationActionError(errorMessage(error));
+    } finally {
+      setIsMarkingAllNotificationsRead(false);
+    }
+  }, [api, handleAccessError]);
+
+  const handleNotificationAction = useCallback(
+    (notification: AthenaNotification): void => {
+      setNotificationsOpen(false);
+      if (notification.status === 'unread' && api.markNotificationRead) {
+        void markNotificationRead(notification.id);
+      }
+      switch (notification.action_target) {
+        case 'google':
+          showGoogle();
+          break;
+        case 'workspace':
+          showWorkspace();
+          break;
+        case 'tasks':
+          showTasks();
+          break;
+        case 'today':
+          showToday();
+          break;
+        case 'chat':
+          showChat();
+          break;
+        case 'research':
+          showResearch();
+          break;
+        case 'files':
+          showFiles();
+          break;
+        case 'memory':
+          showMemory();
+          break;
+        case 'intelligence':
+          showIntelligence();
+          break;
+        case 'system':
+          showSystem();
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      api,
+      markNotificationRead,
+      showChat,
+      showFiles,
+      showGoogle,
+      showIntelligence,
+      showMemory,
+      showResearch,
+      showSystem,
+      showTasks,
+      showToday,
+      showWorkspace,
+    ],
+  );
+
   const dismissAccessErrorAndRetry = useCallback(() => {
     setAccessError(null);
     void refreshStatus({ silent: false });
@@ -5780,6 +6049,24 @@ export function useAthenaApp(api: AthenaApi) {
     briefingItemsBusyId,
     refreshBriefingItems,
     dismissBriefingItem,
+    notifications,
+    notificationTotal,
+    unreadCount,
+    notificationsStatus,
+    notificationsError,
+    notificationsOpen,
+    notificationBusyId,
+    isMarkingAllNotificationsRead,
+    notificationActionError,
+    notificationsSupported: typeof api.listNotifications === 'function',
+    openNotifications,
+    closeNotifications,
+    toggleNotifications,
+    refreshNotifications,
+    markNotificationRead,
+    dismissNotification,
+    markAllNotificationsRead,
+    handleNotificationAction,
     pendingImages,
     imageError,
     imageHint,

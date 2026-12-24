@@ -1714,6 +1714,52 @@ export interface BriefingItemsResponse {
   offset: number;
 }
 
+export type NotificationPriority = 'low' | 'normal' | 'urgent';
+
+export type NotificationStatus = 'unread' | 'read' | 'dismissed';
+
+export type NotificationChannelState =
+  | 'pending'
+  | 'held'
+  | 'delivered'
+  | 'skipped'
+  | 'failed';
+
+export interface AthenaNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  priority: NotificationPriority;
+  action_label: string | null;
+  action_target: string | null;
+  status: NotificationStatus;
+  channel_state: NotificationChannelState;
+  deliver_at: string;
+  created_at: string;
+  updated_at: string;
+  delivered_at: string | null;
+  read_at: string | null;
+}
+
+export interface NotificationListOptions extends RequestOptions {
+  status?: NotificationStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export interface NotificationListResponse {
+  notifications: AthenaNotification[];
+  total: number;
+  unread_count: number;
+  limit: number;
+  offset: number;
+}
+
+export interface NotificationReadAllResponse {
+  updated: number;
+}
+
 export interface UploadedImage {
   id: string;
   mime_type: 'image/png' | 'image/jpeg';
@@ -1797,6 +1843,20 @@ export interface AthenaApi {
     briefingId: string,
     options?: RequestOptions,
   ): Promise<BriefingItem>;
+  listNotifications?(
+    options?: NotificationListOptions,
+  ): Promise<NotificationListResponse>;
+  markNotificationRead?(
+    notificationId: string,
+    options?: RequestOptions,
+  ): Promise<AthenaNotification>;
+  dismissNotification?(
+    notificationId: string,
+    options?: RequestOptions,
+  ): Promise<AthenaNotification>;
+  markAllNotificationsRead?(
+    options?: RequestOptions,
+  ): Promise<NotificationReadAllResponse>;
   uploadImage?(
     data: Blob | ArrayBuffer | Uint8Array,
     mimeType: string,

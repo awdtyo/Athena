@@ -3,6 +3,7 @@ import type { AthenaApi } from './api/types';
 import { ChatLanding } from './components/ChatLanding';
 import { CommandPalette } from './components/CommandPalette';
 import { MobileTabBar } from './components/MobileTabBar';
+import { NotificationPanel } from './components/NotificationPanel';
 import { ChatView } from './components/ChatView';
 import {
   AccessDeniedView,
@@ -348,6 +349,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
           onOpenSidebar={app.openSidebar}
           onOpenPalette={() => setPaletteOpen(true)}
           onToggleTheme={toggleTheme}
+          notificationsSupported={app.notificationsSupported}
+          notificationsOpen={app.notificationsOpen}
+          unreadCount={app.unreadCount}
+          onToggleNotifications={app.toggleNotifications}
         />
 
         <div className="banners">
@@ -869,6 +874,25 @@ export function App({ api, apiBaseUrl }: AppProps) {
           {app.announcement}
         </div>
       </div>
+
+      {app.notificationsSupported && (
+        <NotificationPanel
+          open={app.notificationsOpen}
+          notifications={app.notifications}
+          status={app.notificationsStatus}
+          error={app.notificationsError}
+          unreadCount={app.unreadCount}
+          busyId={app.notificationBusyId}
+          isMarkingAll={app.isMarkingAllNotificationsRead}
+          actionError={app.notificationActionError}
+          onClose={app.closeNotifications}
+          onRefresh={app.refreshNotifications}
+          onMarkRead={app.markNotificationRead}
+          onDismiss={app.dismissNotification}
+          onMarkAllRead={app.markAllNotificationsRead}
+          onAction={app.handleNotificationAction}
+        />
+      )}
 
       {paletteOpen && (
       <CommandPalette

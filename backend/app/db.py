@@ -732,6 +732,43 @@ MIGRATIONS: tuple[Migration, ...] = (
             "CREATE INDEX briefings_deliver_idx ON briefings (status, deliver_at)",
         ),
     ),
+    Migration(
+        version=15,
+        name="notification_center",
+        statements=(
+            """
+            CREATE TABLE notifications (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'normal' CHECK (
+                    priority IN ('low', 'normal', 'urgent')
+                ),
+                action_label TEXT,
+                action_target TEXT,
+                dedupe_key TEXT,
+                status TEXT NOT NULL DEFAULT 'unread' CHECK (
+                    status IN ('unread', 'read', 'dismissed')
+                ),
+                channel_state TEXT NOT NULL DEFAULT 'pending' CHECK (
+                    channel_state IN (
+                        'pending', 'held', 'delivered', 'skipped', 'failed'
+                    )
+                ),
+                deliver_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                delivered_at TEXT,
+                read_at TEXT
+            )
+            """,
+            "CREATE INDEX notifications_created_idx ON notifications (created_at DESC)",
+            "CREATE INDEX notifications_status_idx ON notifications (status, created_at DESC)",
+            "CREATE INDEX notifications_dedupe_idx ON notifications (dedupe_key, created_at DESC)",
+            "CREATE INDEX notifications_channel_idx ON notifications (channel_state, deliver_at)",
+        ),
+    ),
 )
 
 

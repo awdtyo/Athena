@@ -1,6 +1,7 @@
 import type {
   AggregateFunction,
   AthenaApi,
+  AthenaNotification,
   Briefing,
   AuthDevice,
   BriefingOptions,
@@ -78,6 +79,9 @@ import type {
   ModelHealth,
   ModelInfo,
   ModelTestResult,
+  NotificationListOptions,
+  NotificationListResponse,
+  NotificationReadAllResponse,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -254,6 +258,34 @@ function isBriefingItem(value: unknown): value is BriefingItem {
       value.status === 'dismissed') &&
     isString(value.created_at) &&
     isNullableString(value.delivered_at)
+  );
+}
+
+function isAthenaNotification(value: unknown): value is AthenaNotification {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.kind) &&
+    isString(value.title) &&
+    isString(value.body) &&
+    (value.priority === 'low' ||
+      value.priority === 'normal' ||
+      value.priority === 'urgent') &&
+    isNullableString(value.action_label) &&
+    isNullableString(value.action_target) &&
+    (value.status === 'unread' ||
+      value.status === 'read' ||
+      value.status === 'dismissed') &&
+    (value.channel_state === 'pending' ||
+      value.channel_state === 'held' ||
+      value.channel_state === 'delivered' ||
+      value.channel_state === 'skipped' ||
+      value.channel_state === 'failed') &&
+    isString(value.deliver_at) &&
+    isString(value.created_at) &&
+    isString(value.updated_at) &&
+    isNullableString(value.delivered_at) &&
+    isNullableString(value.read_at)
   );
 }
 
@@ -2270,6 +2302,95 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload.briefing;
+  }
+
+  async listNotifications(
+    options: NotificationListOptions = {},
+  ): Promise<NotificationListResponse> {
+    const params = new URLSearchParams();
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const query = params.toString();
+    const response = await this.fetchRaw(
+      `/notifications${query ? `?${query}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !Array.isArray(payload.notifications) ||
+      !payload.notifications.every(isAthenaNotification) ||
+      typeof payload.total !== 'number' ||
+      typeof payload.unread_count !== 'number' ||
+      typeof payload.limit !== 'number' ||
+      typeof payload.offset !== 'number'
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as NotificationListResponse;
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    options: RequestOptions = {},
+  ): Promise<AthenaNotification> {
+    const response = await this.fetchRaw(
+      `/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isAthenaNotification(payload.notification)) {
+      throw invalidResponse();
+    }
+    return payload.notification;
+  }
+
+  async dismissNotification(
+    notificationId: string,
+    options: RequestOptions = {},
+  ): Promise<AthenaNotification> {
+    const response = await this.fetchRaw(
+      `/notifications/${encodeURIComponent(notificationId)}/dismiss`,
+      { method: 'POST', signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isAthenaNotification(payload.notification)) {
+      throw invalidResponse();
+    }
+    return payload.notification;
+  }
+
+  async markAllNotificationsRead(
+    options: RequestOptions = {},
+  ): Promise<NotificationReadAllResponse> {
+    const response = await this.fetchRaw('/notifications/read-all', {
+      method: 'POST',
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || typeof payload.updated !== 'number') {
+      throw invalidResponse();
+    }
+    return { updated: payload.updated };
   }
 
   async uploadImage(

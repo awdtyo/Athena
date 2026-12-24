@@ -96,7 +96,23 @@ Dashboard:
 - Tests: helper tests (`lib/phase4Helpers.test.ts`), API tests (`api/phase4Api.test.ts`), App/Workspace/composer/share tests (`phase4App.test.tsx`).
 - Checks: dashboard typecheck/lint/tests (228)/build pass with Node 26.
 
-## Phase 5 — Notification layer (pending)
+## Phase 5 — Notification layer (complete)
+
+Backend:
+- Migration v15 (`notification_center`) adds the `notifications` table (kind, title, body, priority, optional action label/target, dedupe key, status unread/read/dismissed, channel state pending/held/delivered/skipped/failed, deliver/delivered/read timestamps + indexes).
+- `NotificationService`/`NotificationRepository` (`backend/app/notifications.py`): in-app notifications always persist immediately; dedupe window (`ATHENA_NOTIFY_DEDUPE_MINUTES`, default 30, 0 disables); secret values from settings are redacted from title/body; logs contain only kind/priority/channel_state.
+- Quiet hours in configured timezone (`ATHENA_NOTIFY_QUIET_START_HOUR` 22 / `ATHENA_NOTIFY_QUIET_END_HOUR` 7): urgent stays pending now, normal is held until quiet end, low is batched into the daily digest (`ATHENA_NOTIFY_DIGEST_HOUR` 9). Telegram channel only sends when both `ATHENA_TELEGRAM_BOT_TOKEN` and `ATHENA_TELEGRAM_CHAT_ID` are set, sends generic text by default (`ATHENA_NOTIFY_INCLUDE_DETAILS=false`), uses long polling via `getUpdates` and ignores inbound chats/commands while advancing offset; failures are marked failed without retry loops. No new Python dependencies.
+- Google health check and OAuth refresh failures (`no_refresh_token`, `invalid_grant`/`unauthorized_client`) create a "Reconnect Google" notification with a `google` action without leaking tokens. Reminder delivery notifies once after the existing `reminder_deliveries` commit; briefing delivery notifies once.
+- Routes (`backend/app/routes/notifications.py`): authenticated `GET /notifications` (status/limit/offset, returns total + unread_count), `POST /notifications/{id}/read`, `POST /notifications/{id}/dismiss`, `POST /notifications/read-all`; cross-origin state changes rejected by existing Origin middleware.
+- New env vars: `ATHENA_TELEGRAM_BOT_TOKEN`, `ATHENA_TELEGRAM_CHAT_ID`, `ATHENA_TELEGRAM_API_BASE_URL`, `ATHENA_TELEGRAM_POLL_TIMEOUT_SECONDS`, `ATHENA_TELEGRAM_REQUEST_TIMEOUT_SECONDS`, `ATHENA_NOTIFY_INCLUDE_DETAILS`, `ATHENA_NOTIFY_DEDUPE_MINUTES`, `ATHENA_NOTIFY_QUIET_START_HOUR`, `ATHENA_NOTIFY_QUIET_END_HOUR`, `ATHENA_NOTIFY_DIGEST_HOUR`, `ATHENA_GOOGLE_EXPIRY_WARNING_DAYS`.
+- Tests: `backend/tests/test_ux_phase5.py` (11 tests: dedupe/redaction/log privacy, quiet hours + digest, Telegram privacy + polling offsets, channel delivery + disabled skip, Google expiry/reauth + invalid_grant, briefing/reminder exactly-once notification, route auth/state/origin/validation). Schema assertions updated to version 15.
+
+Dashboard:
+- Notification API types + live/mock methods (`listNotifications`, `markNotificationRead`, `dismissNotification`, `markAllNotificationsRead`). Demo mode seeds in-memory notifications and supports read/dismiss/read-all without localStorage.
+- Topbar bell with unread badge opens an accessible notification drawer (`NotificationPanel`) with priority labels, unread state, action buttons, mark read, dismiss, mark all read, refresh, empty/error states, focus return, Escape and overlay close, and reduced-motion support.
+- Hook loads notifications after authentication, polls silently every 60 s while visible, reloads on open/refresh, updates unread counts locally, and routes `action_target` values (`google`, `tasks`, `workspace`, etc.) to existing pages.
+- Tests: `dashboard/src/api/phase5Api.test.ts` (live filtering/state/invalid payload, mock offline no-storage), `dashboard/src/phase5App.test.tsx` (unread badge, read/dismiss, action navigation, mark-all, Escape/overlay close).
+- Checks: backend **358 passed**; dashboard typecheck/lint/**234 tests**/build pass with Node 26.
 
 ## Phase 6 — Trust and control (pending)
 

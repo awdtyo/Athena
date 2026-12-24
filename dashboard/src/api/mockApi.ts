@@ -1,6 +1,7 @@
 import type {
   AthenaApi,
   AggregateFunction,
+  AthenaNotification,
   Briefing,
   BriefingOptions,
   BriefingItem,
@@ -68,6 +69,9 @@ import type {
   ModelHealth,
   ModelInfo,
   ModelTestResult,
+  NotificationListOptions,
+  NotificationListResponse,
+  NotificationReadAllResponse,
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
@@ -1021,6 +1025,7 @@ export class MockAthenaApi implements AthenaApi {
   private readonly spaces = new Map<string, Space>();
   private readonly inboxItems = new Map<string, InboxItem>();
   private readonly briefingItems = new Map<string, BriefingItem>();
+  private readonly notifications = new Map<string, AthenaNotification>();
   private activeSpaceId: string | null = null;
   private captureSettings: CaptureSettings = {
     gmail_enabled: false,
@@ -1069,6 +1074,7 @@ export class MockAthenaApi implements AthenaApi {
     this.seedDemoData();
     this.seedPhase6Data();
     this.seedGoogleData();
+    this.seedNotifications();
   }
 
   private demoProviders(): ProviderInfo[] {
@@ -1524,6 +1530,64 @@ export class MockAthenaApi implements AthenaApi {
       metadata: { ...metadata },
       created_at: this.now().toISOString(),
     });
+  }
+
+  private seedNotifications(): void {
+    const nowMs = this.now().getTime();
+    const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+    const seeded: AthenaNotification[] = [
+      {
+        id: 'notification-1',
+        kind: 'reminder',
+        title: 'Demo reminder: check the plan',
+        body: 'Synthetic reminder notification for previewing the notification center.',
+        priority: 'normal',
+        action_label: 'Open tasks',
+        action_target: 'tasks',
+        status: 'unread',
+        channel_state: 'skipped',
+        deliver_at: iso(-5 * 60_000),
+        created_at: iso(-5 * 60_000),
+        updated_at: iso(-5 * 60_000),
+        delivered_at: null,
+        read_at: null,
+      },
+      {
+        id: 'notification-2',
+        kind: 'briefing',
+        title: 'Demo briefing: outline the week',
+        body: 'Synthetic deadline briefing for previewing the notification center.',
+        priority: 'low',
+        action_label: 'Open workspace',
+        action_target: 'workspace',
+        status: 'unread',
+        channel_state: 'skipped',
+        deliver_at: iso(-2 * 60 * 60_000),
+        created_at: iso(-2 * 60 * 60_000),
+        updated_at: iso(-2 * 60 * 60_000),
+        delivered_at: null,
+        read_at: null,
+      },
+      {
+        id: 'notification-3',
+        kind: 'system',
+        title: 'Demo notification: welcome',
+        body: 'Notifications stay in this browser tab in demo mode and are never written to localStorage.',
+        priority: 'normal',
+        action_label: null,
+        action_target: null,
+        status: 'read',
+        channel_state: 'skipped',
+        deliver_at: iso(-24 * 60 * 60_000),
+        created_at: iso(-24 * 60 * 60_000),
+        updated_at: iso(-1 * 60 * 60_000),
+        delivered_at: null,
+        read_at: iso(-1 * 60 * 60_000),
+      },
+    ];
+    for (const item of seeded) {
+      this.notifications.set(item.id, item);
+    }
   }
 
   private seedGoogleData(): void {
@@ -2351,6 +2415,98 @@ export class MockAthenaApi implements AthenaApi {
     const updated = { ...item, status: 'dismissed' as const };
     this.briefingItems.set(briefingId, updated);
     return { ...updated };
+  }
+
+  async listNotifications(
+    options: NotificationListOptions = {},
+  ): Promise<NotificationListResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const all = [...this.notifications.values()];
+    const unreadCount = all.filter((item) => item.status === 'unread').length;
+    let filtered = options.status
+      ? all.filter((item) => item.status === options.status)
+      : all.filter((item) => item.status !== 'dismissed');
+    filtered = filtered.sort(
+      (a, b) =>
+        b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+    );
+    const total = filtered.length;
+    const offset = options.offset ?? 0;
+    const limit = options.limit ?? 50;
+    return {
+      notifications: filtered
+        .slice(offset, offset + limit)
+        .map((item) => ({ ...item })),
+      total,
+      unread_count: unreadCount,
+      limit,
+      offset,
+    };
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    options: RequestOptions = {},
+  ): Promise<AthenaNotification> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.notifications.get(notificationId);
+    if (!item) {
+      throw mockError(404, 'notification_not_found', 'Notification not found.');
+    }
+    if (item.status !== 'unread') {
+      return { ...item };
+    }
+    const timestamp = this.now().toISOString();
+    const updated: AthenaNotification = {
+      ...item,
+      status: 'read',
+      read_at: item.read_at ?? timestamp,
+      updated_at: timestamp,
+    };
+    this.notifications.set(notificationId, updated);
+    return { ...updated };
+  }
+
+  async dismissNotification(
+    notificationId: string,
+    options: RequestOptions = {},
+  ): Promise<AthenaNotification> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const item = this.notifications.get(notificationId);
+    if (!item) {
+      throw mockError(404, 'notification_not_found', 'Notification not found.');
+    }
+    if (item.status === 'dismissed') {
+      return { ...item };
+    }
+    const updated: AthenaNotification = {
+      ...item,
+      status: 'dismissed',
+      updated_at: this.now().toISOString(),
+    };
+    this.notifications.set(notificationId, updated);
+    return { ...updated };
+  }
+
+  async markAllNotificationsRead(
+    options: RequestOptions = {},
+  ): Promise<NotificationReadAllResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const timestamp = this.now().toISOString();
+    let updated = 0;
+    for (const [id, item] of this.notifications) {
+      if (item.status !== 'unread') {
+        continue;
+      }
+      this.notifications.set(id, {
+        ...item,
+        status: 'read',
+        read_at: item.read_at ?? timestamp,
+        updated_at: timestamp,
+      });
+      updated += 1;
+    }
+    return { updated };
   }
 
   async uploadImage(

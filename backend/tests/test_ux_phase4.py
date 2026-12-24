@@ -195,7 +195,7 @@ def test_migration_v14_preserves_existing_data(tmp_path: Path) -> None:
 
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 14
+    assert database.schema_version() == 15
     with database.connect() as check:
         conversation = check.execute(
             "SELECT * FROM conversations WHERE id = 'c-legacy'"

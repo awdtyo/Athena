@@ -35,6 +35,13 @@ from backend.app.logging_config import (
     register_secret,
     request_id_var,
 )
+from backend.app.notifications import (
+    NotificationRepository,
+    NotificationScheduler,
+    NotificationService,
+    TelegramChannel,
+    TelegramPoller,
+)
 from backend.app.images import ImageStore
 from backend.app.identity import (
     IdentityConfigError,
@@ -68,6 +75,7 @@ from backend.app.routes import (
     health,
     intelligence,
     memories,
+    notifications,
     productivity,
     research,
     search,
@@ -107,6 +115,7 @@ def create_app(
     web_fetcher: WebFetcher | None = None,
     google_transport: httpx.BaseTransport | None = None,
     custom_provider_transport: httpx.AsyncBaseTransport | None = None,
+    telegram_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the backend app; tests can inject settings and mock providers."""
     settings = settings or Settings()
@@ -316,6 +325,38 @@ def create_app(
         app.state.google_repo = google_repository
         app.state.google = google_service
 
+        telegram_token = (
+            settings.telegram_bot_token.get_secret_value().strip()
+            if settings.telegram_bot_token is not None
+            else None
+        )
+        telegram_channel = TelegramChannel(
+            token=telegram_token,
+            chat_id=settings.telegram_chat_id,
+            base_url=settings.telegram_api_base_url,
+            poll_timeout_seconds=settings.telegram_poll_timeout_seconds,
+            request_timeout_seconds=settings.telegram_request_timeout_seconds,
+            transport=telegram_transport,
+        )
+        notification_service = NotificationService(
+            settings=settings,
+            repository=NotificationRepository(database),
+            telegram=telegram_channel,
+            google_service=google_service,
+        )
+        google_service.on_reauth_required = notification_service.handle_google_reauth
+        productivity_service.notifier = notification_service.notify_reminder
+        app.state.notifications = notification_service
+        app.state.notification_scheduler = NotificationScheduler(
+            notification_service,
+            interval_seconds=settings.scheduler_interval_seconds,
+            enabled=settings.scheduler_enabled,
+        )
+        app.state.telegram_poller = TelegramPoller(
+            telegram_channel,
+            enabled=settings.scheduler_enabled,
+        )
+
         capture_service = CaptureService(
             settings=settings,
             repository=CaptureRepository(database),
@@ -336,6 +377,7 @@ def create_app(
             repository=BriefingRepository(database),
             productivity=productivity_service,
             google_service=google_service,
+            notifier=notification_service.notify_briefing,
         )
         app.state.briefings = briefing_service
         briefing_scheduler = BriefingScheduler(
@@ -409,6 +451,8 @@ def create_app(
         await reminder_scheduler.start()
         await capture_scheduler.start()
         await briefing_scheduler.start()
+        await app.state.notification_scheduler.start()
+        await app.state.telegram_poller.start()
         try:
             yield
         finally:
@@ -429,6 +473,8 @@ def create_app(
             for scheduler_name, scheduler in (
                 ("capture", capture_scheduler),
                 ("briefing", briefing_scheduler),
+                ("notification", app.state.notification_scheduler),
+                ("telegram_poller", app.state.telegram_poller),
             ):
                 try:
                     await scheduler.stop()
@@ -538,6 +584,7 @@ def create_app(
     app.include_router(capture.router)
     app.include_router(images.router)
     app.include_router(briefings.router)
+    app.include_router(notifications.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)

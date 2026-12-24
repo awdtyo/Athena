@@ -76,6 +76,7 @@ class GoogleService:
         self.settings = settings
         self.repository = repository
         self._now_fn = now_fn
+        self.on_reauth_required: Callable[[], None] | None = None
         self.token_store = GoogleTokenStore(settings.google_token_file)
         self.oauth = GoogleOAuth(
             settings=settings,
@@ -84,6 +85,7 @@ class GoogleService:
             audit=self.audit,
             transport=transport,
             now_fn=now_fn,
+            on_reauth_required=self._notify_reauth_required,
         )
         self.client = GoogleAPIClient(
             self.oauth,
@@ -99,6 +101,18 @@ class GoogleService:
     # ------------------------------------------------------------------
     # Time and audit helpers
     # ------------------------------------------------------------------
+
+    def _notify_reauth_required(self) -> None:
+        callback = self.on_reauth_required
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as exc:
+            logger.error(
+                "google_reauth_callback_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
 
     def _now(self) -> datetime:
         if self._now_fn is not None:
