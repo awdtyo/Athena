@@ -1,6 +1,12 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import type { ModelInfo } from '../api/types';
+import {
+  applySmartInput,
+  findSmartInputTrigger,
+  type SmartInputSuggestion,
+  type SmartInputTarget,
+} from '../lib/smartInput';
 import { SendIcon, StopIcon } from './Icons';
 
 interface ComposerProps {
@@ -29,6 +35,8 @@ interface ComposerProps {
   selectedModelKey: string | null;
   onSelectModel: (modelKey: string | null) => void;
   modelDisabled?: boolean;
+  /** Navigate to an existing service for slash commands (memory/files/Google). */
+  onNavigate?: (target: SmartInputTarget) => void;
 }
 
 export function Composer({
@@ -52,12 +60,45 @@ export function Composer({
   selectedModelKey,
   onSelectModel,
   modelDisabled = false,
+  onNavigate,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputId = useId();
   const hintId = useId();
   const toolsId = useId();
   const modelId = useId();
+  const smartListId = useId();
+  const [caret, setCaret] = useState(0);
+  const [activeChoice, setActiveChoice] = useState<{
+    key: string | null;
+    index: number;
+  }>({ key: null, index: 0 });
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+
+  const inputDisabled = disabled || voiceActive;
+
+  const smart = useMemo(() => {
+    if (inputDisabled || isStarting || isStreaming) {
+      return null;
+    }
+    const trigger = findSmartInputTrigger(value, caret);
+    if (!trigger || trigger.key === dismissedKey) {
+      return null;
+    }
+    return trigger;
+  }, [value, caret, dismissedKey, inputDisabled, isStarting, isStreaming]);
+
+  const smartKey = smart?.key ?? null;
+  const activeIndex =
+    activeChoice.key === smartKey ? activeChoice.index : 0;
+  const resolvedIndex = smart ? Math.min(activeIndex, smart.items.length - 1) : 0;
+  const setActiveIndex = (value: number | ((index: number) => number)) => {
+    setActiveChoice((current) => {
+      const base = current.key === smartKey ? current.index : 0;
+      const next = typeof value === 'function' ? value(base) : value;
+      return { key: smartKey, index: next };
+    });
+  };
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -68,8 +109,6 @@ export function Composer({
     const nextHeight = Math.min(textarea.scrollHeight, 220);
     textarea.style.height = `${Math.max(nextHeight, 24)}px`;
   }, [value]);
-
-  const inputDisabled = disabled || voiceActive;
 
   useEffect(() => {
     if (autoFocus && !inputDisabled) {
@@ -95,8 +134,60 @@ export function Composer({
     onSubmit(trimmed);
   };
 
+  const syncCaret = (element: HTMLTextAreaElement) => {
+    setCaret(element.selectionStart ?? element.value.length);
+  };
+
+  const chooseSuggestion = (suggestion: SmartInputSuggestion) => {
+    if (!smart) {
+      return;
+    }
+    const result = applySmartInput(value, smart, suggestion);
+    onChange(result.value);
+    setCaret(result.caret);
+    setDismissedKey(null);
+    if (result.navigate) {
+      onNavigate?.(result.navigate);
+      return;
+    }
+    window.setTimeout(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) {
+        return;
+      }
+      textarea.focus();
+      textarea.setSelectionRange(result.caret, result.caret);
+    }, 0);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    const composing = event.nativeEvent.isComposing;
+    if (smart && !composing) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setActiveIndex((index) => (index + 1) % smart.items.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveIndex((index) => (index - 1 + smart.items.length) % smart.items.length);
+        return;
+      }
+      if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+        event.preventDefault();
+        const suggestion = smart.items[resolvedIndex];
+        if (suggestion) {
+          chooseSuggestion(suggestion);
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setDismissedKey(smart.key);
+        return;
+      }
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !composing) {
       event.preventDefault();
       if (!submitDisabled) {
         event.currentTarget.form?.requestSubmit();
@@ -111,10 +202,38 @@ export function Composer({
       ? unavailableReason
       : isStreaming
         ? 'ATHENA is replying — press Stop to cancel.'
-        : 'Enter to send · Shift + Enter for a new line';
+        : 'Enter to send · Shift + Enter for a new line · / for commands · @ to reference a service';
 
   return (
     <form className={`composer composer--${variant}`} onSubmit={handleSubmit}>
+      {smart && (
+        <div
+          className="smart-input-popover"
+          id={smartListId}
+          role="listbox"
+          aria-label={smart.mode === 'command' ? 'Slash commands' : 'Mentions'}
+        >
+          <p className="smart-input-heading">
+            {smart.mode === 'command' ? 'Commands' : 'Reference a service'}
+          </p>
+          {smart.items.map((item, index) => (
+            <button
+              key={item.id}
+              id={`${smartListId}-${item.id}`}
+              type="button"
+              role="option"
+              aria-selected={index === resolvedIndex}
+              className={`smart-input-option ${index === resolvedIndex ? 'is-active' : ''}`}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => setActiveIndex(index)}
+              onClick={() => chooseSuggestion(item)}
+            >
+              <span className="smart-input-label">{item.label}</span>
+              <span className="smart-input-hint">{item.hint}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className={`composer-box ${inputDisabled ? 'is-disabled' : ''} ${
           voiceActive ? 'is-voice-active' : ''
@@ -139,8 +258,21 @@ export function Composer({
           }
           disabled={inputDisabled}
           aria-describedby={hintId}
-          onChange={(event) => onChange(event.target.value)}
+          aria-autocomplete="list"
+          aria-expanded={Boolean(smart)}
+          aria-controls={smart ? smartListId : undefined}
+          aria-activedescendant={
+            smart ? `${smartListId}-${smart.items[resolvedIndex]?.id}` : undefined
+          }
+          onChange={(event) => {
+            onChange(event.target.value);
+            setCaret(event.target.selectionStart ?? event.target.value.length);
+            setDismissedKey(null);
+          }}
           onKeyDown={handleKeyDown}
+          onKeyUp={(event) => syncCaret(event.currentTarget)}
+          onClick={(event) => syncCaret(event.currentTarget)}
+          onSelect={(event) => syncCaret(event.currentTarget)}
         />
         <div className="composer-controls">
           {voiceSlot}

@@ -6,6 +6,7 @@ import { ChatErrorBanner } from './Feedback';
 import { ShieldIcon, SparkIcon } from './Icons';
 import { Composer } from './Composer';
 import { LANDING_COPY } from '../lib/copy';
+import type { SmartInputTarget } from '../lib/smartInput';
 import {
   VoiceMicButton,
   VoiceStatus,
@@ -60,6 +61,7 @@ interface ChatLandingProps {
   onRetryChat: () => void;
   onReloadChat: () => void;
   onDismissChatError: () => void;
+  onNavigate?: (target: SmartInputTarget) => void;
 }
 
 export function ChatLanding({
@@ -88,6 +90,7 @@ export function ChatLanding({
   onRetryChat,
   onReloadChat,
   onDismissChatError,
+  onNavigate,
 }: ChatLandingProps) {
   const [starterFocus, setStarterFocus] = useState(0);
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
@@ -154,6 +157,7 @@ export function ChatLanding({
             selectedModelKey={routing.temporaryModelKey}
             onSelectModel={routing.onSelectTemporaryModel}
             modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
+            onNavigate={onNavigate}
           />
         </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   IntelligenceResponse,
   Message,
@@ -9,7 +9,11 @@ import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner, InlineError } from './Feedback';
 import { ArrowDownIcon, BrandMark } from './Icons';
 import { Composer } from './Composer';
+import { buildNextSteps } from '../lib/nextSteps';
+import { parseClarifyingQuestion } from '../lib/questions';
+import type { SmartInputTarget } from '../lib/smartInput';
 import { MessageList, MessageSkeleton } from './Messages';
+import { NextSteps } from './NextSteps';
 import {
   VoiceMicButton,
   VoiceStatus,
@@ -53,6 +57,7 @@ interface ChatViewProps {
   onRetryChat: () => void;
   onReloadChat: () => void;
   onDismissChatError: () => void;
+  onNavigate?: (target: SmartInputTarget) => void;
 }
 
 export function ChatView({
@@ -85,8 +90,10 @@ export function ChatView({
   onRetryChat,
   onReloadChat,
   onDismissChatError,
+  onNavigate,
 }: ChatViewProps) {
   const [localDraft, setLocalDraft] = useState('');
+  const [focusNonce, setFocusNonce] = useState(0);
   const draft = controlledDraft ?? localDraft;
   const onDraftChange = setControlledDraft ?? setLocalDraft;
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
@@ -150,6 +157,29 @@ export function ChatView({
     onSend(content);
   };
 
+  const fillComposer = (text: string) => {
+    onDraftChange(text);
+    setFocusNonce((nonce) => nonce + 1);
+  };
+
+  const nextSteps = useMemo(() => {
+    if (
+      isStreaming ||
+      isStarting ||
+      messagesStatus !== 'ready' ||
+      messages.length === 0
+    ) {
+      return [];
+    }
+    const lastAssistant = [...messages]
+      .reverse()
+      .find((message) => message.role === 'assistant');
+    if (lastAssistant && parseClarifyingQuestion(lastAssistant.content ?? '').question) {
+      return [];
+    }
+    return buildNextSteps(messages);
+  }, [messages, messagesStatus, isStreaming, isStarting]);
+
   return (
     <section className="chat-view" aria-labelledby="main-title">
       <div className="chat-scroll-region">
@@ -178,7 +208,7 @@ export function ChatView({
           )}
 
           {messagesStatus === 'ready' && messages.length > 0 && (
-            <MessageList messages={messages} />
+            <MessageList messages={messages} onQuestionOption={fillComposer} />
           )}
         </div>
       </div>
@@ -197,6 +227,11 @@ export function ChatView({
 
       <div className="composer-dock">
         <div className="composer-dock-inner">
+          <NextSteps
+            steps={nextSteps}
+            onSelect={fillComposer}
+            disabled={!canChat || voiceActive}
+          />
           {chatError && (
             <ChatErrorBanner
               error={chatError}
@@ -233,6 +268,8 @@ export function ChatView({
             selectedModelKey={routing.temporaryModelKey}
             onSelectModel={routing.onSelectTemporaryModel}
             modelDisabled={!canChat || !routing.intelligence || routing.isBusy}
+            focusSignal={focusNonce > 0 ? focusNonce : undefined}
+            onNavigate={onNavigate}
           />
         </div>
       </div>

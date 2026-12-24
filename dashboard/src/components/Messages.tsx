@@ -1,7 +1,9 @@
 import type { Message } from '../api/types';
 import { formatRouteMode, formatTaskCategory } from '../lib/routing';
 import { formatMessageTimestamp, fullTimestamp } from '../lib/time';
+import { parseClarifyingQuestion } from '../lib/questions';
 import { ActivityChipList } from './ActivityChip';
+import { ClarifyingQuestion } from './ClarifyingQuestion';
 import { BrandMark } from './Icons';
 import { Markdown } from './Markdown';
 import { SourceList } from './SourceList';
@@ -13,7 +15,13 @@ function providerModelLabel(message: Message): string | null {
   return message.model_key ?? message.provider_id ?? message.model_id ?? null;
 }
 
-function MessageItem({ message }: { message: Message }) {
+function MessageItem({
+  message,
+  onQuestionOption,
+}: {
+  message: Message;
+  onQuestionOption?: (option: string) => void;
+}) {
   const isUser = message.role === 'user';
   const isStreaming = message.status === 'streaming';
   const isCancelled = message.status === 'cancelled';
@@ -21,8 +29,15 @@ function MessageItem({ message }: { message: Message }) {
   const time = formatMessageTimestamp(message.created_at);
   const modelLabel = isUser ? null : providerModelLabel(message);
   const hasAttribution = Boolean(
-    modelLabel || message.route_mode || message.task_category || message.fallback_used,
+    modelLabel ||
+      message.route_mode ||
+      message.task_category ||
+      message.route_reason ||
+      message.fallback_used,
   );
+  const parsed = isUser
+    ? { question: null, content: message.content }
+    : parseClarifyingQuestion(message.content ?? '');
 
   return (
     <article
@@ -62,7 +77,19 @@ function MessageItem({ message }: { message: Message }) {
         </header>
 
         <div className="message-content">
-          {message.content ? (
+          {parsed.question ? (
+            <>
+              {parsed.content && (
+                <div className="message-text markdown-body">
+                  <Markdown content={parsed.content} />
+                </div>
+              )}
+              <ClarifyingQuestion
+                question={parsed.question}
+                onSelectOption={onQuestionOption}
+              />
+            </>
+          ) : message.content ? (
             <div className="message-text markdown-body">
               <Markdown content={message.content} />
               {isStreaming && <span className="stream-cursor" aria-hidden="true" />}
@@ -89,7 +116,13 @@ function MessageItem({ message }: { message: Message }) {
           <footer
             className="message-attribution"
             aria-label="Response model routing"
-            title={message.model_key ? `Model key: ${message.model_key}` : undefined}
+            title={
+              message.route_reason
+                ? message.route_reason
+                : message.model_key
+                  ? `Model key: ${message.model_key}`
+                  : undefined
+            }
           >
             {modelLabel && <span className="message-model">{modelLabel}</span>}
             {message.route_mode && (
@@ -107,6 +140,9 @@ function MessageItem({ message }: { message: Message }) {
                 Fallback used
               </span>
             )}
+            {message.route_reason && (
+              <span className="attribution-reason">{message.route_reason}</span>
+            )}
           </footer>
         )}
 
@@ -118,8 +154,11 @@ function MessageItem({ message }: { message: Message }) {
           <SourceList sources={message.sources} />
         )}
 
-        {isError && message.notice && (
-          <p className="message-notice" role="alert">
+        {(isError || message.fallback_used) && message.notice && (
+          <p
+            className={`message-notice ${isError ? '' : 'message-notice--info'}`}
+            role={isError ? 'alert' : 'status'}
+          >
             {message.notice}
           </p>
         )}
@@ -128,11 +167,21 @@ function MessageItem({ message }: { message: Message }) {
   );
 }
 
-export function MessageList({ messages }: { messages: Message[] }) {
+export function MessageList({
+  messages,
+  onQuestionOption,
+}: {
+  messages: Message[];
+  onQuestionOption?: (option: string) => void;
+}) {
   return (
     <div className="message-list" role="log" aria-label="Conversation messages" aria-live="off">
       {messages.map((message) => (
-        <MessageItem key={message.id} message={message} />
+        <MessageItem
+          key={message.id}
+          message={message}
+          onQuestionOption={onQuestionOption}
+        />
       ))}
     </div>
   );

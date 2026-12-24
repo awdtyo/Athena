@@ -662,6 +662,13 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=13,
+        name="route_reason_metadata",
+        statements=(
+            "ALTER TABLE messages ADD COLUMN route_reason TEXT",
+        ),
+    ),
 )
 
 

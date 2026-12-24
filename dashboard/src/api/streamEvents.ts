@@ -112,6 +112,7 @@ export function isMessage(value: unknown): value is Message {
     isOptionalNullableString(value.model_id) &&
     isOptionalNullableString(value.route_mode) &&
     isOptionalNullableString(value.task_category) &&
+    isOptionalNullableString(value.route_reason) &&
     (value.fallback_used === undefined || typeof value.fallback_used === 'boolean') &&
     (value.tool_calls === undefined ||
       (Array.isArray(value.tool_calls) &&

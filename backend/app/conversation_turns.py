@@ -38,6 +38,8 @@ from backend.app.routing import (
     classify_failure,
     provider_error_status,
 )
+from backend.app.routing_heuristics import analyze_message, resolve_task_category
+from backend.app.style_notes import load_style_notes
 from backend.app.schemas import MessageCreateRequest
 from backend.app.tool_policy import default_tool_policy
 from backend.app.tools import ToolError
@@ -515,6 +517,7 @@ class TurnContext:
     mode: str = "chat"
     started_at: float = field(default_factory=time.monotonic)
     disable_tools: bool = False
+    route_reason: str | None = None
 
 
 def load_system_prompt(settings: Any) -> str | None:
@@ -541,6 +544,7 @@ def attribution(
             "model_id": None,
             "route_mode": plan.mode,
             "task_category": plan.task_category,
+            "route_reason": plan.route_reason,
             "fallback_used": fallback_used,
         }
     return {
@@ -549,6 +553,7 @@ def attribution(
         "model_id": target.model.model_id,
         "route_mode": plan.mode,
         "task_category": plan.task_category,
+        "route_reason": plan.route_reason,
         "fallback_used": fallback_used,
     }
 
@@ -604,6 +609,7 @@ class ConversationTurnService:
         self.tool_service = tool_service
         self.chat_tool_calls: Any = None
         self.tool_policy: Any = None
+        self.app_settings: Any = None
 
     # ------------------------------------------------------------------
     # Policy, exposure and persistence helpers
@@ -1787,11 +1793,22 @@ class ConversationTurnService:
         if conversation is None:
             raise APIError(404, "conversation_not_found", "Conversation not found.")
 
+        route_hint = analyze_message(content)
+        effective_task_category, heuristic_reason = resolve_task_category(
+            task_category, route_hint
+        )
+        route_reason = heuristic_reason or (
+            f"{route_hint.route_size.capitalize()} route: {route_hint.reason}"
+            if task_category == "everyday_conversation"
+            else f"Explicit task category: {task_category}"
+        )
         plan = await run_in_threadpool(
-            model_router.plan_request,
-            task_category=task_category,
-            temporary_model_key=temporary_model_key,
-            conversation_override_key=conversation.get("override_model_key"),
+            lambda: model_router.plan_request(
+                task_category=effective_task_category,
+                temporary_model_key=temporary_model_key,
+                conversation_override_key=conversation.get("override_model_key"),
+                route_reason=route_reason,
+            )
         )
 
         memory_service = self.memory_service
@@ -1848,6 +1865,7 @@ class ConversationTurnService:
             current_time_context=build_current_time_context(
                 timezone_name=settings.timezone
             ),
+            style_notes=load_style_notes(self.app_settings),
         )
 
         user_message, assistant_placeholder = await run_in_threadpool(
@@ -1878,6 +1896,22 @@ class ConversationTurnService:
             tools_enabled=tools_enabled,
             mode=mode,
             started_at=time.monotonic(),
+            route_reason=route_reason,
+        )
+
+    @staticmethod
+    def _fallback_notice(
+        failed_target: RouteTarget | None,
+        info: FailureInfo | None,
+        new_target: RouteTarget | None,
+    ) -> str | None:
+        if failed_target is None or new_target is None:
+            return None
+        code = info.code if info is not None else "unavailable"
+        return (
+            f"{failed_target.provider_def.label} ({failed_target.model.label}) "
+            f"was unavailable ({code}); switched to "
+            f"{new_target.provider_def.label} ({new_target.model.label})."
         )
 
     async def complete_turn(self, ctx: TurnContext) -> dict[str, Any]:
@@ -1961,6 +1995,16 @@ class ConversationTurnService:
                     **attr,
                 )
                 assistant = self.enrich_message(assistant)
+                if attempt_index > 1 and last_failure[0] is not None:
+                    notice = self._fallback_notice(
+                        last_failure[1], last_failure[0], target
+                    )
+                    if notice:
+                        assistant = {**assistant, "notice": notice}
+                        notices = [*notices, {
+                            "code": "provider_fallback",
+                            "message": notice,
+                        }]
                 result: dict[str, Any] = {
                     "conversation_id": ctx.conversation_id,
                     "user_message": user_message,
@@ -2093,6 +2137,12 @@ class ConversationTurnService:
                         **attr,
                     )
                     assistant = self.enrich_message(assistant)
+                    if attempt_index > 1 and last_failure[0] is not None:
+                        notice = self._fallback_notice(
+                            last_failure[1], last_failure[0], target
+                        )
+                        if notice:
+                            assistant = {**assistant, "notice": notice}
                     finalized = True
                     final_status = "complete"
                     yield (

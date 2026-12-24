@@ -49,6 +49,7 @@ class RoutePlan:
     mode: str
     task_category: str
     targets: tuple[RouteTarget, ...]
+    route_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -368,12 +369,14 @@ class ModelRouter:
         *,
         route_mode: str,
         task_category: str,
+        route_reason: str | None = None,
     ) -> RoutePlan:
         registry = self._require_registry()
         return RoutePlan(
             mode=route_mode,
             task_category=task_category,
             targets=(self._make_target(registry, model),),
+            route_reason=route_reason,
         )
 
     def plan_request(
@@ -382,6 +385,7 @@ class ModelRouter:
         task_category: str,
         temporary_model_key: str | None,
         conversation_override_key: str | None,
+        route_reason: str | None = None,
     ) -> RoutePlan:
         registry = self._require_registry()
         if task_category not in TASK_CATEGORIES:
@@ -397,6 +401,7 @@ class ModelRouter:
                 model,
                 route_mode="temporary_override",
                 task_category=task_category,
+                route_reason=route_reason,
             )
         if conversation_override_key is not None:
             model = self._validate_explicit_model(
@@ -406,6 +411,7 @@ class ModelRouter:
                 model,
                 route_mode="conversation_override",
                 task_category=task_category,
+                route_reason=route_reason,
             )
 
         mode_record = self.routing_repo.get_mode()
@@ -421,7 +427,10 @@ class ModelRouter:
                 str(manual_key), task_category=task_category
             )
             return self._explicit_plan(
-                model, route_mode="manual", task_category=task_category
+                model,
+                route_mode="manual",
+                task_category=task_category,
+                route_reason=route_reason,
             )
 
         custom_keys = self.routing_repo.get_task_route(task_category)
@@ -481,6 +490,7 @@ class ModelRouter:
             mode="auto",
             task_category=task_category,
             targets=tuple(targets),
+            route_reason=route_reason,
         )
 
     def record_target_success(

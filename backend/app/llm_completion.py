@@ -36,6 +36,7 @@ def _attribution(
             "model_id": None,
             "route_mode": plan.mode,
             "task_category": plan.task_category,
+            "route_reason": plan.route_reason,
             "fallback_used": fallback_used,
         }
     return {
@@ -44,6 +45,7 @@ def _attribution(
         "model_id": target.model.model_id,
         "route_mode": plan.mode,
         "task_category": plan.task_category,
+        "route_reason": plan.route_reason,
         "fallback_used": fallback_used,
     }
 

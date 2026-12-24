@@ -17,6 +17,7 @@ import { Topbar } from './components/Topbar';
 import { getApiOriginWarning } from './config';
 import { useAthenaApp } from './hooks/useAthenaApp';
 import { useTheme } from './hooks/useTheme';
+import type { SmartInputTarget } from './lib/smartInput';
 
 const TodayPage = lazy(() =>
   import('./components/TodayPage').then((module) => ({
@@ -71,6 +72,15 @@ interface AppProps {
 
 export function App({ api, apiBaseUrl }: AppProps) {
   const app = useAthenaApp(api);
+  const navigateSmartInput = (target: SmartInputTarget) => {
+    if (target === 'memory') {
+      app.showMemory();
+    } else if (target === 'files') {
+      app.showFiles();
+    } else {
+      app.showGoogle();
+    }
+  };
   const { theme: themePreference, resolvedTheme, setTheme, toggleTheme } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const styleguideEnabled =
@@ -700,6 +710,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onRetryChat={app.retryChatMessage}
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
+              onNavigate={navigateSmartInput}
             />
           ) : (
             <ChatLanding
@@ -738,6 +749,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onRetryChat={app.retryChatMessage}
               onReloadChat={app.reloadActiveConversation}
               onDismissChatError={app.dismissChatError}
+              onNavigate={navigateSmartInput}
             />
           )}
           </Suspense>

@@ -61,7 +61,22 @@ Dashboard:
 - Device API types and live/mock methods (`listDevices`, `renameDevice`, `revokeDevice`, `revokeOtherDevices`) and optional device name on login; device management UI is part of the settings work in Phase 7.
 - Tests: `dashboard/src/api/phase2Api.test.ts` (3 tests).
 
-## Phase 3 — Input, intent and answer style (pending)
+## Phase 3 — Input, intent and answer style (complete)
+
+Backend:
+- `routing_heuristics.py` deterministically maps message signals (code, math/reasoning, research, tool intent, summarization, attachments, length) to existing task categories and small/large route hints; explicit task categories are never overridden.
+- Migration v13 adds `messages.route_reason`; attribution persists and returns the reason for each assistant reply (including inside streaming/durable events). Existing SSE event names are unchanged.
+- `POST /intent/parse` parses plain-language reminder/task intent deterministically with configured timezone (relative/ISO/weekday/time phrases) and returns an editable proposal only; it performs no writes.
+- `GET/PUT /style-notes` stores up to 20 notes of 200 chars in `app_settings`; notes asking to suppress disagreement, hide errors, flatter or override safety/policy are rejected. Notes are injected as a delimited low-priority block after memory; concise style and the `athena-questions` instruction block are added to the prompt.
+- Provider fallback attaches a safe notice naming the failed provider/model and the switched target on the successful assistant reply/notices (no raw provider error details), preserving exact streaming event names.
+- Tests: `backend/tests/test_ux_phase3.py` (8 tests).
+
+Dashboard:
+- `lib/questions.ts` strictly validates fenced `athena-questions` blocks (1 question, 2–4 unique bounded options); valid blocks render option buttons that only prefill the composer, invalid blocks stay plain Markdown.
+- `lib/smartInput.ts` + composer popover: slash commands (`/task`, `/remind`, `/research` templates; `/memory`, `/files`, `/drive`, `/calendar`, `/mail` navigate existing pages) and `@` service mentions with keyboard selection and Escape dismiss.
+- `lib/nextSteps.ts` + `NextSteps` chips (max 3, deterministic, local) prefill the composer without sending.
+- Messages show `route_reason` and successful fallback notices; new tests cover helpers, composer, and chat interactions.
+- Checks: backend 337 passed; dashboard typecheck/lint/216 tests/build pass (Node 26).
 
 ## Phase 4 — Spaces, capture, vision, briefs (pending)
 

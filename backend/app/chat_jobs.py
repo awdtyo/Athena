@@ -238,6 +238,7 @@ class ChatJobManager:
             "model_id": message.get("model_id"),
             "route_mode": message.get("route_mode"),
             "task_category": message.get("task_category"),
+            "route_reason": message.get("route_reason"),
             "fallback_used": bool(message.get("fallback_used")),
         }
 

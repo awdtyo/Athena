@@ -114,7 +114,7 @@ class ConversationRepository:
                 """
                 SELECT id, conversation_id, role, content, status, model_key,
                        provider_id, model_id, route_mode, task_category,
-                       fallback_used, created_at, updated_at
+                       route_reason, fallback_used, created_at, updated_at
                 FROM messages
                 WHERE conversation_id = ?
                 ORDER BY created_at ASC, rowid ASC
@@ -129,7 +129,7 @@ class ConversationRepository:
                 """
                 SELECT id, conversation_id, role, content, status, model_key,
                        provider_id, model_id, route_mode, task_category,
-                       fallback_used, created_at, updated_at
+                       route_reason, fallback_used, created_at, updated_at
                 FROM messages WHERE id = ?
                 """,
                 (message_id,),
@@ -172,6 +172,7 @@ class ConversationRepository:
             "model_id": None,
             "route_mode": None,
             "task_category": None,
+            "route_reason": None,
             "fallback_used": False,
             "created_at": now,
             "updated_at": now,
@@ -185,11 +186,11 @@ class ConversationRepository:
                 """
                 SELECT id, conversation_id, role, content, status, model_key,
                        provider_id, model_id, route_mode, task_category,
-                       fallback_used, created_at, updated_at
+                       route_reason, fallback_used, created_at, updated_at
                 FROM (
                     SELECT rowid AS _rowid, id, conversation_id, role, content,
                            status, model_key, provider_id, model_id, route_mode,
-                           task_category, fallback_used, created_at, updated_at
+                           task_category, route_reason, fallback_used, created_at, updated_at
                     FROM messages
                     WHERE conversation_id = ?
                       AND status = 'complete'
@@ -217,11 +218,11 @@ class ConversationRepository:
                 """
                 SELECT id, conversation_id, role, content, status, model_key,
                        provider_id, model_id, route_mode, task_category,
-                       fallback_used, created_at, updated_at
+                       route_reason, fallback_used, created_at, updated_at
                 FROM (
                     SELECT rowid AS _rowid, id, conversation_id, role, content,
                            status, model_key, provider_id, model_id, route_mode,
-                           task_category, fallback_used, created_at, updated_at
+                           task_category, route_reason, fallback_used, created_at, updated_at
                     FROM messages
                     WHERE conversation_id = ?
                       AND status = 'complete'
@@ -253,11 +254,11 @@ class ConversationRepository:
                     """
                     SELECT id, conversation_id, role, content, status, model_key,
                            provider_id, model_id, route_mode, task_category,
-                           fallback_used, created_at, updated_at
+                           route_reason, fallback_used, created_at, updated_at
                     FROM (
                         SELECT rowid AS _rowid, id, conversation_id, role,
                                content, status, model_key, provider_id, model_id,
-                               route_mode, task_category, fallback_used,
+                               route_mode, task_category, route_reason, fallback_used,
                                created_at, updated_at
                         FROM messages
                         WHERE conversation_id = ?
@@ -289,6 +290,7 @@ class ConversationRepository:
         model_id: str | None = None,
         route_mode: str | None = None,
         task_category: str | None = None,
+        route_reason: str | None = None,
         fallback_used: bool = False,
     ) -> dict[str, Any]:
         message_id = str(uuid4())
@@ -305,8 +307,8 @@ class ConversationRepository:
                     INSERT INTO messages
                         (id, conversation_id, role, content, status, model_key,
                          provider_id, model_id, route_mode, task_category,
-                         fallback_used, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         route_reason, fallback_used, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         message_id,
@@ -319,6 +321,7 @@ class ConversationRepository:
                         model_id,
                         route_mode,
                         task_category,
+                        route_reason,
                         int(fallback_used),
                         now,
                         now,
@@ -339,6 +342,7 @@ class ConversationRepository:
             "model_id": model_id,
             "route_mode": route_mode,
             "task_category": task_category,
+            "route_reason": route_reason,
             "fallback_used": bool(fallback_used),
             "created_at": now,
             "updated_at": now,
@@ -387,6 +391,7 @@ class ConversationRepository:
             "model_id": None,
             "route_mode": None,
             "task_category": None,
+            "route_reason": None,
             "fallback_used": False,
         }
         return (
@@ -423,6 +428,7 @@ class ConversationRepository:
         model_id: str | None = None,
         route_mode: str | None = None,
         task_category: str | None = None,
+        route_reason: str | None = None,
         fallback_used: bool = False,
     ) -> dict[str, Any]:
         now = utc_now_iso()
@@ -433,7 +439,7 @@ class ConversationRepository:
                     UPDATE messages
                     SET content = ?, status = ?, model_key = ?, provider_id = ?,
                         model_id = ?, route_mode = ?, task_category = ?,
-                        fallback_used = ?, updated_at = ?
+                        route_reason = ?, fallback_used = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -444,6 +450,7 @@ class ConversationRepository:
                         model_id,
                         route_mode,
                         task_category,
+                        route_reason,
                         int(fallback_used),
                         now,
                         message_id,
@@ -455,7 +462,7 @@ class ConversationRepository:
                     """
                     SELECT id, conversation_id, role, content, status, model_key,
                            provider_id, model_id, route_mode, task_category,
-                           fallback_used, created_at, updated_at
+                           route_reason, fallback_used, created_at, updated_at
                     FROM messages WHERE id = ?
                     """,
                     (message_id,),

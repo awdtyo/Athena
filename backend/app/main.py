@@ -54,6 +54,7 @@ from backend.app.research_repository import ResearchRepository
 from backend.app.routes import (
     auth,
     conversations,
+    ux,
     files,
     google,
     health,
@@ -331,6 +332,7 @@ def create_app(
         app.state.tools = tool_service
         app.state.conversation_turns.tool_service = tool_service
         app.state.conversation_turns.tool_policy = tool_policy
+        app.state.conversation_turns.app_settings = app.state.app_settings
         app.state.conversation_turns.chat_tool_calls = chat_tool_calls_repository
         tool_service.chat_tool_calls = chat_tool_calls_repository
 
@@ -468,6 +470,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(conversations.router)
     app.include_router(ui_state.router)
+    app.include_router(ux.router)
     app.include_router(intelligence.router)
     app.include_router(memories.router)
     app.include_router(voice.router)

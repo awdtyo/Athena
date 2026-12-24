@@ -18,10 +18,10 @@ def test_initialize_migrations_are_versioned_and_idempotent(tmp_path):
     db_path = tmp_path / "data" / "athena.db"
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 12
+    assert database.schema_version() == 13
     assert database.ping() is True
     database.initialize()
-    assert database.schema_version() == 12
+    assert database.schema_version() == 13
 
     with database.connect() as conn:
         tables = {
@@ -113,7 +113,7 @@ def test_v1_database_upgrades_additively(tmp_path):
 
     database = Database(db_path)
     database.initialize()
-    assert database.schema_version() == 12
+    assert database.schema_version() == 13
     repo = ConversationRepository(database)
     conversation = repo.get_conversation("c1")
     assert conversation["title"] == "Legacy"
@@ -184,7 +184,7 @@ def test_assistant_inferred_migration_preserves_memories_history_and_fts(tmp_pat
         conn.commit()
 
     database.initialize()
-    assert database.schema_version() == 12
+    assert database.schema_version() == 13
     with database.connect() as conn:
         memory = conn.execute("SELECT * FROM memories WHERE id = 'm1'").fetchone()
         assert memory["content"] == "Synthetic saved fact."
@@ -257,7 +257,7 @@ def test_chat_tool_calls_migration_is_additive_from_v6(tmp_path):
         conn.commit()
 
     database.initialize()
-    assert database.schema_version() == 12
+    assert database.schema_version() == 13
     with database.connect() as conn:
         columns = {
             row["name"]

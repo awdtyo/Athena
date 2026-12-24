@@ -112,6 +112,7 @@ export interface Message {
   model_id?: string | null;
   route_mode?: string | null;
   task_category?: string | null;
+  route_reason?: string | null;
   fallback_used?: boolean;
   /** Persisted tool calls and safe source metadata enriched by the backend. */
   tool_calls?: ChatToolCall[];
