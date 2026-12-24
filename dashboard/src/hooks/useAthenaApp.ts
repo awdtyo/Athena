@@ -39,12 +39,19 @@ import type {
   ReadyResponse,
   Reminder,
   ReminderCreateInput,
+  ResearchAskInput,
+  ResearchAskProgressEvent,
+  ResearchAskResponse,
+  ResearchMode,
+  ResearchRunDetail,
+  ResearchRunSummary,
   ResearchSearchInput,
   ResearchSearchResponse,
   ResearchSource,
   ResearchSourceStatus,
   ResearchStatusResponse,
   ResearchSynthesisResponse,
+  SearchUsageResponse,
   RoutingMode,
   SystemStatusResponse,
   TaskCategory,
@@ -80,6 +87,7 @@ export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'err
 export type ConnectionStatus = 'checking' | 'online' | 'offline';
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type DashboardView =
+  | 'today'
   | 'chat'
   | 'tasks'
   | 'research'
@@ -101,6 +109,12 @@ export interface TaskFilters {
   status: TaskStatus | '';
   priority: TaskPriority | '';
 }
+
+const EMPTY_TASK_FILTERS: TaskFilters = {
+  query: '',
+  status: '',
+  priority: '',
+};
 
 export interface ModelTestState {
   status: 'testing' | 'success' | 'error';
@@ -270,7 +284,7 @@ export function useAthenaApp(api: AthenaApi) {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [focusComposerNonce, setFocusComposerNonce] = useState(0);
-  const [activeView, setActiveView] = useState<DashboardView>('chat');
+  const [activeView, setActiveView] = useState<DashboardView>('today');
   const timezone = browserTimezone();
 
   const [intelligence, setIntelligence] = useState<IntelligenceResponse | null>(null);
@@ -358,6 +372,25 @@ export function useAthenaApp(api: AthenaApi) {
   const [researchSynthesis, setResearchSynthesis] =
     useState<ResearchSynthesisResponse | null>(null);
   const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [researchMode, setResearchMode] = useState<ResearchMode>('standard');
+  const [researchAskResult, setResearchAskResult] =
+    useState<ResearchAskResponse | null>(null);
+  const [researchAskProgress, setResearchAskProgress] =
+    useState<ResearchAskProgressEvent | null>(null);
+  const [researchAskError, setResearchAskError] = useState<string | null>(null);
+  const [isAskingResearch, setIsAskingResearch] = useState(false);
+  const [researchRuns, setResearchRuns] = useState<ResearchRunSummary[]>([]);
+  const [researchRunsTotal, setResearchRunsTotal] = useState(0);
+  const [researchRunsStatus, setResearchRunsStatus] = useState<LoadStatus>('idle');
+  const [researchRunsError, setResearchRunsError] = useState<string | null>(null);
+  const [openedResearchRun, setOpenedResearchRun] =
+    useState<ResearchRunDetail | null>(null);
+  const [openingResearchRunId, setOpeningResearchRunId] = useState<string | null>(
+    null,
+  );
+  const [searchUsage, setSearchUsage] = useState<SearchUsageResponse | null>(null);
+  const [searchUsageStatus, setSearchUsageStatus] = useState<LoadStatus>('idle');
+  const [searchUsageError, setSearchUsageError] = useState<string | null>(null);
 
   const [fileRoots, setFileRoots] = useState<FileRootsResponse | null>(null);
   const [fileRootsStatus, setFileRootsStatus] = useState<LoadStatus>('idle');
@@ -447,6 +480,10 @@ export function useAthenaApp(api: AthenaApi) {
   const researchStatusRequestRef = useRef(0);
   const researchSourcesRequestRef = useRef(0);
   const researchDetailRequestRef = useRef(0);
+  const searchUsageRequestRef = useRef(0);
+  const researchAskAbortRef = useRef<AbortController | null>(null);
+  const researchRunsRequestRef = useRef(0);
+  const researchRunDetailRequestRef = useRef(0);
   const filesRequestRef = useRef(0);
   const fileDirectoryRequestRef = useRef(0);
   const documentsRequestRef = useRef(0);
@@ -674,7 +711,7 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
     setLogoutError(null);
     setFocusComposerNonce(0);
-    setActiveView('chat');
+    setActiveView('today');
     setIntelligence(null);
     setIntelligenceStatus('idle');
     setIntelligenceError(null);
@@ -716,6 +753,11 @@ export function useAthenaApp(api: AthenaApi) {
     researchStatusRequestRef.current += 1;
     researchSourcesRequestRef.current += 1;
     researchDetailRequestRef.current += 1;
+    searchUsageRequestRef.current += 1;
+    researchAskAbortRef.current?.abort();
+    researchAskAbortRef.current = null;
+    researchRunsRequestRef.current += 1;
+    researchRunDetailRequestRef.current += 1;
     filesRequestRef.current += 1;
     fileDirectoryRequestRef.current += 1;
     documentsRequestRef.current += 1;
@@ -762,6 +804,20 @@ export function useAthenaApp(api: AthenaApi) {
     setSelectedResearchSourceIds([]);
     setResearchSynthesis(null);
     setIsSynthesizing(false);
+    setResearchMode('standard');
+    setResearchAskResult(null);
+    setResearchAskProgress(null);
+    setResearchAskError(null);
+    setIsAskingResearch(false);
+    setResearchRuns([]);
+    setResearchRunsTotal(0);
+    setResearchRunsStatus('idle');
+    setResearchRunsError(null);
+    setOpenedResearchRun(null);
+    setOpeningResearchRunId(null);
+    setSearchUsage(null);
+    setSearchUsageStatus('idle');
+    setSearchUsageError(null);
     setFileRoots(null);
     setFileRootsStatus('idle');
     setFileRootsError(null);
@@ -1734,6 +1790,11 @@ export function useAthenaApp(api: AthenaApi) {
     setTemporaryModelKey(modelKey);
   }, []);
 
+  const showToday = useCallback(() => {
+    setActiveView('today');
+    setSidebarOpen(false);
+  }, []);
+
   const showChat = useCallback(() => {
     setActiveView('chat');
     setSidebarOpen(false);
@@ -2023,9 +2084,13 @@ export function useAthenaApp(api: AthenaApi) {
 
   const loadTasks = useCallback(
     async (
-      options: { silent?: boolean; signal?: AbortSignal } = {},
+      options: {
+        silent?: boolean;
+        signal?: AbortSignal;
+        filters?: TaskFilters;
+      } = {},
     ): Promise<void> => {
-      const { silent = false, signal } = options;
+      const { silent = false, signal, filters = taskFilters } = options;
       const requestId = ++tasksRequestRef.current;
       if (!silent) {
         setTaskStatus('loading');
@@ -2033,9 +2098,9 @@ export function useAthenaApp(api: AthenaApi) {
       }
       try {
         const payload = await api.listTasks({
-          query: taskFilters.query || undefined,
-          status: taskFilters.status || undefined,
-          priority: taskFilters.priority || undefined,
+          query: filters.query || undefined,
+          status: filters.status || undefined,
+          priority: filters.priority || undefined,
           signal,
         });
         if (requestId !== tasksRequestRef.current || signal?.aborted) {
@@ -2141,16 +2206,25 @@ export function useAthenaApp(api: AthenaApi) {
   );
 
   useEffect(() => {
-    if (authStatus !== 'authenticated' || activeView !== 'tasks') {
+    if (
+      authStatus !== 'authenticated' ||
+      (activeView !== 'tasks' && activeView !== 'today')
+    ) {
       return;
     }
     const controller = new AbortController();
-    void loadTasks({ signal: controller.signal });
+    void loadTasks({
+      signal: controller.signal,
+      ...(activeView === 'today' ? { filters: EMPTY_TASK_FILTERS } : {}),
+    });
     return () => controller.abort();
   }, [authStatus, activeView, loadTasks]);
 
   useEffect(() => {
-    if (authStatus !== 'authenticated' || activeView !== 'tasks') {
+    if (
+      authStatus !== 'authenticated' ||
+      (activeView !== 'tasks' && activeView !== 'today')
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -2169,6 +2243,11 @@ export function useAthenaApp(api: AthenaApi) {
   const refreshTasks = useCallback(() => {
     setTaskActionError(null);
     void loadTasks();
+  }, [loadTasks]);
+
+  const refreshTodayTasks = useCallback(() => {
+    setTaskActionError(null);
+    void loadTasks({ filters: EMPTY_TASK_FILTERS });
   }, [loadTasks]);
 
   const refreshReminders = useCallback(() => {
@@ -2351,6 +2430,11 @@ export function useAthenaApp(api: AthenaApi) {
           return;
         }
         setResearchStatusInfo(payload);
+        if (payload.search_usage) {
+          setSearchUsage(payload.search_usage);
+          setSearchUsageStatus('ready');
+          setSearchUsageError(null);
+        }
         setResearchStatus('ready');
         setResearchStatusError(null);
       } catch (error) {
@@ -2423,6 +2507,83 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError, researchFilter],
   );
 
+  const loadResearchRuns = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++researchRunsRequestRef.current;
+      if (!silent) {
+        setResearchRunsStatus('loading');
+        setResearchRunsError(null);
+      }
+      try {
+        const payload = await api.listResearchRuns({
+          limit: 20,
+          offset: 0,
+          signal,
+        });
+        if (requestId !== researchRunsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setResearchRuns(payload.runs);
+        setResearchRunsTotal(payload.total);
+        setResearchRunsStatus('ready');
+        setResearchRunsError(null);
+      } catch (error) {
+        if (
+          requestId !== researchRunsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setResearchRunsError(errorMessage(error));
+        setResearchRunsStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const loadSearchUsage = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++searchUsageRequestRef.current;
+      if (!silent) {
+        setSearchUsageStatus('loading');
+        setSearchUsageError(null);
+      }
+      try {
+        const payload = await api.getSearchUsage({ signal });
+        if (requestId !== searchUsageRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setSearchUsage(payload);
+        setSearchUsageStatus('ready');
+        setSearchUsageError(null);
+      } catch (error) {
+        if (
+          requestId !== searchUsageRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setSearchUsageError(errorMessage(error));
+        setSearchUsageStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
   useEffect(() => {
     if (authStatus !== 'authenticated' || activeView !== 'research') {
       return;
@@ -2437,9 +2598,44 @@ export function useAthenaApp(api: AthenaApi) {
       return;
     }
     const controller = new AbortController();
+    void loadSearchUsage({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadSearchUsage]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'today') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadGoogleStatus({ signal: controller.signal });
+    void loadSystemStatus({ signal: controller.signal });
+    void loadSearchUsage({ signal: controller.signal });
+    return () => controller.abort();
+  }, [
+    authStatus,
+    activeView,
+    loadGoogleStatus,
+    loadSystemStatus,
+    loadSearchUsage,
+  ]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'research') {
+      return;
+    }
+    const controller = new AbortController();
     void loadResearchSources({ signal: controller.signal });
     return () => controller.abort();
   }, [authStatus, activeView, loadResearchSources]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeView !== 'research') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadResearchRuns({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, activeView, loadResearchRuns]);
 
   const updateResearchFilter = useCallback(
     (status: ResearchSourceStatus | ''): void => {
@@ -2457,12 +2653,192 @@ export function useAthenaApp(api: AthenaApi) {
   const refreshResearchStatus = useCallback(() => {
     setResearchActionError(null);
     void loadResearchStatus();
-  }, [loadResearchStatus]);
+    void loadSearchUsage();
+  }, [loadResearchStatus, loadSearchUsage]);
+
+  const refreshSearchUsage = useCallback(() => {
+    setResearchActionError(null);
+    void loadSearchUsage();
+  }, [loadSearchUsage]);
+
+  const updateResearchMode = useCallback((mode: ResearchMode): void => {
+    setResearchAskError(null);
+    setResearchMode(mode);
+  }, []);
+
+  const clearResearchAskError = useCallback(
+    () => setResearchAskError(null),
+    [],
+  );
 
   const refreshResearchSources = useCallback(() => {
     setResearchActionError(null);
     void loadResearchSources();
   }, [loadResearchSources]);
+
+  const refreshResearchRuns = useCallback(() => {
+    setResearchActionError(null);
+    void loadResearchRuns();
+  }, [loadResearchRuns]);
+
+  const runResearchAsk = useCallback(
+    async (input: ResearchAskInput): Promise<ResearchAskResponse | null> => {
+      const question = input.question.trim();
+      if (!question) {
+        setResearchAskError('Enter a research question first.');
+        return null;
+      }
+      researchAskAbortRef.current?.abort();
+      const controller = new AbortController();
+      researchAskAbortRef.current = controller;
+      researchRunDetailRequestRef.current += 1;
+      setOpenedResearchRun(null);
+      setIsAskingResearch(true);
+      setResearchAskError(null);
+      setResearchAskProgress(null);
+      setResearchAskResult(null);
+      let finalResponse: ResearchAskResponse | null = null;
+      let runFailed = false;
+      try {
+        await api.researchAsk(
+          { question, mode: input.mode ?? researchMode },
+          {
+            signal: controller.signal,
+            onEvent: (event) => {
+              if (event.type === 'progress') {
+                setResearchAskProgress(event.progress);
+              } else if (event.type === 'final') {
+                finalResponse = event.response;
+                setResearchAskResult(event.response);
+                setResearchAskProgress(null);
+                setResearchAskError(null);
+                setAnnouncement('Research answer ready.');
+              } else {
+                runFailed = true;
+                setResearchAskProgress(null);
+                setResearchAskError(event.error.message);
+              }
+            },
+          },
+        );
+        if (controller.signal.aborted) {
+          return null;
+        }
+        if (finalResponse) {
+          await loadResearchStatus({ silent: true });
+          await loadResearchSources({ silent: true });
+          await loadSearchUsage({ silent: true });
+          await loadResearchRuns({ silent: true });
+        } else if (runFailed) {
+          await loadResearchRuns({ silent: true });
+        }
+        return finalResponse;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setResearchAskError(errorMessage(error));
+        setResearchAskProgress(null);
+        return null;
+      } finally {
+        if (researchAskAbortRef.current === controller) {
+          researchAskAbortRef.current = null;
+          setIsAskingResearch(false);
+        }
+      }
+    },
+    [
+      api,
+      handleAccessError,
+      loadResearchRuns,
+      loadResearchSources,
+      loadResearchStatus,
+      loadSearchUsage,
+      researchMode,
+    ],
+  );
+
+  const cancelResearchAsk = useCallback(() => {
+    researchAskAbortRef.current?.abort();
+    researchAskAbortRef.current = null;
+    setIsAskingResearch(false);
+    setResearchAskProgress(null);
+    setAnnouncement('Research cancelled.');
+  }, []);
+
+  const openResearchRun = useCallback(
+    async (runId: string): Promise<void> => {
+      const requestId = ++researchRunDetailRequestRef.current;
+      setOpeningResearchRunId(runId);
+      setResearchActionError(null);
+      try {
+        const payload = await api.getResearchRun(runId);
+        if (requestId !== researchRunDetailRequestRef.current) {
+          return;
+        }
+        const run = payload.run;
+        setOpenedResearchRun(run);
+        setResearchAskProgress(null);
+        setResearchAskError(null);
+        if (run.status !== 'completed') {
+          setResearchAskResult(null);
+          return;
+        }
+        setResearchAskResult({
+          run_id: run.id,
+          question: run.question,
+          mode: run.mode,
+          answer: run.answer,
+          sources: run.sources,
+          citations: run.citations,
+          invalid_citations: run.invalid_citations,
+          warnings: run.warnings,
+          attribution: {
+            model_key: run.attribution.model_key ?? null,
+            provider_id: run.attribution.provider_id ?? null,
+            model_id: run.attribution.model_id ?? null,
+            route_mode: run.attribution.route_mode ?? '',
+            task_category: run.attribution.task_category ?? '',
+            fallback_used: run.attribution.fallback_used ?? false,
+          },
+          usage: run.usage as unknown as ResearchAskResponse['usage'],
+          plan: {
+            queries: run.plan.queries ?? run.queries,
+            recency: run.plan.recency ?? false,
+          },
+          grounding: {
+            only_fetched_sources_used: true,
+            untrusted_source_content: true,
+            mode: run.mode,
+            searches_used: run.grounding.searches_used,
+            pages_attempted: run.grounding.pages_attempted,
+            gap_rounds_used: run.grounding.gap_rounds_used,
+            elapsed_seconds: run.grounding.elapsed_seconds,
+          },
+        });
+        setAnnouncement('Saved research run opened.');
+      } catch (error) {
+        if (
+          requestId !== researchRunDetailRequestRef.current ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setResearchActionError(errorMessage(error));
+      } finally {
+        if (requestId === researchRunDetailRequestRef.current) {
+          setOpeningResearchRunId(null);
+        }
+      }
+    },
+    [api, handleAccessError],
+  );
 
   const searchResearch = useCallback(
     async (input: ResearchSearchInput): Promise<ResearchSearchResponse | null> => {
@@ -4491,6 +4867,20 @@ export function useAthenaApp(api: AthenaApi) {
     selectedResearchSourceIds,
     researchSynthesis,
     isSynthesizing,
+    researchMode,
+    researchAskResult,
+    researchAskProgress,
+    researchAskError,
+    isAskingResearch,
+    researchRuns,
+    researchRunsTotal,
+    researchRunsStatus,
+    researchRunsError,
+    openedResearchRun,
+    openingResearchRunId,
+    searchUsage,
+    searchUsageStatus,
+    searchUsageError,
     fileRoots,
     fileRootsStatus,
     fileRootsError,
@@ -4571,6 +4961,7 @@ export function useAthenaApp(api: AthenaApi) {
     startNewConversation,
     openSidebar,
     closeSidebar,
+    showToday,
     showChat,
     showIntelligence,
     showMemory,
@@ -4597,6 +4988,7 @@ export function useAthenaApp(api: AthenaApi) {
     exportMemories,
     updateTaskFilters,
     refreshTasks,
+    refreshTodayTasks,
     refreshReminders,
     refreshBriefings,
     clearTaskActionError,
@@ -4610,12 +5002,19 @@ export function useAthenaApp(api: AthenaApi) {
     clearResearchActionError,
     refreshResearchStatus,
     refreshResearchSources,
+    refreshSearchUsage,
+    updateResearchMode,
+    clearResearchAskError,
+    runResearchAsk,
+    cancelResearchAsk,
     searchResearch,
     readResearchUrl,
     selectResearchSource,
     clearSelectedResearchSource,
     toggleResearchSourceSelection,
     synthesizeResearch,
+    refreshResearchRuns,
+    openResearchRun,
     clearFileActionError,
     refreshFileRoots,
     refreshFileDirectory,

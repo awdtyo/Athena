@@ -17,7 +17,7 @@ describe('command palette', () => {
   it('opens with Ctrl+K, navigates by keyboard and switches theme', async () => {
     const user = userEvent.setup();
     render(<App api={demoApi()} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await screen.findByRole('heading', { name: /Good (morning|afternoon|evening), sir\./ });
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const dialog = await screen.findByRole('dialog', { name: 'Command palette' });
@@ -77,7 +77,7 @@ describe('theme switching', () => {
   it('toggles between dark and light and persists the choice', async () => {
     const user = userEvent.setup();
     render(<App api={demoApi()} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await screen.findByRole('heading', { name: /Good (morning|afternoon|evening), sir\./ });
 
     expect(document.documentElement.dataset.theme).toBe('dark');
     await user.click(screen.getByRole('button', { name: 'Switch to light theme' }));
@@ -93,7 +93,7 @@ describe('mobile navigation', () => {
   it('switches main pages from the tab bar and the rest from the More sheet', async () => {
     const user = userEvent.setup();
     render(<App api={demoApi()} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await screen.findByRole('heading', { name: /Good (morning|afternoon|evening), sir\./ });
 
     const tabbar = screen.getByRole('navigation', { name: 'Primary' });
     await user.click(within(tabbar).getByRole('button', { name: 'Tasks' }));

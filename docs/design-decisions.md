@@ -48,3 +48,13 @@ Short rationale for choices made during the premium UI pass. Newest phases are a
 - Tool activity chips moved into `ActivityChip`/`ActivityChipList` and helpers into `lib/activity.ts` (clean Fast Refresh boundaries). Chips keep the existing label/status/summary/error markup classes and add a small status dot.
 - Approval cards: friendly titles are mapped from known Google tool names (unknown tools fall back to the raw name, shown in the kicker along with the tool id). Destructive delete actions get a clear warning banner; non-pending states explain what happened instead of looking broken. Auto-expire timers and all existing previews/labels are unchanged.
 - Styleguide is a lazy-loaded page rendered inside the main region when `?styleguide` is present or opened from the palette, and only enabled when `import.meta.env.DEV` or demo mode. Closing it removes the query parameter.
+
+
+## Phase 5 — Today home
+
+- `'today'` is now a first-class `DashboardView` and the default landing view. It is lazy-loaded like the other pages. Navigation order: Today, Chat, Tasks, Research, Files, Google, Memory, Intelligence, System; mobile tab bar keeps five slots (Today, Chat, Tasks, Research, More) with the More sheet holding the rest.
+- Today reuses existing endpoints only: daily briefing, tasks, reminders, Google status, system status and search usage. Tasks on Today always request the unfiltered list (`loadTasks` accepts an optional filter override), so filter state from the Tasks page does not distort the overview. No new polling loop is added on Today; per-card Refresh buttons reuse the existing loaders.
+- The Google card intentionally stops at connection, account and ready-service count because the backend exposes no calendar-events or next-events endpoint. No invented endpoint was added.
+- Copy lives in `src/lib/copy.ts` (`greetingForDate`, `todayDateLabel`, `TODAY_COPY`): the greeting is "Good morning/afternoon/evening, sir." from local time. Due labels and gauge/byte formatting live in `src/lib/today.ts` so components stay Fast Refresh friendly.
+- The briefing footnote prints the timezone once when the briefing timezone matches the workspace timezone, and both values when they differ.
+- Found and fixed a pre-existing unclosed `@media (prefers-reduced-motion: reduce)` rule near the end of `pages.css` that had nested all later page styles inside the reduced-motion query. This made Today (and Google/System/etc. at normal motion settings) render unstyled; the brace is now closed and the file's brace depth balances to zero.

@@ -106,13 +106,6 @@ describe('Phase 7 Google integrations page', () => {
   it('refuses a non-HTTPS authorization URL and reports a reauthorization need', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
-    api.getGoogleStatus.mockResolvedValueOnce(
-      cloneGoogleStatus({
-        ...fakeGoogleStatus,
-        needs_reauth: true,
-        connected: true,
-      }),
-    );
     api.startGoogleOAuth.mockResolvedValueOnce({
       authorization_url:
         'http://google.example.invalid/o/oauth2/v2/auth?state=synthetic-state',
@@ -122,6 +115,14 @@ describe('Phase 7 Google integrations page', () => {
     render(<App api={api} />);
 
     const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await waitFor(() => expect(api.getGoogleStatus).toHaveBeenCalledTimes(1));
+    api.getGoogleStatus.mockResolvedValueOnce(
+      cloneGoogleStatus({
+        ...fakeGoogleStatus,
+        needs_reauth: true,
+        connected: true,
+      }),
+    );
     await user.click(within(nav).getByRole('button', { name: 'Google' }));
 
     expect(
@@ -142,6 +143,10 @@ describe('Phase 7 Google integrations page', () => {
   it('shows status loading errors with a retry action', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await waitFor(() => expect(api.getGoogleStatus).toHaveBeenCalledTimes(1));
     api.getGoogleStatus.mockRejectedValueOnce(
       new ApiError({
         status: 503,
@@ -156,17 +161,14 @@ describe('Phase 7 Google integrations page', () => {
         message: 'Google integration is unavailable.',
       }),
     );
-    render(<App api={api} />);
-
-    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
     await user.click(within(nav).getByRole('button', { name: 'Google' }));
 
     expect(
-      await screen.findByText('Could not load Google integration status'),
+      await screen.findByText('Could not refresh Google status'),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('Google integration is unavailable.'),
-    ).toBeInTheDocument();
+      screen.getAllByText('Google integration is unavailable.').length,
+    ).toBeGreaterThan(0);
     await user.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
     expect(
       await screen.findByText('synthetic.student@example.test'),

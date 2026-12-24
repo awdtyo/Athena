@@ -13,6 +13,7 @@ import {
   ConversationIcon,
   FilesIcon,
   GoogleIcon,
+  HomeIcon,
   LogOutIcon,
   MemoryIcon,
   PlusIcon,
@@ -37,6 +38,7 @@ interface SidebarProps {
   logoutError: string | null;
   onSelect: (conversationId: string) => void;
   onNew: () => void;
+  onShowToday: () => void;
   onShowChat: () => void;
   onShowTasks: () => void;
   onShowResearch: () => void;
@@ -118,6 +120,7 @@ export function Sidebar({
   logoutError,
   onSelect,
   onNew,
+  onShowToday,
   onShowChat,
   onShowTasks,
   onShowResearch,
@@ -165,6 +168,15 @@ export function Sidebar({
       </div>
 
       <nav className="sidebar-nav" aria-label="Workspace">
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'today' ? 'is-active' : ''}`}
+          onClick={onShowToday}
+          aria-current={activeView === 'today' ? 'page' : undefined}
+        >
+          <HomeIcon size={16} />
+          <span>Today</span>
+        </button>
         <button
           type="button"
           className={`sidebar-nav-item ${activeView === 'chat' ? 'is-active' : ''}`}

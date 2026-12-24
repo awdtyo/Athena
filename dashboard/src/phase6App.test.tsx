@@ -85,6 +85,9 @@ describe('Phase 6 Tasks page', () => {
   it('shows task list errors with a retry action', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
+    render(<App api={api} />);
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await waitFor(() => expect(api.listTasks).toHaveBeenCalledTimes(1));
     api.listTasks.mockRejectedValueOnce(
       new ApiError({
         status: 500,
@@ -92,19 +95,20 @@ describe('Phase 6 Tasks page', () => {
         message: 'Task store unavailable.',
       }),
     );
-    render(<App api={api} />);
-    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
     await user.click(within(nav).getByRole('button', { name: 'Tasks' }));
 
     expect(
-      await screen.findByText('Could not load tasks'),
+      await screen.findByText('Could not refresh tasks'),
     ).toBeInTheDocument();
     expect(screen.getByText('Task store unavailable.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(screen.queryByText('Could not refresh tasks')).toBeNull(),
+    );
     expect(
       await screen.findByRole('article', { name: 'Task: Synthetic test task' }),
     ).toBeInTheDocument();
-    expect(api.listTasks).toHaveBeenCalledTimes(2);
+    expect(api.listTasks).toHaveBeenCalledTimes(3);
   });
 });
 

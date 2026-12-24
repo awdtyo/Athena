@@ -50,6 +50,7 @@ const PAGE_COMMANDS: Array<{
   keywords: string;
   icon: ReactNode;
 }> = [
+  { view: 'today', label: 'Today', hint: 'Daily overview', keywords: 'home briefing dashboard summary', icon: <HomeIcon size={16} /> },
   { view: 'chat', label: 'Chat', hint: 'Conversation', keywords: 'talk message', icon: <ConversationIcon size={16} /> },
   { view: 'tasks', label: 'Tasks', hint: 'Reminders and briefings', keywords: 'todo reminder briefing', icon: <TaskIcon size={16} /> },
   { view: 'research', label: 'Research', hint: 'Sources and synthesis', keywords: 'search web sources', icon: <ResearchIcon size={16} /> },

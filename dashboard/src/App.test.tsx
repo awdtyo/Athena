@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -24,6 +24,13 @@ afterEach(() => {
   });
 });
 
+async function openChatLanding() {
+  const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Chat' }));
+  return screen.findByRole('heading', { name: 'A quiet space to think.' });
+}
+
+
 describe('App demo mode', () => {
   it('clearly labels demo mode, streams a synthetic reply and never calls fetch', async () => {
     const user = userEvent.setup();
@@ -46,9 +53,7 @@ describe('App demo mode', () => {
     expect(
       await screen.findByRole('button', { name: /Demo: Exploring the workspace/ }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'A quiet space to think.' }),
-    ).toBeInTheDocument();
+    expect(await openChatLanding()).toBeInTheDocument();
 
     const composer = screen.getByLabelText('Message ATHENA');
     await user.type(composer, 'Hello demo workspace');
@@ -82,6 +87,7 @@ describe('App demo mode', () => {
     });
 
     render(<App api={api} />);
+    await openChatLanding();
 
     await user.type(screen.getByLabelText('Message ATHENA'), 'Please stop');
     await user.click(screen.getByRole('button', { name: 'Send message' }));
@@ -146,9 +152,7 @@ describe('App live mode', () => {
     await user.type(passwordInput, 'local-test-password');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-    expect(
-      await screen.findByRole('heading', { name: 'A quiet space to think.' }),
-    ).toBeInTheDocument();
+    expect(await openChatLanding()).toBeInTheDocument();
     expect(api.login).toHaveBeenLastCalledWith('local-test-password');
     expect(await screen.findByText('No conversations yet')).toBeInTheDocument();
   });
@@ -205,9 +209,7 @@ describe('App live mode', () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
 
-    expect(
-      await screen.findByRole('heading', { name: 'A quiet space to think.' }),
-    ).toBeInTheDocument();
+    expect(await openChatLanding()).toBeInTheDocument();
     expect(api.getSession).toHaveBeenCalledTimes(2);
   });
 
@@ -219,9 +221,7 @@ describe('App live mode', () => {
 
     render(<App api={api} />);
 
-    expect(
-      await screen.findByRole('heading', { name: 'A quiet space to think.' }),
-    ).toBeInTheDocument();
+    expect(await openChatLanding()).toBeInTheDocument();
     expect(
       await screen.findByText('LLM provider not configured'),
     ).toBeInTheDocument();
@@ -261,9 +261,7 @@ describe('App live mode', () => {
 
     await user.click(screen.getByRole('button', { name: 'Retry connection' }));
 
-    expect(
-      await screen.findByRole('heading', { name: 'A quiet space to think.' }),
-    ).toBeInTheDocument();
+    expect(await openChatLanding()).toBeInTheDocument();
   });
 
   it('removes a failed optimistic message and retries the exact prompt', async () => {
@@ -298,7 +296,7 @@ describe('App live mode', () => {
 
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.type(
       screen.getByLabelText('Message ATHENA'),
       'Please retry this prompt',
@@ -340,7 +338,7 @@ describe('App live mode', () => {
 
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.type(screen.getByLabelText('Message ATHENA'), 'Trigger expiry');
     await user.click(screen.getByRole('button', { name: 'Send message' }));
 
@@ -399,7 +397,7 @@ describe('App model routing and Intelligence page', () => {
     const api = new FakeAthenaApi('live');
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.click(
       within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
         'button',
@@ -510,7 +508,7 @@ describe('App model routing and Intelligence page', () => {
 
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.click(
       within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
         'button',
@@ -637,7 +635,7 @@ describe('App model routing and Intelligence page', () => {
     );
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.click(
       within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
         'button',
@@ -672,7 +670,7 @@ describe('App model routing and Intelligence page', () => {
     );
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.click(
       within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
         'button',
@@ -705,6 +703,7 @@ describe('App model routing and Intelligence page', () => {
       makeReadiness({ configured: false, reason: 'invalid_model_registry' }),
     );
     render(<App api={api} />);
+    await openChatLanding();
 
     expect(
       await screen.findByText('Model registry invalid'),
@@ -753,7 +752,7 @@ describe('App model routing and Intelligence page', () => {
 
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await screen.findByRole('option', { name: /Test Smart/ });
     await user.selectOptions(
       screen.getByLabelText('Model for this message'),
@@ -1082,7 +1081,7 @@ describe('App memory page', () => {
     const api = new FakeAthenaApi('live');
     render(<App api={api} />);
 
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.click(
       within(screen.getByRole('navigation', { name: 'Workspace' })).getByRole(
         'button',
@@ -1131,7 +1130,7 @@ describe('App voice interaction', () => {
     const voiceSpy = vi.spyOn(api, 'streamVoiceTurn');
 
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
 
     const startButton = screen.getByRole('button', { name: 'Start voice input' });
     expect(voiceSpy).not.toHaveBeenCalled();
@@ -1171,6 +1170,7 @@ describe('App voice interaction', () => {
     const voiceSpy = vi.spyOn(api, 'streamVoiceTurn');
 
     render(<App api={api} />);
+    await openChatLanding();
     await user.click(
       await screen.findByRole('button', { name: 'Start voice input' }),
     );
@@ -1198,6 +1198,7 @@ describe('App voice interaction', () => {
     const cancelSpy = vi.spyOn(api, 'cancelVoiceSession');
 
     render(<App api={api} />);
+    await openChatLanding();
     await user.click(
       await screen.findByRole('button', { name: 'Start voice input' }),
     );
@@ -1258,7 +1259,7 @@ describe('App voice interaction', () => {
     });
 
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
 
     const voiceButton = screen.getByRole('button', {
       name: 'Voice input unavailable',
@@ -1395,7 +1396,7 @@ describe('App voice interaction', () => {
     });
 
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     expect(getUserMedia).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: 'Start voice input' }));

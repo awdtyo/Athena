@@ -6,6 +6,7 @@ import {
   ConversationIcon,
   FilesIcon,
   GoogleIcon,
+  HomeIcon,
   MemoryIcon,
   MoreIcon,
   ResearchIcon,
@@ -16,6 +17,7 @@ import {
 
 interface MobileTabBarProps {
   activeView: DashboardView;
+  onShowToday: () => void;
   onShowChat: () => void;
   onShowTasks: () => void;
   onShowResearch: () => void;
@@ -64,6 +66,7 @@ const MORE_ITEMS: Array<{
 
 export function MobileTabBar({
   activeView,
+  onShowToday,
   onShowChat,
   onShowTasks,
   onShowResearch,
@@ -122,6 +125,9 @@ export function MobileTabBar({
   return (
     <>
       <nav className="mobile-tabbar" aria-label="Primary">
+        <TabButton label="Today" active={activeView === 'today'} onClick={onShowToday}>
+          <HomeIcon size={20} />
+        </TabButton>
         <TabButton label="Chat" active={activeView === 'chat'} onClick={onShowChat}>
           <ConversationIcon size={20} />
         </TabButton>

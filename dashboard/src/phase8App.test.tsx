@@ -177,6 +177,10 @@ describe('Phase 8 system monitoring page', () => {
   it('keeps existing metrics when refresh fails and shows an initial load error with retry', async () => {
     const user = userEvent.setup();
     const api = new FakeAthenaApi('live');
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await waitFor(() => expect(api.getSystemStatus).toHaveBeenCalledTimes(1));
     api.getSystemStatus.mockRejectedValueOnce(
       new ApiError({
         status: 503,
@@ -184,13 +188,10 @@ describe('Phase 8 system monitoring page', () => {
         message: 'System monitoring is unavailable.',
       }),
     );
-    render(<App api={api} />);
-
-    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
     await user.click(within(nav).getByRole('button', { name: 'System' }));
 
     expect(
-      await screen.findByText('Could not load system status'),
+      await screen.findByText('Could not refresh system status'),
     ).toBeInTheDocument();
     expect(
       screen.getByText('System monitoring is unavailable.'),
@@ -198,6 +199,9 @@ describe('Phase 8 system monitoring page', () => {
 
     api.getSystemStatus.mockResolvedValue(freshSystemStatus());
     await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(screen.queryByText('Could not refresh system status')).toBeNull(),
+    );
     expect(
       await screen.findByRole('article', { name: 'Backend health' }),
     ).toBeInTheDocument();

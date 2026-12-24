@@ -18,6 +18,11 @@ import { getApiOriginWarning } from './config';
 import { useAthenaApp } from './hooks/useAthenaApp';
 import { useTheme } from './hooks/useTheme';
 
+const TodayPage = lazy(() =>
+  import('./components/TodayPage').then((module) => ({
+    default: module.TodayPage,
+  })),
+);
 const TasksPage = lazy(() =>
   import('./components/TasksPage').then((module) => ({
     default: module.TasksPage,
@@ -140,6 +145,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   }
 
   const provider = app.readiness?.checks.llm_provider;
+  const isToday = app.activeView === 'today';
   const isIntelligence = app.activeView === 'intelligence';
   const isMemory = app.activeView === 'memory';
   const isTasks = app.activeView === 'tasks';
@@ -149,6 +155,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isSystem = app.activeView === 'system';
   const isConversation =
     !styleguideOpen &&
+    !isToday &&
     !isIntelligence &&
     !isMemory &&
     !isTasks &&
@@ -159,7 +166,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
     app.activeConversationId !== null;
   const title = styleguideOpen
     ? 'Styleguide'
-    : isIntelligence
+    : isToday
+      ? 'Today'
+      : isIntelligence
     ? 'Intelligence'
     : isMemory
       ? 'Memory'
@@ -178,7 +187,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
                   : 'New conversation';
   const eyebrow = styleguideOpen
     ? 'Design system'
-    : isIntelligence
+    : isToday
+      ? 'Daily overview'
+      : isIntelligence
     ? 'Model routing'
     : isMemory
       ? 'Long-term memory'
@@ -251,6 +262,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
         logoutError={app.logoutError}
         onSelect={app.selectConversation}
         onNew={app.startNewConversation}
+        onShowToday={app.showToday}
         onShowChat={app.showChat}
         onShowTasks={app.showTasks}
         onShowResearch={app.showResearch}
@@ -377,6 +389,39 @@ export function App({ api, apiBaseUrl }: AppProps) {
               code={app.accessError.code}
               message={app.accessError.message}
               onRetry={app.dismissAccessErrorAndRetry}
+            />
+          ) : isToday ? (
+            <TodayPage
+              timezone={app.timezone}
+              dailyBriefing={app.dailyBriefing}
+              briefingStatus={app.briefingStatus}
+              briefingError={app.briefingError}
+              tasks={app.tasks}
+              taskStatus={app.taskStatus}
+              taskError={app.taskError}
+              reminders={app.reminders}
+              reminderStatus={app.reminderStatus}
+              reminderError={app.reminderError}
+              googleStatus={app.googleStatusInfo}
+              googleLoadStatus={app.googleLoadStatus}
+              googleError={app.googleError}
+              systemStatus={app.systemStatusInfo}
+              systemLoadStatus={app.systemLoadStatus}
+              systemError={app.systemError}
+              searchUsage={app.searchUsage}
+              searchUsageStatus={app.searchUsageStatus}
+              searchUsageError={app.searchUsageError}
+              onRefreshBriefings={app.refreshBriefings}
+              onRefreshTasks={app.refreshTodayTasks}
+              onRefreshReminders={app.refreshReminders}
+              onRefreshGoogle={app.refreshGoogle}
+              onRefreshSystem={app.refreshSystem}
+              onRefreshSearchUsage={app.refreshSearchUsage}
+              onNewConversation={app.startNewConversation}
+              onShowTasks={app.showTasks}
+              onShowGoogle={app.showGoogle}
+              onShowResearch={app.showResearch}
+              onShowSystem={app.showSystem}
             />
           ) : isTasks ? (
             <TasksPage
@@ -690,6 +735,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
 
         <MobileTabBar
           activeView={app.activeView}
+          onShowToday={app.showToday}
           onShowChat={app.showChat}
           onShowTasks={app.showTasks}
           onShowResearch={app.showResearch}
@@ -714,6 +760,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
         theme={themePreference}
         onNavigate={(view) => {
           switch (view) {
+            case 'today':
+              app.showToday();
+              break;
             case 'chat':
               app.showChat();
               break;

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,6 +24,13 @@ function approvalCard(approval: ToolApproval) {
     name: `Approval for ${approval.tool_name}`,
   });
 }
+
+async function openChatLanding() {
+  const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Chat' }));
+  return screen.findByRole('heading', { name: 'A quiet space to think.' });
+}
+
 
 describe('chat tools dashboard UI', () => {
   it('toggles tools in component state only and sends tools_enabled false', async () => {
@@ -54,7 +61,7 @@ describe('chat tools dashboard UI', () => {
       },
     );
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
 
     const toggle = await screen.findByLabelText('Tools');
     expect(toggle).toBeChecked();
@@ -152,7 +159,7 @@ describe('chat tools dashboard UI', () => {
       },
     );
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
 
     await user.type(screen.getByLabelText('Message ATHENA'), 'Find synthetic facts');
     await user.click(screen.getByRole('button', { name: 'Send message' }));
@@ -208,7 +215,7 @@ describe('chat tools dashboard UI', () => {
     });
 
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     const card = await approvalCard(fakeToolApproval);
     expect(card).toHaveTextContent('Pending approval');
     expect(card).toHaveTextContent('Create task: Synthetic approval task');
@@ -253,7 +260,7 @@ describe('chat tools dashboard UI', () => {
     });
 
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await approvalCard(fakeToolApproval);
 
     await user.click(screen.getByRole('button', { name: 'Approve' }));
@@ -278,7 +285,7 @@ describe('chat tools dashboard UI', () => {
     );
 
     render(<App api={api} />);
-    await screen.findByRole('heading', { name: 'A quiet space to think.' });
+    await openChatLanding();
     await user.click(screen.getByRole('button', { name: 'Intelligence' }));
     expect(
       await screen.findByRole('heading', { name: 'Tool policy' }),
@@ -287,7 +294,9 @@ describe('chat tools dashboard UI', () => {
 
     await user.click(screen.getByRole('button', { name: 'Refresh policy' }));
     expect(await screen.findByText(/Asia\/Kolkata/)).toBeInTheDocument();
-    expect(screen.getByText(/read_webpage, web_search/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/read_webpage, web_research, web_search/),
+    ).toBeInTheDocument();
     expect(screen.getByText('8000')).toBeInTheDocument();
     await waitFor(() => {
       expect(api.getToolPolicy).toHaveBeenCalledTimes(2);
