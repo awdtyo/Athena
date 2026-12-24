@@ -136,6 +136,82 @@ class ChatJobRepository:
                 )
         return seq
 
+    def append_event_batch(
+        self,
+        job_id: str,
+        events: list[tuple[int, str, dict[str, Any]]],
+        *,
+        progress: tuple[str, str] | None = None,
+    ) -> None:
+        """Persist a batch of sequenced events and optional message progress.
+
+        All writes happen in one SQLite transaction so multiple streaming
+        deltas share a single commit/fsync.
+        """
+        if not events and progress is None:
+            return
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT last_seq FROM chat_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+                if row is None:
+                    raise ChatJobNotFoundError(job_id)
+                previous_seq = int(row["last_seq"])
+                if events:
+                    expected = previous_seq + 1
+                    next_expected = expected + len(events)
+                    first_seq = events[0][0]
+                    if first_seq != expected:
+                        raise ValueError(
+                            f"event batch starts at {first_seq}, expected {expected}"
+                        )
+                    for seq, _, _ in events:
+                        if seq != expected:
+                            raise ValueError("event batch sequence is not contiguous")
+                        expected += 1
+                    conn.executemany(
+                        """
+                        INSERT INTO chat_job_events
+                            (job_id, seq, event, data_json, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        [
+                            (
+                                job_id,
+                                seq,
+                                event,
+                                json.dumps(
+                                    data,
+                                    ensure_ascii=False,
+                                    separators=(",", ":"),
+                                ),
+                                now,
+                            )
+                            for seq, event, data in events
+                        ],
+                    )
+                    conn.execute(
+                        """
+                        UPDATE chat_jobs
+                        SET last_seq = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (next_expected - 1, now, job_id),
+                    )
+                if progress is not None:
+                    assistant_message_id, content = progress
+                    conn.execute(
+                        """
+                        UPDATE messages
+                        SET content = ?, updated_at = ?
+                        WHERE id = ? AND status = 'streaming'
+                        """,
+                        (content, now, assistant_message_id),
+                    )
+
     def list_events(
         self, job_id: str, *, after_seq: int = 0
     ) -> list[dict[str, Any]]:

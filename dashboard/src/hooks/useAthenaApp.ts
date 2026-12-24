@@ -123,6 +123,7 @@ import {
   type VoiceRecorder,
 } from '../lib/voiceRecorder';
 import { VoicePlayback } from '../lib/voicePlayback';
+import { DeltaCoalescer } from '../lib/deltaCoalescer';
 
 export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'error';
 export type ConnectionStatus = 'checking' | 'online' | 'offline';
@@ -5518,12 +5519,32 @@ export function useAthenaApp(api: AthenaApi) {
             : message,
         ),
       );
+      const deltaCoalescer = new DeltaCoalescer((delta) => {
+        if (activeConversationRef.current !== conversationId) {
+          return;
+        }
+        const updatedAt = new Date().toISOString();
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  content: message.content + delta,
+                  updated_at: updatedAt,
+                }
+              : message,
+          ),
+        );
+      });
       try {
         await api.reattachMessageEvents(conversationId, assistantId, {
           signal: controller.signal,
           onEvent: (event) => {
             if (activeConversationRef.current !== conversationId) {
               return;
+            }
+            if (event.type !== 'delta') {
+              deltaCoalescer.flush();
             }
             switch (event.type) {
               case 'start':
@@ -5533,17 +5554,7 @@ export function useAthenaApp(api: AthenaApi) {
                 };
                 break;
               case 'delta':
-                setMessages((previous) =>
-                  previous.map((message) =>
-                    message.id === assistantId
-                      ? {
-                          ...message,
-                          content: message.content + event.text,
-                          updated_at: new Date().toISOString(),
-                        }
-                      : message,
-                  ),
-                );
+                deltaCoalescer.push(event.text);
                 break;
               case 'sources':
                 setMessages((previous) =>
@@ -5605,7 +5616,9 @@ export function useAthenaApp(api: AthenaApi) {
             }
           },
         });
+        deltaCoalescer.flush();
       } catch (error) {
+        deltaCoalescer.flush();
         if (!isAbortError(error) && !handleAccessError(error)) {
           void api
             .getMessages(conversationId)
@@ -5617,6 +5630,7 @@ export function useAthenaApp(api: AthenaApi) {
             .catch(() => undefined);
         }
       } finally {
+        deltaCoalescer.flush();
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
           activeStreamRef.current = null;
@@ -5896,9 +5910,31 @@ export function useAthenaApp(api: AthenaApi) {
         });
       };
 
+      const deltaCoalescer = new DeltaCoalescer((delta) => {
+        if (operation !== voiceOperationRef.current || !assistantId) {
+          return;
+        }
+        const id = assistantId;
+        const updatedAt = new Date().toISOString();
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === id
+              ? {
+                  ...message,
+                  content: message.content + delta,
+                  updated_at: updatedAt,
+                }
+              : message,
+          ),
+        );
+      });
+
       const handleEvent = (event: VoiceStreamEvent): void => {
         if (operation !== voiceOperationRef.current) {
           return;
+        }
+        if (event.type !== 'assistant') {
+          deltaCoalescer.flush();
         }
         switch (event.type) {
           case 'session':
@@ -5969,18 +6005,7 @@ export function useAthenaApp(api: AthenaApi) {
           case 'assistant': {
             assistantId = event.assistant_message_id;
             voiceAssistantMessageRef.current = assistantId;
-            const updatedAt = new Date().toISOString();
-            setMessages((previous) =>
-              previous.map((message) =>
-                message.id === event.assistant_message_id
-                  ? {
-                      ...message,
-                      content: message.content + event.delta,
-                      updated_at: updatedAt,
-                    }
-                  : message,
-              ),
-            );
+            deltaCoalescer.push(event.delta);
             break;
           }
           case 'speech':
@@ -6105,6 +6130,7 @@ export function useAthenaApp(api: AthenaApi) {
           signal: controller.signal,
           onEvent: handleEvent,
         });
+        deltaCoalescer.flush();
         if (operation !== voiceOperationRef.current) {
           return;
         }
@@ -6129,6 +6155,7 @@ export function useAthenaApp(api: AthenaApi) {
           setAnnouncement(`Voice request failed: ${message}`);
         }
       } catch (error) {
+        deltaCoalescer.flush();
         if (operation !== voiceOperationRef.current) {
           return;
         }
@@ -6164,6 +6191,7 @@ export function useAthenaApp(api: AthenaApi) {
         updateVoiceState('error');
         setAnnouncement(`Voice request failed: ${message}`);
       } finally {
+        deltaCoalescer.flush();
         if (voiceAbortRef.current === controller) {
           voiceAbortRef.current = null;
         }
@@ -6744,12 +6772,37 @@ export function useAthenaApp(api: AthenaApi) {
       let toolNotice: string | null = null;
       let sawToolActivity = false;
 
+      const deltaCoalescer = new DeltaCoalescer((delta) => {
+        if (
+          operationRef.current !== operation ||
+          activeConversationRef.current !== targetConversationId
+        ) {
+          return;
+        }
+        const id = assistantId;
+        const updatedAt = new Date().toISOString();
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === id
+              ? {
+                  ...message,
+                  content: message.content + delta,
+                  updated_at: updatedAt,
+                }
+              : message,
+          ),
+        );
+      });
+
       const handleEvent = (event: ChatStreamEvent): void => {
         if (
           operationRef.current !== operation ||
           activeConversationRef.current !== targetConversationId
         ) {
           return;
+        }
+        if (event.type !== 'delta') {
+          deltaCoalescer.flush();
         }
         switch (event.type) {
           case 'start':
@@ -6772,17 +6825,7 @@ export function useAthenaApp(api: AthenaApi) {
             );
             break;
           case 'delta':
-            setMessages((previous) =>
-              previous.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      content: message.content + event.text,
-                      updated_at: new Date().toISOString(),
-                    }
-                  : message,
-              ),
-            );
+            deltaCoalescer.push(event.text);
             break;
           case 'tool_started':
             sawToolActivity = true;
@@ -6958,6 +7001,7 @@ export function useAthenaApp(api: AthenaApi) {
           idempotencyKey: requestKey,
           ...(pendingImageIds.length > 0 ? { imageIds: pendingImageIds } : {}),
         });
+        deltaCoalescer.flush();
         if (operationRef.current !== operation) {
           return;
         }
@@ -6974,6 +7018,7 @@ export function useAthenaApp(api: AthenaApi) {
           setAnnouncement(`Response failed: ${message}`);
         }
       } catch (error) {
+        deltaCoalescer.flush();
         if (operationRef.current !== operation) {
           return;
         }
@@ -7048,6 +7093,7 @@ export function useAthenaApp(api: AthenaApi) {
           setAnnouncement(`Response failed: ${message}`);
         }
       } finally {
+        deltaCoalescer.flush();
         if (operationRef.current === operation) {
           streamAbortRef.current = null;
           activeStreamRef.current = null;
