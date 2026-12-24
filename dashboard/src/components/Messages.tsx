@@ -101,15 +101,20 @@ function MessageItem({ message }: { message: Message }) {
               <Markdown content={message.content} />
               {isStreaming && <span className="stream-cursor" aria-hidden="true" />}
             </div>
+          ) : isStreaming ? (
+            <p className="message-text message-placeholder message-thinking">
+              <span className="thinking-mark" aria-hidden="true">
+                <BrandMark size={20} />
+              </span>
+              <span className="thinking-label">Thinking…</span>
+            </p>
           ) : (
             <p className="message-text message-placeholder">
-              {isStreaming
-                ? 'Thinking…'
-                : isError
-                  ? 'No response was saved.'
-                  : isCancelled
-                    ? 'Generation stopped before a reply was written.'
-                    : 'No text was returned.'}
+              {isError
+                ? 'No response was saved.'
+                : isCancelled
+                  ? 'Generation stopped before a reply was written.'
+                  : 'No text was returned.'}
             </p>
           )}
         </div>

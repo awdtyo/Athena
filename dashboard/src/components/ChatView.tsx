@@ -7,7 +7,7 @@ import type {
 import type { ChatErrorState, LoadStatus } from '../hooks/useAthenaApp';
 import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner, InlineError } from './Feedback';
-import { BrandMark } from './Icons';
+import { ArrowDownIcon, BrandMark } from './Icons';
 import { Composer } from './Composer';
 import { MessageList, MessageSkeleton } from './Messages';
 import {
@@ -82,6 +82,7 @@ export function ChatView({
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -95,8 +96,24 @@ export function ChatView({
     if (!element) {
       return;
     }
-    stickToBottomRef.current =
+    const nearBottom =
       element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+    stickToBottomRef.current = nearBottom;
+    setAtBottom(nearBottom);
+  };
+
+  const jumpToLatest = () => {
+    const element = scrollRef.current;
+    if (!element) {
+      return;
+    }
+    stickToBottomRef.current = true;
+    setAtBottom(true);
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    element.scrollTo({
+      top: element.scrollHeight,
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    });
   };
 
   const handleSend = (content: string) => {
@@ -106,6 +123,7 @@ export function ChatView({
 
   return (
     <section className="chat-view" aria-labelledby="main-title">
+      <div className="chat-scroll-region">
       <div className="messages-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="messages-inner">
           {messagesStatus === 'loading' && <MessageSkeleton />}
@@ -134,6 +152,18 @@ export function ChatView({
             <MessageList messages={messages} />
           )}
         </div>
+      </div>
+      {!atBottom && messages.length > 0 && (
+        <button
+          type="button"
+          className="jump-latest"
+          onClick={jumpToLatest}
+          aria-label="Jump to latest message"
+        >
+          <ArrowDownIcon size={14} />
+          <span>Latest</span>
+        </button>
+      )}
       </div>
 
       <div className="composer-dock">

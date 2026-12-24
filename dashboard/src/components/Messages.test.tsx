@@ -42,3 +42,23 @@ describe('Messages activity chips', () => {
     expect(screen.queryByText('google_gmail_read_message')).not.toBeInTheDocument();
   });
 });
+
+describe('Message streaming state', () => {
+  it('shows a calm thinking indicator while the first token is pending', () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            ...fakeAssistantMessage,
+            id: 'assistant-thinking',
+            content: '',
+            status: 'streaming',
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Thinking…')).toBeInTheDocument();
+    expect(container.querySelector('.thinking-mark')).not.toBeNull();
+    expect(container.querySelector('.message')).toHaveAttribute('aria-busy', 'true');
+  });
+});

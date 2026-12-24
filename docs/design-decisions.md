@@ -29,3 +29,13 @@ Short rationale for choices made during the premium UI pass. Newest phases are a
 - Mobile navigation uses a fixed bottom tab bar with the four highest-frequency destinations (Chat, Tasks, Research) plus a "More" bottom sheet for the remaining five pages. The existing drawer/sidebar stays for conversation history. Both use `env(safe-area-inset-bottom)` and 44px minimum touch targets.
 - At <=600px the topbar collapses to one row and hides the routing/provider text badges; the compact status pill, search and theme buttons remain. Full routing metadata stays visible from 601px up and on the Intelligence page.
 - `createRuntimeApi()` is async and imports `mockApi` only in demo mode, so the demo dataset is no longer in the production entry chunk.
+
+## Phase 3 — Chat
+
+- Markdown links: the rehype-sanitize schema restricts `href` protocols to `http`, `https`, `mailto`, and the `a` component only renders an anchor for those prefixes; everything else becomes muted plain text. All rendered anchors open in a new tab with `rel="noopener noreferrer"`.
+- Images are never rendered as `<img>`. A remote `https?://` image becomes a plain external link with the alt text; anything else becomes plain text. This removes remote image loading entirely without changing Markdown syntax support.
+- Code blocks: `pre` is replaced by `CodeBlock`, which extracts language and raw code from the child `code` element. Highlighting is lazy (`lib/highlight.ts` dynamically imports `highlight.js/lib/core` plus 13 language modules on first code block) and stays out of the entry chunk. Because `dangerouslySetInnerHTML` is forbidden, highlight.js's flat `<span class="hljs-...">` output is parsed into `{text, className}` tokens and rendered as React spans. Unknown languages render plain code.
+- Copy uses `navigator.clipboard.writeText` with a transient copied/failed state and a polite live region; no fallback DOM hacks.
+- Streaming: when an assistant message has no tokens yet it shows a pulsing BrandMark with "Thinking…"; the existing streaming cursor remains for partial text.
+- Scrolling: stick-to-bottom is preserved while near the bottom; scrolling up shows a small "Jump to latest" pill which scrolls smoothly unless `prefers-reduced-motion` is set.
+- No message edit/regenerate actions were added because the backend API has no endpoints for them.
