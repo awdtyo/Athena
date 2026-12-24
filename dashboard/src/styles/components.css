@@ -1227,18 +1227,22 @@
 
 .voice-transcript {
   display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
+  flex-direction: column;
+  gap: 4px;
   margin: 0;
-  padding: 7px 9px;
-  border-radius: var(--radius-xs);
+  padding: 9px 13px 10px;
+  border-left: 2px solid var(--color-accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--color-surface-muted);
   color: var(--color-text);
-  font-size: var(--text-sm);
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  line-height: 1.5;
 }
 
 .voice-transcript-label {
   color: var(--color-text-subtle);
+  font-family: var(--font-sans);
   font-size: var(--text-2xs);
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -1382,6 +1386,164 @@
 
 .composer-box.is-voice-active {
   border-color: var(--color-accent);
+}
+
+.voice-status--permission_request,
+.voice-status--listening,
+.voice-status--transcribing,
+.voice-status--thinking,
+.voice-status--speaking,
+.voice-status--interrupted {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 14px;
+  padding: 12px 14px;
+  border-color: var(--color-border-strong);
+  background: var(--color-surface);
+  box-shadow: var(--color-card-highlight), var(--shadow-sm);
+}
+
+.voice-status--listening,
+.voice-status--speaking {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
+}
+
+.voice-status-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.voice-orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  color: var(--color-accent-ink);
+}
+
+.voice-orb-halo,
+.voice-orb-ring,
+.voice-orb-core {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.voice-orb-halo {
+  inset: -6px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--color-accent) 42%, transparent) 0%,
+    transparent 70%
+  );
+  opacity: calc(0.35 + var(--voice-level, 0) * 0.55);
+  transform: scale(calc(0.9 + var(--voice-level, 0) * 0.45));
+  transition:
+    transform var(--duration-fast) linear,
+    opacity var(--duration-fast) linear;
+}
+
+.voice-orb-ring {
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  opacity: 0.75;
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+.voice-orb-core {
+  inset: 5px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 50%, var(--color-border));
+  background:
+    radial-gradient(
+      circle at 32% 28%,
+      color-mix(in srgb, var(--color-accent) 38%, transparent),
+      transparent 62%
+    ),
+    var(--color-surface-raised);
+  color: var(--color-accent-ink);
+  box-shadow: var(--shadow-xs);
+  transform: scale(calc(1 + var(--voice-level, 0) * 0.1));
+  transition: transform var(--duration-fast) linear;
+}
+
+.voice-orb--permission_request .voice-orb-ring,
+.voice-orb--transcribing .voice-orb-ring,
+.voice-orb--thinking .voice-orb-ring {
+  animation-duration: 1.5s;
+}
+
+.voice-orb--speaking .voice-orb-ring {
+  border-color: color-mix(in srgb, var(--color-accent) 85%, transparent);
+  animation-duration: 1.2s;
+}
+
+.voice-orb--interrupted {
+  color: var(--color-text-subtle);
+}
+
+.voice-orb--interrupted .voice-orb-halo {
+  opacity: 0;
+}
+
+.voice-orb--interrupted .voice-orb-ring,
+.voice-orb--interrupted .voice-orb-core {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-muted);
+  animation: none;
+}
+
+.voice-orb-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.voice-orb-bars span {
+  display: block;
+  width: 2.5px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  animation: voiceBar 0.9s ease-in-out infinite;
+}
+
+.voice-orb-bars span:nth-child(2) {
+  height: 12px;
+  animation-delay: 0.15s;
+}
+
+.voice-orb-bars span:nth-child(3) {
+  height: 8px;
+  animation-delay: 0.3s;
+}
+
+.voice-orb-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.voice-orb-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: dotBounce 1.2s ease-in-out infinite;
+}
+
+.voice-orb-dots span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.voice-orb-dots span:nth-child(3) {
+  animation-delay: 0.3s;
 }
 
 @media (max-width: 520px) {
@@ -2273,6 +2435,13 @@
 
   .citation-pill::after {
     transition: none;
+  }
+
+  .voice-orb-ring,
+  .voice-orb-halo,
+  .voice-orb-bars span,
+  .voice-orb-dots span {
+    animation: none;
   }
 }
 

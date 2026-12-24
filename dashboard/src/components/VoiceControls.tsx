@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import type { VoiceState, VoiceTimings } from '../api/types';
 import { CloseIcon, MicIcon, StopIcon } from './Icons';
 
@@ -127,6 +128,7 @@ export function VoiceStatus(props: VoiceControlsProps) {
   const isError = state === 'error';
   const text = statusText(props);
   const showTimings = state === 'idle' && timings !== null;
+  const safeLevel = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
 
   return (
     <div
@@ -136,62 +138,92 @@ export function VoiceStatus(props: VoiceControlsProps) {
       role={isError ? 'alert' : 'status'}
       aria-live={isError ? 'assertive' : 'polite'}
     >
-      <div className="voice-status-row">
-        {state === 'listening' ? (
-          <span
-            className="voice-level"
-            role="meter"
-            aria-label="Microphone input level"
-            aria-valuemin={0}
-            aria-valuemax={1}
-            aria-valuenow={level}
-          >
+      {active && (
+        <div
+          className={`voice-orb voice-orb--${state}`}
+          aria-hidden="true"
+          data-voice-state={state}
+          style={{ '--voice-level': safeLevel } as CSSProperties}
+        >
+          <span className="voice-orb-halo" />
+          <span className="voice-orb-ring" />
+          <span className="voice-orb-core">
+            {state === 'listening' ? (
+              <MicIcon size={16} />
+            ) : state === 'speaking' ? (
+              <span className="voice-orb-bars">
+                <span />
+                <span />
+                <span />
+              </span>
+            ) : (
+              <span className="voice-orb-dots">
+                <span />
+                <span />
+                <span />
+              </span>
+            )}
+          </span>
+        </div>
+      )}
+      <div className="voice-status-main">
+        <div className="voice-status-row">
+          {state === 'listening' ? (
             <span
-              className="voice-level-fill"
-              style={{ transform: `scaleX(${Math.max(0, Math.min(1, level))})` }}
-            />
-          </span>
-        ) : state === 'speaking' ? (
-          <span className="voice-speaking-bars" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-        ) : null}
-        <span className="voice-status-text">{text}</span>
-        {active && (
-          <button
-            type="button"
-            className="voice-cancel-button"
-            onClick={onCancel}
-          >
-            <CloseIcon size={14} />
-            <span>Cancel voice</span>
-          </button>
+              className="voice-level"
+              role="meter"
+              aria-label="Microphone input level"
+              aria-valuemin={0}
+              aria-valuemax={1}
+              aria-valuenow={safeLevel}
+            >
+              <span
+                className="voice-level-fill"
+                style={{ transform: `scaleX(${safeLevel})` }}
+              />
+            </span>
+          ) : state === 'speaking' ? (
+            <span className="voice-speaking-bars" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          ) : null}
+          <span className="voice-status-text">{text}</span>
+          {active && (
+            <button
+              type="button"
+              className="voice-cancel-button"
+              onClick={onCancel}
+            >
+              <CloseIcon size={14} />
+              <span>Cancel voice</span>
+            </button>
+          )}
+          {isError && (
+            <button
+              type="button"
+              className="voice-cancel-button"
+              onClick={onDismissError}
+            >
+              <CloseIcon size={14} />
+              <span>Dismiss</span>
+            </button>
+          )}
+        </div>
+        {notice && state !== 'error' && (
+          <p className="voice-status-notice">{notice}</p>
         )}
-        {isError && (
-          <button
-            type="button"
-            className="voice-cancel-button"
-            onClick={onDismissError}
-          >
-            <CloseIcon size={14} />
-            <span>Dismiss</span>
-          </button>
+        {transcript && (
+          <p className="voice-transcript">
+            <span className="voice-transcript-label">Heard</span>
+            <span>{transcript}</span>
+          </p>
+        )}
+        {showTimings && timings && (
+          <p className="voice-timings">{timingsText(timings)}</p>
         )}
       </div>
-      {notice && state !== 'error' && (
-        <p className="voice-status-notice">{notice}</p>
-      )}
-      {transcript && (
-        <p className="voice-transcript">
-          <span className="voice-transcript-label">Heard</span>
-          <span>{transcript}</span>
-        </p>
-      )}
-      {showTimings && timings && (
-        <p className="voice-timings">{timingsText(timings)}</p>
-      )}
     </div>
   );
 }

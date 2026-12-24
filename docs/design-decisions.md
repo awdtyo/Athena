@@ -58,3 +58,11 @@ Short rationale for choices made during the premium UI pass. Newest phases are a
 - Copy lives in `src/lib/copy.ts` (`greetingForDate`, `todayDateLabel`, `TODAY_COPY`): the greeting is "Good morning/afternoon/evening, sir." from local time. Due labels and gauge/byte formatting live in `src/lib/today.ts` so components stay Fast Refresh friendly.
 - The briefing footnote prints the timezone once when the briefing timezone matches the workspace timezone, and both values when they differ.
 - Found and fixed a pre-existing unclosed `@media (prefers-reduced-motion: reduce)` rule near the end of `pages.css` that had nested all later page styles inside the reduced-motion query. This made Today (and Google/System/etc. at normal motion settings) render unstyled; the brace is now closed and the file's brace depth balances to zero.
+
+
+## Phase 6 — Voice visual
+
+- The orb is purely a visual layer inside `VoiceStatus` and is `aria-hidden="true"`; existing status text, live regions (`status`/`alert`), the `Microphone input level` meter (`role="meter"`, clamped `aria-valuenow`), cancel/dismiss buttons and mic button labels are unchanged so voice behaviour and the existing interaction tests stay intact.
+- The level comes from the existing `level` prop, clamped and validated to 0–1, passed as the `--voice-level` custom property. CSS uses it to scale the halo and core; state classes switch the core glyph (mic, bars, dots) and colour treatment.
+- Transcript captions use the existing "Heard" label in a small uppercase sans caption above the transcript set in the display serif with an accent left rule; timings stay mono and only show while idle.
+- Under `prefers-reduced-motion: reduce` the orb ring, halo and glyph animations are disabled, while the linear meter still conveys level.
