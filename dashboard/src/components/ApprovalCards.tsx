@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { ToolApproval } from '../api/types';
+import { AlertIcon } from './Icons';
 
 const APPROVAL_AUTO_EXPIRE_MS = 30_000;
 
@@ -17,6 +18,44 @@ interface ApprovalCardsProps {
   onReject?: (approvalId: string) => void;
   onExecute?: (approvalId: string) => void;
   onExpire?: (approvalId: string) => void;
+}
+
+const APPROVAL_TOOL_TITLES: Record<string, string> = {
+  google_gmail_send_message: 'Send Gmail message',
+  google_gmail_create_draft: 'Create Gmail draft',
+  google_calendar_create_event: 'Create calendar event',
+  google_calendar_update_event: 'Update calendar event',
+  google_calendar_delete_event: 'Delete calendar event',
+  google_tasks_create_task: 'Create Google task',
+  google_tasks_update_task: 'Update Google task',
+  google_tasks_complete_task: 'Complete Google task',
+  google_tasks_delete_task: 'Delete Google task',
+  google_drive_create_text_file: 'Create Drive text file',
+  google_drive_create_google_doc: 'Create Google Doc',
+  google_docs_update_document: 'Update Google Doc',
+  google_drive_move_file: 'Move Drive file',
+  google_drive_delete_file: 'Delete Drive file permanently',
+};
+
+function toolTitle(toolName: string): string {
+  return APPROVAL_TOOL_TITLES[toolName] ?? toolName;
+}
+
+function statusGuidance(status: string): string | null {
+  switch (status) {
+    case 'approved':
+      return 'Approved — run it when you are ready.';
+    case 'executed':
+      return 'Completed. No further action is needed.';
+    case 'rejected':
+      return 'Rejected. This action will not run.';
+    case 'expired':
+      return 'Expired before a decision was made. Ask ATHENA to propose it again.';
+    case 'failed':
+      return 'The last attempt failed. Ask ATHENA to try again if you still need it.';
+    default:
+      return null;
+  }
 }
 
 function statusLabel(status: string): string {
@@ -193,18 +232,37 @@ function ApprovalCard({
   const isGoogleApproval =
     approval.tool_name.startsWith('google_') && approval.tier === 'approval';
 
+  const guidance = statusGuidance(approval.status);
+  const destructive =
+    approval.tool_name === 'google_drive_delete_file' ||
+    approval.tool_name === 'google_calendar_delete_event' ||
+    approval.tool_name === 'google_tasks_delete_task';
+
   return (
-    <article className="approval-card" aria-label={`Approval for ${approval.tool_name}`}>
+    <article
+      className={`approval-card approval-card--${approval.status}`}
+      aria-label={`Approval for ${approval.tool_name}`}
+    >
       <header className="approval-card-head">
         <div>
-          <span className="approval-card-kicker">Tool approval</span>
-          <h3>{approval.tool_name}</h3>
+          <span className="approval-card-kicker">
+            Tool approval · {approval.tool_name}
+          </span>
+          <h3>
+            {destructive && <AlertIcon size={15} />}
+            <span>{toolTitle(approval.tool_name)}</span>
+          </h3>
         </div>
         <span className={`approval-status approval-status--${approval.status}`}>
           {statusLabel(approval.status)}
         </span>
       </header>
       <p className="approval-summary">{approval.summary}</p>
+      {destructive && (
+        <p className="approval-destructive-warning" role="alert">
+          This action is destructive and cannot be undone automatically.
+        </p>
+      )}
       {isGoogleApproval ? (
         <>
           {approval.tainted && (
@@ -218,7 +276,12 @@ function ApprovalCard({
           )}
           <div className="approval-preview" aria-label="Action preview">
             {googleApprovalPreview(approval).map((field) => (
-              <div className="approval-preview-row" key={field.label}>
+              <div
+                className={`approval-preview-row ${
+                  field.label === 'Warning' ? 'approval-preview-row--warning' : ''
+                }`}
+                key={field.label}
+              >
                 <span className="approval-preview-label">{field.label}</span>
                 <span className="approval-preview-value">{field.value}</span>
               </div>
@@ -234,6 +297,7 @@ function ApprovalCard({
       {approval.error_code && (
         <p className="approval-error">Error code: {approval.error_code}</p>
       )}
+      {guidance && <p className="approval-guidance">{guidance}</p>}
       {(canDecide || canExecute) && (
         <div className="approval-actions">
           {canDecide && onApprove && (

@@ -39,3 +39,12 @@ Short rationale for choices made during the premium UI pass. Newest phases are a
 - Streaming: when an assistant message has no tokens yet it shows a pulsing BrandMark with "Thinking…"; the existing streaming cursor remains for partial text.
 - Scrolling: stick-to-bottom is preserved while near the bottom; scrolling up shows a small "Jump to latest" pill which scrolls smoothly unless `prefers-reduced-motion` is set.
 - No message edit/regenerate actions were added because the backend API has no endpoints for them.
+
+## Phase 4 — Evidence & action cards
+
+- `CitationPill` is a link, not a button: clicking opens the source in a new tab. The hover/focus popover uses `::after { content: attr(data-citation-tooltip) }` instead of extra DOM text, so answer text selection, copy and screen-reader output stay clean and the accessible name is simply "Source S1: title".
+- `CitationText` only replaces markers present in the returned citations; unknown `[S#]` markers remain visible as plain text so unsupported citations are still noticeable.
+- Source letter badges use the first alphanumeric character of the domain (`example.org` → `E`) so scanning a source list is fast without favicon requests.
+- Tool activity chips moved into `ActivityChip`/`ActivityChipList` and helpers into `lib/activity.ts` (clean Fast Refresh boundaries). Chips keep the existing label/status/summary/error markup classes and add a small status dot.
+- Approval cards: friendly titles are mapped from known Google tool names (unknown tools fall back to the raw name, shown in the kicker along with the tool id). Destructive delete actions get a clear warning banner; non-pending states explain what happened instead of looking broken. Auto-expire timers and all existing previews/labels are unchanged.
+- Styleguide is a lazy-loaded page rendered inside the main region when `?styleguide` is present or opened from the palette, and only enabled when `import.meta.env.DEV` or demo mode. Closing it removes the query parameter.

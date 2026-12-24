@@ -53,6 +53,11 @@ const MemoryPage = lazy(() =>
     default: module.MemoryPage,
   })),
 );
+const StyleguidePage = lazy(() =>
+  import('./components/StyleguidePage').then((module) => ({
+    default: module.StyleguidePage,
+  })),
+);
 
 interface AppProps {
   api: AthenaApi;
@@ -63,6 +68,22 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const app = useAthenaApp(api);
   const { theme: themePreference, resolvedTheme, setTheme, toggleTheme } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const styleguideEnabled =
+    import.meta.env.DEV || import.meta.env.VITE_ATHENA_DEMO_MODE === 'true';
+  const [styleguideOpen, setStyleguideOpen] = useState(
+    () =>
+      styleguideEnabled &&
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).has('styleguide'),
+  );
+  const closeStyleguide = () => {
+    setStyleguideOpen(false);
+    if (typeof window !== 'undefined' && window.location.search.includes('styleguide')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('styleguide');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  };
   const apiOriginWarning =
     apiBaseUrl && typeof window !== 'undefined'
       ? getApiOriginWarning(apiBaseUrl, window.location.origin)
@@ -127,6 +148,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isGoogle = app.activeView === 'google';
   const isSystem = app.activeView === 'system';
   const isConversation =
+    !styleguideOpen &&
     !isIntelligence &&
     !isMemory &&
     !isTasks &&
@@ -135,7 +157,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
     !isGoogle &&
     !isSystem &&
     app.activeConversationId !== null;
-  const title = isIntelligence
+  const title = styleguideOpen
+    ? 'Styleguide'
+    : isIntelligence
     ? 'Intelligence'
     : isMemory
       ? 'Memory'
@@ -152,7 +176,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 : isConversation
                   ? (app.activeConversation?.title ?? 'Conversation')
                   : 'New conversation';
-  const eyebrow = isIntelligence
+  const eyebrow = styleguideOpen
+    ? 'Design system'
+    : isIntelligence
     ? 'Model routing'
     : isMemory
       ? 'Long-term memory'
@@ -344,7 +370,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
               </div>
             }
           >
-          {app.accessError ? (
+          {styleguideOpen ? (
+            <StyleguidePage onClose={closeStyleguide} />
+          ) : app.accessError ? (
             <AccessDeniedView
               code={app.accessError.code}
               message={app.accessError.message}
@@ -715,6 +743,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onSelectConversation={app.selectConversation}
         onNewConversation={app.startNewConversation}
         onSetTheme={setTheme}
+        onOpenStyleguide={styleguideEnabled ? () => setStyleguideOpen(true) : undefined}
       />
       )}
     </div>

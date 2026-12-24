@@ -10,6 +10,7 @@ import './styles/shell.css';
 import './styles/landing.css';
 import './styles/chat.css';
 import './styles/pages.css';
+import './styles/styleguide.css';
 import './styles/responsive.css';
 import './styles/utilities.css';
 

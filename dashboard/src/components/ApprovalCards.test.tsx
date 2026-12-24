@@ -138,3 +138,61 @@ describe('ApprovalCards Google previews', () => {
     expect(screen.getAllByText('(none)').length).toBeGreaterThan(0);
   });
 });
+
+describe('ApprovalCards lifecycle states', () => {
+  it('explains rejected, executed and destructive states with plain guidance', () => {
+    render(
+      <ApprovalCards
+        onApprove={() => {}}
+        approvals={[
+          { ...gmailSend, id: 'rej', status: 'rejected', decided_at: NOW_ISO },
+          {
+            ...calendarCreate,
+            id: 'done',
+            status: 'executed',
+            executed_at: NOW_ISO,
+          },
+          {
+            id: 'delete',
+            tool_name: 'google_drive_delete_file',
+            tier: 'approval',
+            arguments: { file_id: 'file-1' },
+            summary: 'Delete a Drive file.',
+            status: 'pending',
+            created_at: NOW_ISO,
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Rejected. This action will not run.')).toBeInTheDocument();
+    expect(screen.getByText('Completed. No further action is needed.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Create calendar event'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('This action is destructive and cannot be undone automatically.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Delete Drive file permanently')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(1);
+  });
+
+  it('offers execute and reject for approved actions and explains expiry', () => {
+    render(
+      <ApprovalCards
+        approvals={[
+          approvedGmail,
+          { ...gmailSend, id: 'expired', status: 'expired' },
+        ]}
+        onExecute={() => {}}
+        onReject={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Execute approved action' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument();
+    expect(screen.getByText('Approved — run it when you are ready.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Expired before a decision was made. Ask ATHENA to propose it again.'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('Send Gmail message')).toHaveLength(2);
+  });
+});

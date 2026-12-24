@@ -1,9 +1,15 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
 import { ApiError } from './api/errors';
-import { FakeAthenaApi } from './test/fakes';
+import {
+  FakeAthenaApi,
+  fakeFetchedResearchSource,
+  fakeResearchRunDetail,
+  fakeResearchRunSummary,
+  fakeSearchUsage,
+} from './test/fakes';
 
 describe('Phase 6 Tasks page', () => {
   it('shows briefings, creates tasks, confirms archive and reminder cancellation', async () => {
@@ -159,10 +165,16 @@ describe('Phase 6 Research page', () => {
         source_ids: ['source-fetched-1'],
       }),
     );
+    const synthesisCard = await screen.findByRole('article', {
+      name: 'Research synthesis result',
+    });
+    expect(synthesisCard.querySelector('.p6-answer')?.textContent).toBe(
+      'Synthetic synthesis answer S1.',
+    );
+    expect(synthesisCard.querySelector('.p6-answer .citation-pill')).not.toBeNull();
     expect(
-      await screen.findByText('Synthetic synthesis answer [S1].'),
-    ).toBeInTheDocument();
-    expect(screen.getByText('[S1]')).toBeInTheDocument();
+      within(synthesisCard).getAllByRole('link', { name: /Source S1:/ }).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/Synthetic synthesis warning\./)).toBeInTheDocument();
   });
 
@@ -189,6 +201,262 @@ describe('Phase 6 Research page', () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByText('Synthetic synthesis answer [S1].'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('runs mode-based ask research with live progress, plain-text answer, sources and usage panel', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    let release: (() => void) | null = null;
+    api.researchAsk.mockImplementationOnce(async (input, options) => {
+      options.onEvent({
+        type: 'progress',
+        progress: {
+          stage: 'searching',
+          message: 'Searching with exa...',
+          provider: 'exa',
+          query_count: 2,
+        },
+      });
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      options.onEvent({
+        type: 'final',
+        response: {
+          question: input.question,
+          mode: input.mode ?? 'deep',
+          answer:
+            '<script>alert("x")</script> Synthetic safe answer [S1].',
+          sources: [
+            {
+              ...fakeFetchedResearchSource,
+              provider: 'tavily',
+            },
+          ],
+          citations: [
+            {
+              marker: '[S1]',
+              source_id: fakeFetchedResearchSource.id,
+              url: fakeFetchedResearchSource.url,
+              title: fakeFetchedResearchSource.title,
+              domain: fakeFetchedResearchSource.domain,
+              provider: 'tavily',
+            },
+          ],
+          invalid_citations: [],
+          warnings: [],
+          attribution: {
+            model_key: 'test-lite',
+            provider_id: 'test-provider',
+            model_id: 'synthetic/lite',
+            route_mode: 'auto',
+            task_category: 'research_analysis',
+            fallback_used: false,
+          },
+          usage: fakeSearchUsage,
+          plan: { queries: ['synthetic research query'], recency: false },
+          grounding: {
+            only_fetched_sources_used: true,
+            untrusted_source_content: true,
+            mode: input.mode ?? 'deep',
+            searches_used: 2,
+            pages_attempted: 1,
+            gap_rounds_used: 1,
+            elapsed_seconds: 0.75,
+          },
+        },
+      });
+    });
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Search budgets & cache' }),
+    ).toBeInTheDocument();
+    const usageCard = await screen.findByRole('article', {
+      name: 'Search provider usage: tavily',
+    });
+    expect(within(usageCard).getByText('Configured')).toBeInTheDocument();
+    expect(within(usageCard).getByText('4')).toBeInTheDocument();
+    expect(within(usageCard).getByText('996')).toBeInTheDocument();
+
+    const modeSelect = screen.getByLabelText('Research mode');
+    await user.selectOptions(modeSelect, 'deep');
+    await user.type(
+      screen.getByLabelText('Research question'),
+      'What is synthetic alpha?',
+    );
+    await user.click(screen.getByRole('button', { name: 'Run research' }));
+    expect(
+      await screen.findByText(/Searching with exa\.\.\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Searching (exa):')).toBeInTheDocument();
+    expect(release).not.toBeNull();
+    await act(async () => {
+      release?.();
+    });
+
+    const answerCard = await screen.findByRole('article', {
+      name: 'Research answer',
+    });
+    expect(api.researchAsk).toHaveBeenCalledWith(
+      { question: 'What is synthetic alpha?', mode: 'deep' },
+      expect.objectContaining({ onEvent: expect.any(Function) }),
+    );
+    expect(answerCard.querySelector('.p6-answer')?.textContent).toBe(
+      '<script>alert("x")</script> Synthetic safe answer S1.',
+    );
+    expect(answerCard.querySelector('.p6-answer .citation-pill')).not.toBeNull();
+    expect(
+      within(answerCard).getAllByRole('link', { name: /Source S1:/ }).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(answerCard.querySelector('script')).toBeNull();
+    expect(within(answerCard).getByText('deep')).toBeInTheDocument();
+    expect(within(answerCard).getByText('Provider: tavily')).toBeInTheDocument();
+    const sourceLinks = within(answerCard).getAllByRole('link', {
+      name: 'Synthetic fetched result',
+    });
+    expect(sourceLinks).toHaveLength(2);
+    expect(sourceLinks[0]).toHaveAttribute(
+      'href',
+      'https://example.invalid/synthetic-article',
+    );
+    expect(
+      within(answerCard).getByText(/Planned queries: synthetic research query/),
+    ).toBeInTheDocument();
+  });
+
+  it('reopens saved research runs as plain text from history', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.getResearchRun.mockResolvedValueOnce({
+      run: {
+        ...fakeResearchRunDetail,
+        answer:
+          '<script>alert("saved")</script> Saved plain-text answer [S1].',
+      },
+    });
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Recent runs' }),
+    ).toBeInTheDocument();
+    const runCard = await screen.findByRole('article', {
+      name: 'Saved research run: Synthetic saved research question?',
+    });
+    expect(within(runCard).getByText('Completed')).toBeInTheDocument();
+
+    await user.click(
+      within(runCard).getByRole('button', { name: 'Open saved run' }),
+    );
+    await waitFor(() =>
+      expect(api.getResearchRun).toHaveBeenCalledWith('run-1'),
+    );
+
+    const answerCard = await screen.findByRole('article', {
+      name: 'Research answer',
+    });
+    expect(answerCard.querySelector('.p6-answer')?.textContent).toBe(
+      '<script>alert("saved")</script> Saved plain-text answer S1.',
+    );
+    expect(answerCard.querySelector('script')).toBeNull();
+    expect(
+      within(answerCard).getByText(/Planned queries: synthetic saved query/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Reopened saved research run/)).toBeInTheDocument();
+  });
+
+  it('shows safe failure details when reopening a failed saved run', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.listResearchRuns.mockResolvedValueOnce({
+      runs: [
+        {
+          ...fakeResearchRunSummary,
+          id: 'run-failed',
+          question: 'Failed synthetic question?',
+          status: 'failed',
+          error_code: 'provider_auth_failed',
+          error_message: 'The provider authentication failed.',
+          source_count: 0,
+          citation_count: 0,
+        },
+      ],
+      total: 1,
+    });
+    api.getResearchRun.mockResolvedValueOnce({
+      run: {
+        ...fakeResearchRunDetail,
+        id: 'run-failed',
+        question: 'Failed synthetic question?',
+        status: 'failed',
+        answer: '',
+        plan: {},
+        queries: [],
+        sources: [],
+        citations: [],
+        invalid_citations: [],
+        warnings: [],
+        grounding: {},
+        attribution: {},
+        usage: {},
+        error_code: 'provider_auth_failed',
+        error_message: 'The provider authentication failed.',
+        source_count: 0,
+        citation_count: 0,
+      },
+    });
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    const runCard = await screen.findByRole('article', {
+      name: 'Saved research run: Failed synthetic question?',
+    });
+    expect(within(runCard).getByText('Failed')).toBeInTheDocument();
+    expect(
+      within(runCard).getByText('The provider authentication failed.'),
+    ).toBeInTheDocument();
+    await user.click(
+      within(runCard).getByRole('button', { name: 'Open saved run' }),
+    );
+    expect(
+      await screen.findByText(
+        /Saved research run failed: The provider authentication failed\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('article', { name: 'Research answer' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows a clear research ask error when no search provider is configured', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    const message =
+      'No search provider configured: add ATHENA_TAVILY_API_KEY; the Groq key is only for the language model.';
+    api.researchAsk.mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: 'search_not_configured',
+        message,
+      }),
+    );
+    render(<App api={api} />);
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    await user.type(
+      screen.getByLabelText('Research question'),
+      'What is synthetic alpha?',
+    );
+    await user.click(screen.getByRole('button', { name: 'Run research' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('article', { name: 'Research answer' }),
     ).not.toBeInTheDocument();
   });
 });

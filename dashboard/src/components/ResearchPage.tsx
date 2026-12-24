@@ -1,16 +1,26 @@
 import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import type {
+  ResearchAskInput,
+  ResearchAskProgressEvent,
+  ResearchAskResponse,
+  ResearchMode,
+  ResearchRunDetail,
+  ResearchRunStatus,
+  ResearchRunSummary,
   ResearchSearchInput,
   ResearchSearchResponse,
   ResearchSource,
   ResearchSourceStatus,
   ResearchStatusResponse,
   ResearchSynthesisResponse,
+  SearchUsageResponse,
 } from '../api/types';
 import type { LoadStatus } from '../hooks/useAthenaApp';
 import { fullTimestamp } from '../lib/time';
+import { CitationPill, CitationText } from './CitationPill';
 import { InlineEmpty, InlineError, NoticeBanner } from './Feedback';
+import { SourceList } from './SourceList';
 import {
   AlertIcon,
   CloseIcon,
@@ -36,8 +46,58 @@ const SOURCE_FILTER_OPTIONS: Array<{
   { value: 'failed', label: 'Failed' },
 ];
 
+const RESEARCH_MODE_OPTIONS: Array<{
+  value: ResearchMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'quick',
+    label: 'Quick',
+    description: 'One search, up to 3 pages, no planner.',
+  },
+  {
+    value: 'standard',
+    label: 'Standard',
+    description: 'Up to 4 searches, 4 pages and one gap-check round.',
+  },
+  {
+    value: 'deep',
+    label: 'Deep',
+    description: 'Up to 8 searches, 8 pages and two gap-check rounds.',
+  },
+];
+
+const PROGRESS_STAGE_LABELS: Record<
+  ResearchAskProgressEvent['stage'],
+  string
+> = {
+  planning: 'Planning',
+  searching: 'Searching',
+  reading: 'Reading',
+  checking_gaps: 'Checking gaps',
+  writing: 'Writing',
+};
+
+const RUN_STATUS_LABELS: Record<ResearchRunStatus, string> = {
+  running: 'Running',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
 function sourceStatusBadge(status: ResearchSourceStatus): string {
   if (status === 'fetched') {
+    return 'badge badge--ok';
+  }
+  if (status === 'failed') {
+    return 'badge badge--danger';
+  }
+  return 'badge badge--warning';
+}
+
+function runStatusBadge(status: ResearchRunStatus): string {
+  if (status === 'completed') {
     return 'badge badge--ok';
   }
   if (status === 'failed') {
@@ -79,6 +139,27 @@ interface ResearchPageProps {
   selectedSourceIds: string[];
   synthesis: ResearchSynthesisResponse | null;
   isSynthesizing: boolean;
+  mode: ResearchMode;
+  askResult: ResearchAskResponse | null;
+  askProgress: ResearchAskProgressEvent | null;
+  askError: string | null;
+  isAsking: boolean;
+  runs: ResearchRunSummary[];
+  runsTotal: number;
+  runsStatus: LoadStatus;
+  runsError: string | null;
+  openedRun: ResearchRunDetail | null;
+  openingRunId: string | null;
+  onRefreshRuns: () => void;
+  onOpenRun: (runId: string) => Promise<void> | void;
+  searchUsage: SearchUsageResponse | null;
+  searchUsageStatus: LoadStatus;
+  searchUsageError: string | null;
+  onModeChange: (mode: ResearchMode) => void;
+  onClearAskError: () => void;
+  onAsk: (input: ResearchAskInput) => Promise<unknown>;
+  onCancelAsk: () => void;
+  onRefreshUsage: () => void;
   onFilterChange: (status: ResearchSourceStatus | '') => void;
   onClearActionError: () => void;
   onRefreshStatus: () => void;
@@ -110,6 +191,27 @@ export function ResearchPage({
   selectedSourceIds,
   synthesis,
   isSynthesizing,
+  mode,
+  askResult,
+  askProgress,
+  askError,
+  isAsking,
+  runs,
+  runsTotal,
+  runsStatus,
+  runsError,
+  openedRun,
+  openingRunId,
+  onRefreshRuns,
+  onOpenRun,
+  searchUsage,
+  searchUsageStatus,
+  searchUsageError,
+  onModeChange,
+  onClearAskError,
+  onAsk,
+  onCancelAsk,
+  onRefreshUsage,
   onFilterChange,
   onClearActionError,
   onRefreshStatus,
@@ -125,12 +227,27 @@ export function ResearchPage({
   const maxResultsId = useId();
   const urlId = useId();
   const questionId = useId();
+  const askId = useId();
+  const askModeId = useId();
   const [query, setQuery] = useState('');
   const [maxResults, setMaxResults] = useState('5');
   const [url, setUrl] = useState('');
   const [urlError, setUrlError] = useState<string | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [question, setQuestion] = useState('');
+  const [askQuestion, setAskQuestion] = useState('');
+  const [askInputError, setAskInputError] = useState<string | null>(null);
+
+  const handleAsk = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const cleaned = askQuestion.trim();
+    if (!cleaned) {
+      setAskInputError('Enter a research question first.');
+      return;
+    }
+    setAskInputError(null);
+    await onAsk({ question: cleaned, mode });
+  };
 
   const handleSearch = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -294,6 +411,526 @@ export function ResearchPage({
                   icon={<ShieldIcon size={18} />}
                 />
               )}
+            </div>
+          )}
+        </section>
+
+        <section className="intel-section" aria-labelledby="ask-heading">
+          <header className="intel-section-head">
+            <h2 id="ask-heading">Ask research</h2>
+            <p>
+              Run a bounded multi-step research pipeline: plan queries, search
+              configured providers, read public pages, check gaps, and write a
+              cited answer. Progress updates stream live.
+            </p>
+          </header>
+          <form
+            className="memory-form"
+            onSubmit={(event) => void handleAsk(event)}
+          >
+            <label className="memory-field" htmlFor={askId}>
+              <span>Research question</span>
+              <textarea
+                id={askId}
+                className="memory-textarea"
+                value={askQuestion}
+                rows={3}
+                maxLength={2000}
+                placeholder="Synthetic example: how do focus techniques affect study sessions?"
+                onChange={(event) => setAskQuestion(event.target.value)}
+                disabled={isAsking}
+              />
+            </label>
+            <label className="memory-field" htmlFor={askModeId}>
+              <span>Research mode</span>
+              <select
+                id={askModeId}
+                className="intel-select"
+                value={mode}
+                onChange={(event) =>
+                  onModeChange(event.target.value as ResearchMode)
+                }
+                disabled={isAsking}
+              >
+                {RESEARCH_MODE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label} — {option.description}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="memory-form-hint">
+              External page text is untrusted and is never written to long-term
+              memory. Answers use [S#] citation markers tied to fetched sources.
+            </p>
+            <div className="memory-form-actions">
+              <button
+                type="submit"
+                className="button button--small button--primary"
+                disabled={isAsking}
+              >
+                {isAsking ? 'Researching…' : 'Run research'}
+              </button>
+              {isAsking && (
+                <button
+                  type="button"
+                  className="button button--small"
+                  onClick={onCancelAsk}
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            {askInputError && (
+              <p className="memory-form-error" role="alert">
+                {askInputError}
+              </p>
+            )}
+          </form>
+
+          {askError && (
+            <div className="intel-action-error" role="alert">
+              <AlertIcon size={17} />
+              <p>{askError}</p>
+              <button
+                type="button"
+                className="icon-button icon-button--small"
+                onClick={onClearAskError}
+                aria-label="Dismiss research answer error"
+              >
+                <CloseIcon size={15} />
+              </button>
+            </div>
+          )}
+
+          {isAsking && (
+            <div className="p6-inline-note" role="status" aria-live="polite">
+              {askProgress ? (
+                <>
+                  <strong>
+                    {PROGRESS_STAGE_LABELS[askProgress.stage]}
+                    {askProgress.provider
+                      ? ` (${askProgress.provider})`
+                      : ''}
+                    :
+                  </strong>{' '}
+                  {askProgress.message}
+                </>
+              ) : (
+                'Starting research…'
+              )}
+            </div>
+          )}
+
+          {openedRun && (
+            <div className="p6-inline-note" role="status">
+              {openedRun.status === 'completed'
+                ? openedRun.created_at
+                  ? `Reopened saved research run from ${fullTimestamp(
+                      openedRun.created_at,
+                    )}.`
+                  : 'Reopened saved research run.'
+                : openedRun.status === 'failed'
+                  ? `Saved research run failed${
+                      openedRun.error_message
+                        ? `: ${openedRun.error_message}`
+                        : '.'
+                    }`
+                  : openedRun.status === 'cancelled'
+                    ? 'Saved research run was cancelled before an answer was written.'
+                    : 'Saved research run did not finish and has no answer.'}
+            </div>
+          )}
+
+          {askResult && (
+            <article className="p6-card" aria-label="Research answer">
+              <header className="p6-card-head">
+                <div>
+                  <p className="eyebrow">Research answer</p>
+                  <h3>{askResult.question}</h3>
+                </div>
+                <div className="badge-row">
+                  <span className="badge">{askResult.mode}</span>
+                  <span className="badge badge--ok">Fetched sources only</span>
+                  <span className="badge">Untrusted content isolated</span>
+                </div>
+              </header>
+              <div className="p6-text-block">
+                <h4>Answer</h4>
+                <p className="p6-answer">
+                  <CitationText text={askResult.answer} citations={askResult.citations} />
+                </p>
+              </div>
+              <div className="p6-text-block">
+                <h4>Citations</h4>
+                {askResult.citations.length === 0 ? (
+                  <p className="memory-form-hint">
+                    No valid source citations were returned.
+                  </p>
+                ) : (
+                  <ul className="p6-citation-list">
+                    {askResult.citations.map((citation) => (
+                      <li key={citation.marker}>
+                        <CitationPill
+                          marker={citation.marker}
+                          url={citation.url}
+                          title={citation.title || citation.url}
+                          domain={citation.domain}
+                        />
+                        <a
+                          className="p6-source-link"
+                          href={citation.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <ExternalLinkIcon size={13} />
+                          <span>{citation.title || citation.url}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              {askResult.invalid_citations.length > 0 && (
+                <div className="memory-confirm" role="alert">
+                  <AlertIcon size={18} />
+                  <div>
+                    <h3>Invalid citations detected</h3>
+                    <p>
+                      Unsupported citation markers:{' '}
+                      {askResult.invalid_citations.join(', ')}. Treat the
+                      answer with caution.
+                    </p>
+                  </div>
+                </div>
+              )}
+              {askResult.warnings.length > 0 && (
+                <div className="p6-mini-list">
+                  <strong>Warnings</strong>
+                  <ul>
+                    {askResult.warnings.map((warning, index) => (
+                      <li key={`${warning}-${index}`}>{warning}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="p6-text-block">
+                <h4>Sources</h4>
+                {askResult.sources.length === 0 ? (
+                  <p className="memory-form-hint">No sources were returned.</p>
+                ) : (
+                  <div className="p6-list">
+                    {askResult.sources.map((source) => (
+                      <article
+                        key={source.id}
+                        className="p6-card"
+                        aria-label={`Research source: ${
+                          source.title || source.url
+                        }`}
+                      >
+                        <div className="p6-card-head">
+                          <div>
+                            <SourceLink source={source} />
+                            <p className="p6-card-meta">
+                              {source.domain}
+                              {source.published_date
+                                ? ` · ${source.published_date}`
+                                : ''}
+                            </p>
+                          </div>
+                          <div className="badge-row">
+                            <span className="badge">
+                              Provider: {source.provider || 'unknown'}
+                            </span>
+                            <span className={sourceStatusBadge(source.status)}>
+                              {SOURCE_STATUS_LABELS[source.status]}
+                            </span>
+                          </div>
+                        </div>
+                        {source.snippet && (
+                          <p className="p6-card-copy">{source.snippet}</p>
+                        )}
+                        {source.status === 'unverified' && (
+                          <p className="memory-form-hint">
+                            Snippet only — this page was not fetched.
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <dl className="p6-facts">
+                <div>
+                  <dt>Searches used</dt>
+                  <dd>{askResult.grounding.searches_used ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Pages attempted</dt>
+                  <dd>{askResult.grounding.pages_attempted ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Gap rounds</dt>
+                  <dd>{askResult.grounding.gap_rounds_used ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Elapsed (s)</dt>
+                  <dd>{askResult.grounding.elapsed_seconds ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Model key</dt>
+                  <dd>{askResult.attribution.model_key ?? 'Not reported'}</dd>
+                </div>
+                <div>
+                  <dt>Fallback used</dt>
+                  <dd>{askResult.attribution.fallback_used ? 'Yes' : 'No'}</dd>
+                </div>
+              </dl>
+              {askResult.plan.queries.length > 0 && (
+                <p className="p6-inline-note">
+                  Planned queries:{' '}
+                  {askResult.plan.queries.join(' · ')}{' '}
+                  {askResult.plan.recency ? '(recency requested)' : ''}
+                </p>
+              )}
+            </article>
+          )}
+        </section>
+
+        <section className="intel-section" aria-labelledby="runs-heading">
+          <header className="intel-section-head">
+            <h2 id="runs-heading">Recent runs</h2>
+            <p>
+              Saved research runs are listed newest first. Open a saved run to
+              read its plain-text answer, citations, sources and grounding
+              without re-running any searches.
+            </p>
+          </header>
+          <div className="p6-toolbar">
+            <p className="memory-form-hint">
+              {runsTotal} saved {runsTotal === 1 ? 'run' : 'runs'}
+            </p>
+            <button
+              type="button"
+              className="button button--small"
+              onClick={onRefreshRuns}
+            >
+              <RefreshIcon size={14} />
+              Refresh runs
+            </button>
+          </div>
+
+          {runsStatus === 'loading' && runs.length === 0 && (
+            <div
+              className="intelligence-loading"
+              role="status"
+              aria-label="Loading research runs"
+            >
+              <span className="skeleton intelligence-skeleton" />
+              <span className="skeleton intelligence-skeleton intelligence-skeleton--short" />
+            </div>
+          )}
+
+          {runsStatus === 'error' && runs.length === 0 && (
+            <InlineError
+              title="Could not load research runs"
+              message={runsError ?? 'Try again in a moment.'}
+              onRetry={onRefreshRuns}
+            />
+          )}
+
+          {runsStatus === 'error' && runs.length > 0 && runsError && (
+            <NoticeBanner
+              tone="warning"
+              title="Could not refresh research runs"
+              message={runsError}
+              actionLabel="Retry"
+              onAction={onRefreshRuns}
+            />
+          )}
+
+          {runsStatus === 'ready' && runs.length === 0 && (
+            <InlineEmpty
+              icon={<ResearchIcon size={20} />}
+              title="No saved research runs"
+              description="Run a research question to save its answer, sources and grounding locally."
+            />
+          )}
+
+          {runs.length > 0 && (
+            <div className="p6-list">
+              {runs.map((run) => (
+                <article
+                  key={run.id}
+                  className={`p6-card ${
+                    openedRun?.id === run.id ? 'is-active' : ''
+                  }`}
+                  aria-label={`Saved research run: ${run.question}`}
+                >
+                  <div className="p6-card-head">
+                    <div>
+                      <p className="p6-card-meta">
+                        {run.mode}
+                        {run.created_at
+                          ? ` · ${fullTimestamp(run.created_at)}`
+                          : ''}
+                        {run.provider ? ` · ${run.provider}` : ''}
+                      </p>
+                      <h3>{run.question}</h3>
+                      <p className="p6-card-meta">
+                        {run.source_count}{' '}
+                        {run.source_count === 1 ? 'source' : 'sources'} ·{' '}
+                        {run.citation_count}{' '}
+                        {run.citation_count === 1 ? 'citation' : 'citations'}
+                      </p>
+                    </div>
+                    <span className={runStatusBadge(run.status)}>
+                      {RUN_STATUS_LABELS[run.status]}
+                    </span>
+                  </div>
+                  {run.error_message && (
+                    <p className="p6-card-copy">{run.error_message}</p>
+                  )}
+                  <div className="p6-card-actions">
+                    <button
+                      type="button"
+                      className="button button--small"
+                      disabled={openingRunId !== null}
+                      onClick={() => void onOpenRun(run.id)}
+                    >
+                      {openingRunId === run.id
+                        ? 'Opening…'
+                        : 'Open saved run'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="intel-section" aria-labelledby="usage-heading">
+          <header className="intel-section-head">
+            <h2 id="usage-heading">Search budgets &amp; cache</h2>
+            <p>
+              Provider quota counters, cache statistics, and circuit breaker
+              state are shown locally without exposing credentials.
+            </p>
+            <button
+              type="button"
+              className="button button--small"
+              onClick={onRefreshUsage}
+            >
+              <RefreshIcon size={14} />
+              Refresh usage
+            </button>
+          </header>
+          {searchUsageStatus === 'loading' && !searchUsage && (
+            <p className="p6-inline-note" role="status">
+              Loading search usage…
+            </p>
+          )}
+          {searchUsageStatus === 'error' && !searchUsage && (
+            <InlineError
+              title="Could not load search usage"
+              message={searchUsageError ?? 'Try again in a moment.'}
+              onRetry={onRefreshUsage}
+            />
+          )}
+          {searchUsage && (
+            <div className="p6-card">
+              <dl className="p6-stats">
+                <div>
+                  <dt>Configured</dt>
+                  <dd>{searchUsage.configured ? 'Yes' : 'No'}</dd>
+                </div>
+                <div>
+                  <dt>Cache entries</dt>
+                  <dd>{searchUsage.cache.entries}</dd>
+                </div>
+                <div>
+                  <dt>Cache hits</dt>
+                  <dd>{searchUsage.cache.hits}</dd>
+                </div>
+                <div>
+                  <dt>Cache chars</dt>
+                  <dd>{searchUsage.cache.size_chars}</dd>
+                </div>
+              </dl>
+              {searchUsage.last_error && (
+                <p className="p6-inline-note">
+                  Last provider error: {searchUsage.last_error.provider} (
+                  {searchUsage.last_error.code})
+                </p>
+              )}
+              <div className="p6-list">
+                {searchUsage.providers.map((provider) => (
+                  <article
+                    key={provider.name}
+                    className="p6-card"
+                    aria-label={`Search provider usage: ${provider.name}`}
+                  >
+                    <div className="p6-card-head">
+                      <div>
+                        <h3>{provider.name}</h3>
+                      </div>
+                      <div className="badge-row">
+                        <span
+                          className={`badge ${
+                            provider.configured
+                              ? 'badge--ok'
+                              : 'badge--warning'
+                          }`}
+                        >
+                          {provider.configured ? 'Configured' : 'Not configured'}
+                        </span>
+                        {provider.soft_limit_reached && (
+                          <span className="badge badge--warning">
+                            Soft limit reached
+                          </span>
+                        )}
+                        {provider.circuit.open && (
+                          <span className="badge badge--danger">
+                            Circuit open
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <dl className="p6-facts">
+                      <div>
+                        <dt>Used today</dt>
+                        <dd>{provider.used_day}</dd>
+                      </div>
+                      <div>
+                        <dt>Used this month</dt>
+                        <dd>{provider.used_month}</dd>
+                      </div>
+                      <div>
+                        <dt>Monthly budget</dt>
+                        <dd>
+                          {provider.budget_monthly ?? 'Uncapped'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Remaining</dt>
+                        <dd>
+                          {provider.remaining_month ?? 'Uncapped'}
+                        </dd>
+                      </div>
+                    </dl>
+                    {provider.circuit.last_error_code && (
+                      <p className="memory-form-hint">
+                        Last error: {provider.circuit.last_error_code}
+                        {provider.circuit.open_until
+                          ? ` · cooldown until ${fullTimestamp(
+                              provider.circuit.open_until,
+                            )}`
+                          : ''}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
             </div>
           )}
         </section>
@@ -806,14 +1443,21 @@ export function ResearchPage({
               </header>
               <div className="p6-text-block">
                 <h4>Answer</h4>
-                <p className="p6-answer">{synthesis.answer}</p>
+                <p className="p6-answer">
+                  <CitationText text={synthesis.answer} citations={synthesis.citations} />
+                </p>
               </div>
               <div className="p6-text-block">
                 <h4>Citations</h4>
                 <ul className="p6-citation-list">
                   {synthesis.citations.map((citation) => (
                     <li key={citation.marker}>
-                      <span className="badge">{citation.marker}</span>{' '}
+                      <CitationPill
+                        marker={citation.marker}
+                        url={citation.url}
+                        title={citation.title || citation.url}
+                        domain={citation.domain}
+                      />
                       <a
                         className="p6-source-link"
                         href={citation.url}
@@ -827,6 +1471,19 @@ export function ResearchPage({
                   ))}
                 </ul>
               </div>
+              {synthesis.sources.length > 0 && (
+                <div className="p6-text-block">
+                  <h4>Sources used</h4>
+                  <SourceList
+                    sources={synthesis.sources.map((source) => ({
+                      id: source.id,
+                      url: source.url,
+                      title: source.title || source.url,
+                      domain: source.domain,
+                    }))}
+                  />
+                </div>
+              )}
               {synthesis.invalid_citations.length > 0 && (
                 <div className="memory-confirm" role="alert">
                   <AlertIcon size={18} />

@@ -8,6 +8,7 @@ import {
   FilesIcon,
   GoogleIcon,
   HomeIcon,
+  InfoIcon,
   MemoryIcon,
   MoonIcon,
   PlusIcon,
@@ -29,6 +30,7 @@ interface CommandPaletteProps {
   onSelectConversation: (conversationId: string) => void;
   onNewConversation: () => void;
   onSetTheme: (theme: Theme) => void;
+  onOpenStyleguide?: () => void;
 }
 
 interface CommandItem {
@@ -68,6 +70,7 @@ export function CommandPalette({
   onSelectConversation,
   onNewConversation,
   onSetTheme,
+  onOpenStyleguide,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -125,6 +128,20 @@ export function CommandPalette({
         },
       });
     }
+    if (onOpenStyleguide && matches('Styleguide', 'Design system', 'design tokens components ui')) {
+      list.push({
+        id: 'page:styleguide',
+        group: 'Pages',
+        label: 'Styleguide',
+        hint: 'Design system (dev / demo)',
+        keywords: 'design tokens components ui',
+        icon: <InfoIcon size={16} />,
+        run: () => {
+          onOpenStyleguide();
+          onClose();
+        },
+      });
+    }
     const themes: Array<{ value: Theme; label: string; hint: string; icon: ReactNode }> = [
       { value: 'dark', label: 'Theme: Dark', hint: 'Calm midnight', icon: <MoonIcon size={16} /> },
       { value: 'light', label: 'Theme: Light', hint: 'Warm paper', icon: <SunIcon size={16} /> },
@@ -171,6 +188,7 @@ export function CommandPalette({
     onSelectConversation,
     onNewConversation,
     onSetTheme,
+    onOpenStyleguide,
     onClose,
   ]);
 

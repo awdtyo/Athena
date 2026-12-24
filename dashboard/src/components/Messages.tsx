@@ -1,50 +1,16 @@
 import type { Message } from '../api/types';
 import { formatRouteMode, formatTaskCategory } from '../lib/routing';
 import { formatMessageTimestamp, fullTimestamp } from '../lib/time';
+import { ActivityChipList } from './ActivityChip';
 import { BrandMark } from './Icons';
 import { Markdown } from './Markdown';
+import { SourceList } from './SourceList';
 
 function providerModelLabel(message: Message): string | null {
   if (message.provider_id && message.model_id) {
     return `${message.provider_id} / ${message.model_id}`;
   }
   return message.model_key ?? message.provider_id ?? message.model_id ?? null;
-}
-
-function safeSourceUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url);
-}
-
-function googleActivityLabel(toolName: string): string {
-  if (toolName.startsWith("google_gmail_search")) return "Searching Gmail";
-  if (toolName.startsWith("google_gmail_read")) return "Reading Gmail";
-  if (toolName.startsWith("google_calendar_find_conflicts")) {
-    return "Checking Calendar conflicts";
-  }
-  if (toolName.startsWith("google_calendar_")) return "Checking Calendar";
-  if (toolName.startsWith("google_classroom_")) return "Checking Classroom";
-  if (toolName.startsWith("google_drive_search")) return "Searching Drive";
-  if (toolName.startsWith("google_drive_read")) return "Reading Drive files";
-  if (toolName.startsWith("google_drive_")) return "Checking Drive";
-  if (toolName.startsWith("google_tasks_")) return "Checking Google Tasks";
-  return "Using Google";
-}
-
-function toolStatusLabel(status: string): string {
-  switch (status) {
-    case 'pending_approval':
-      return 'awaiting approval';
-    case 'running':
-      return 'running';
-    case 'completed':
-      return 'done';
-    case 'rejected':
-      return 'rejected';
-    case 'executed':
-      return 'executed';
-    default:
-      return status;
-  }
 }
 
 function MessageItem({ message }: { message: Message }) {
@@ -145,51 +111,11 @@ function MessageItem({ message }: { message: Message }) {
         )}
 
         {message.tool_calls && message.tool_calls.length > 0 && (
-          <ul className="tool-activity" aria-label="Tool activity">
-            {message.tool_calls.map((call) => (
-              <li
-                key={call.id}
-                className={`tool-activity-chip tool-activity-chip--${call.status}`}
-                title={call.tool_name}
-              >
-                <span className="tool-activity-name">
-                  {call.tool_name.startsWith("google_")
-                    ? call.label ?? googleActivityLabel(call.tool_name)
-                    : call.tool_name}
-                </span>
-                <span className="tool-activity-status">{toolStatusLabel(call.status)}</span>
-                {call.summary && (
-                  <span className="tool-activity-summary">{call.summary}</span>
-                )}
-                {call.error_code && (
-                  <span className="tool-activity-error">{call.error_code}</span>
-                )}
-              </li>
-            ))}
-          </ul>
+          <ActivityChipList calls={message.tool_calls} />
         )}
 
         {message.sources && message.sources.length > 0 && (
-          <div className="message-sources" aria-label="Sources">
-            <span className="message-sources-label">Sources</span>
-            <ul>
-              {message.sources.map((source) => (
-                <li key={source.id}>
-                  {safeSourceUrl(source.url) ? (
-                    <a
-                      href={source.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {source.title || source.url}
-                    </a>
-                  ) : (
-                    <span>{source.title || source.url}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
+          <SourceList sources={message.sources} />
         )}
 
         {isError && message.notice && (
