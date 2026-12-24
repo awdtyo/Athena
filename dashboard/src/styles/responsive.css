@@ -293,4 +293,118 @@
   }
 }
 
+
+
+/* ---------- Mobile navigation and touch targets ---------- */
+
+@media (max-width: 899px) {
+  .mobile-tabbar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    flex-shrink: 0;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--color-border);
+    background: var(--color-sidebar);
+    z-index: 20;
+  }
+
+  .mobile-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 52px;
+    padding: 4px 4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-subtle);
+    font-size: 11px;
+    font-weight: 550;
+    letter-spacing: 0.01em;
+    transition: color var(--transition-fast), background var(--transition-fast);
+  }
+
+  .mobile-tab.is-active {
+    background: var(--color-surface-hover);
+    color: var(--color-accent-ink);
+  }
+
+  .mobile-tab-icon {
+    display: inline-flex;
+  }
+
+  .icon-button,
+  .topbar-search {
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+  }
+
+  .sidebar-nav-item,
+  .conversation-item,
+  .new-chat-button,
+  .sidebar-palette-trigger,
+  .logout-button,
+  .button,
+  .starter-chip,
+  .send-button,
+  .stop-button,
+  .voice-mic-button,
+  .voice-cancel-button,
+  .password-toggle {
+    min-height: var(--touch-target);
+  }
+
+  .topbar {
+    padding: 10px 16px 8px;
+  }
+
+  .command-overlay {
+    padding: 12px 10px;
+  }
+
+  .command-list {
+    max-height: 60dvh;
+  }
+
+  .workspace {
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .chat-view {
+    min-height: 0;
+  }
+
+  .composer-dock {
+    padding-bottom: 10px;
+  }
+}
+
+
+@media (max-width: 600px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'main meta';
+    gap: 10px;
+    padding: 10px 14px 8px;
+  }
+
+  .topbar-meta {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .topbar-meta .provider-badge,
+  .topbar-meta .routing-badge {
+    display: none;
+  }
+
+  .topbar-actions {
+    padding-left: 0;
+    border-left: 0;
+    gap: 4px;
+  }
+}
 }

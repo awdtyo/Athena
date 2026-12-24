@@ -6,7 +6,7 @@ import type {
 } from '../api/types';
 import type { ConnectionStatus } from '../hooks/useAthenaApp';
 import type { ResolvedTheme } from '../hooks/useTheme';
-import { MenuIcon } from './Icons';
+import { MenuIcon, SearchIcon } from './Icons';
 import {
   ProviderBadge,
   RoutingBadge,
@@ -27,6 +27,7 @@ interface TopbarProps {
   sidebarOpen: boolean;
   theme: ResolvedTheme;
   onOpenSidebar: () => void;
+  onOpenPalette: () => void;
   onToggleTheme: () => void;
 }
 
@@ -43,6 +44,7 @@ export function Topbar({
   sidebarOpen,
   theme,
   onOpenSidebar,
+  onOpenPalette,
   onToggleTheme,
 }: TopbarProps) {
   return (
@@ -80,6 +82,15 @@ export function Topbar({
         />
         <ProviderBadge mode={mode} status={connectionStatus} readiness={readiness} />
         <div className="topbar-actions">
+          <button
+            type="button"
+            className="icon-button topbar-search"
+            onClick={onOpenPalette}
+            aria-label="Open command palette"
+            title="Command palette (Ctrl K)"
+          >
+            <SearchIcon size={17} />
+          </button>
           <StatusPill status={connectionStatus} mode={mode} />
           <ThemeToggle theme={theme} onToggle={onToggleTheme} />
         </div>

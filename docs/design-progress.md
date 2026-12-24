@@ -30,7 +30,7 @@ Goal: calm, composed butler-assistant dashboard (dark by default, matching light
 | Phase | Status | Notes | Remaining issues |
 | --- | --- | --- | --- |
 | 1 — Foundation | done | Rebuilt tokens (dark default, light, auto; 4 surfaces, spacing/type/motion scales, AA palette); self-hosted Inter/Newsreader/JetBrains Mono Latin variable woff2 with preload; split app.css into base/components/shell/landing/chat/pages/responsive/utilities under @layer; standardized Icons to 24 grid/1.6 stroke. Tests 150, typecheck/lint/build pass; screenshots reviewed in both themes and viewports. | Build chunk warning still present (addressed phase 7). Light theme now actually light. |
-| 2 — Shell & navigation | pending | | |
+| 2 — Shell & navigation | done | Command palette (Ctrl/Cmd+K; fuzzy-ish substring search over pages, actions, themes, loaded conversations; ArrowUp/Down/Home/End/Enter/Escape/Tab trap; combobox/listbox ARIA), Sidebar "Jump to…" trigger + shortcut hint, Topbar search button; mobile tab bar (Chat/Tasks/Research/More) with focus-trapped More sheet (Files, Google, Memory, Intelligence, System), safe-area padding, dvh shell, 44px touch targets; compact mobile topbar hides provider/routing badges under 600px. Added `src/shell.test.tsx` (5 tests: palette keyboard/theme/search/trap, theme switching, mobile nav, lazy mock loading). 155 tests pass, typecheck/lint/build clean. Screenshots reviewed in `.screenshots/phase2/`. | Chunk warning remains (index 584 kB; phase 7). |
 | 3 — Chat | pending | | |
 | 4 — Evidence & action cards | pending | | |
 | 5 — Today home | pending | | |

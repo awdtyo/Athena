@@ -16,6 +16,7 @@ import {
   LogOutIcon,
   MemoryIcon,
   PlusIcon,
+  SearchIcon,
   ResearchIcon,
   SparkIcon,
   SystemIcon,
@@ -47,6 +48,7 @@ interface SidebarProps {
   onRetry: () => void;
   onClose: () => void;
   onLogout: () => void;
+  onOpenPalette: () => void;
 }
 
 function ConversationSkeleton() {
@@ -127,6 +129,7 @@ export function Sidebar({
   onRetry,
   onClose,
   onLogout,
+  onOpenPalette,
 }: SidebarProps) {
   const asideRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -239,6 +242,17 @@ export function Sidebar({
       <button type="button" className="new-chat-button" onClick={onNew}>
         <PlusIcon size={17} />
         <span>New conversation</span>
+      </button>
+
+      <button
+        type="button"
+        className="sidebar-palette-trigger"
+        onClick={onOpenPalette}
+        aria-label="Open command palette (Ctrl or Command plus K)"
+      >
+        <SearchIcon size={15} />
+        <span>Jump to…</span>
+        <kbd className="shortcut-hint">Ctrl K</kbd>
       </button>
 
       <div className="sidebar-section-head">

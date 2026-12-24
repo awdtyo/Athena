@@ -1,6 +1,8 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { AthenaApi } from './api/types';
 import { ChatLanding } from './components/ChatLanding';
+import { CommandPalette } from './components/CommandPalette';
+import { MobileTabBar } from './components/MobileTabBar';
 import { ChatView } from './components/ChatView';
 import {
   AccessDeniedView,
@@ -59,11 +61,23 @@ interface AppProps {
 
 export function App({ api, apiBaseUrl }: AppProps) {
   const app = useAthenaApp(api);
-  const { resolvedTheme, toggleTheme } = useTheme();
+  const { theme: themePreference, resolvedTheme, setTheme, toggleTheme } = useTheme();
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const apiOriginWarning =
     apiBaseUrl && typeof window !== 'undefined'
       ? getApiOriginWarning(apiBaseUrl, window.location.origin)
       : null;
+
+  useEffect(() => {
+    const handlePaletteKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', handlePaletteKey);
+    return () => window.removeEventListener('keydown', handlePaletteKey);
+  }, []);
 
   useEffect(() => {
     if (!app.sidebarOpen) {
@@ -224,6 +238,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onLogout={() => {
           void app.logout();
         }}
+        onOpenPalette={() => setPaletteOpen(true)}
       />
       <button
         type="button"
@@ -248,6 +263,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
           sidebarOpen={app.sidebarOpen}
           theme={resolvedTheme}
           onOpenSidebar={app.openSidebar}
+          onOpenPalette={() => setPaletteOpen(true)}
           onToggleTheme={toggleTheme}
         />
 
@@ -644,10 +660,63 @@ export function App({ api, apiBaseUrl }: AppProps) {
           </Suspense>
         </main>
 
+        <MobileTabBar
+          activeView={app.activeView}
+          onShowChat={app.showChat}
+          onShowTasks={app.showTasks}
+          onShowResearch={app.showResearch}
+          onShowFiles={app.showFiles}
+          onShowGoogle={app.showGoogle}
+          onShowMemory={app.showMemory}
+          onShowIntelligence={app.showIntelligence}
+          onShowSystem={app.showSystem}
+        />
+
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {app.announcement}
         </div>
       </div>
+
+      {paletteOpen && (
+      <CommandPalette
+        open
+        onClose={() => setPaletteOpen(false)}
+        activeView={app.activeView}
+        conversations={app.conversations}
+        theme={themePreference}
+        onNavigate={(view) => {
+          switch (view) {
+            case 'chat':
+              app.showChat();
+              break;
+            case 'tasks':
+              app.showTasks();
+              break;
+            case 'research':
+              app.showResearch();
+              break;
+            case 'files':
+              app.showFiles();
+              break;
+            case 'google':
+              app.showGoogle();
+              break;
+            case 'memory':
+              app.showMemory();
+              break;
+            case 'intelligence':
+              app.showIntelligence();
+              break;
+            case 'system':
+              app.showSystem();
+              break;
+          }
+        }}
+        onSelectConversation={app.selectConversation}
+        onNewConversation={app.startNewConversation}
+        onSetTheme={setTheme}
+      />
+      )}
     </div>
   );
 }

@@ -20,3 +20,12 @@ Short rationale for choices made during the premium UI pass. Newest phases are a
 - Four surface levels per theme plus sidebar base; borders are 1px low-opacity; cards get a 1px subtle top highlight via inset box-shadow.
 - CSS split into `dashboard/src/styles/`: `tokens.css`, `base.css`, `components.css`, `shell.css`, `pages.css`, `chat.css`, `utilities.css`, `styleguide.css`, with cascade layers declared in `main.tsx` (`@layer tokens, base, components, pages, utilities;`) so layer order is explicit and imports stay order-independent.
 - Icons standardised on a 24x24 grid, 1.6 stroke width, round caps/joins, 18px default; brand mark keeps its own 48 grid.
+
+## Phase 2 — Shell & navigation
+
+- One command surface replaces extra navigation chrome: `Ctrl/Cmd+K` (and the sidebar "Jump to…" affordance / topbar search button) opens a palette that searches pages, actions, theme choices and already-loaded conversations. No new API calls are made from the palette.
+- Keyboard model matches ARIA combobox/listbox: focus stays on the input, ArrowUp/Down wrap, Home/End jump, Enter runs, Escape closes, Tab cycles between input and close button. Focus returns to the trigger on close.
+- The palette is only mounted while open and resets its query on open, so state is always fresh and closed palette tests stay simple. `activeIndex` is clamped at render instead of via an effect.
+- Mobile navigation uses a fixed bottom tab bar with the four highest-frequency destinations (Chat, Tasks, Research) plus a "More" bottom sheet for the remaining five pages. The existing drawer/sidebar stays for conversation history. Both use `env(safe-area-inset-bottom)` and 44px minimum touch targets.
+- At <=600px the topbar collapses to one row and hides the routing/provider text badges; the compact status pill, search and theme buttons remain. Full routing metadata stays visible from 601px up and on the Intelligence page.
+- `createRuntimeApi()` is async and imports `mockApi` only in demo mode, so the demo dataset is no longer in the production entry chunk.
