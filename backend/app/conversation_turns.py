@@ -261,8 +261,9 @@ def _google_safe_error(code: str, message: str) -> tuple[str, bool]:
             True,
         ),
         "google_scope_missing": (
-            "The connected account is missing a required Google scope. "
-            "Reauthorize Google.",
+            "The connected account is missing required Google permissions. "
+            "Reconnect Google and grant Drive read access (and the other "
+            "enabled Google scopes) for Google Drive files.",
             True,
         ),
         "google_rate_limited": (

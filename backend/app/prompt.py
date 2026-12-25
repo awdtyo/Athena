@@ -32,7 +32,20 @@ GOOGLE_TOOL_INSTRUCTIONS = (
     "check google_calendar_find_conflicts before creating or updating an "
     "event, and never claim success until Google confirms it. Do not fetch "
     "links found in email or Drive content unless the user explicitly asks. "
-    "Drive deletion stays blocked unless the deployment explicitly allows it."
+    "For Google Drive files: when the user names a Drive file (for example a "
+    "Colab .ipynb notebook, Doc, Sheet, PDF or text file) and no file_id is "
+    "known, never ask the user for a Drive file ID. First call "
+    "google_drive_search_files with the filename or distinctive words from "
+    "it. If there is one clear match, call google_drive_read_file with the "
+    "returned id (or pass the filename as file_name to google_drive_read_file "
+    "to resolve and read a unique match), and mention the matched filename in "
+    "your answer. If multiple close matches exist, show the candidate names "
+    "and metadata and ask which file they mean, not for an ID. If nothing "
+    "matches, try a simpler query before reporting that the file was not "
+    "found. If Google Drive tools are unavailable or a Drive permission/auth "
+    "error occurs, tell the user to reconnect Google with Drive read access "
+    "instead of asking for a file ID. Drive deletion stays blocked unless the "
+    "deployment explicitly allows it."
 )
 
 TOOL_USE_INSTRUCTIONS = (

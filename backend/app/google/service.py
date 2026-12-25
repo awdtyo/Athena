@@ -1000,10 +1000,18 @@ class GoogleService:
         return self.drive.get_file(file_id=file_id)
 
     def drive_read_file(
-        self, *, file_id: str, mime_type: str | None = None
+        self,
+        *,
+        file_id: str | None = None,
+        file_name: str | None = None,
+        mime_type: str | None = None,
     ) -> dict[str, Any]:
         self._require_read("drive", "drive_read_file")
-        return self.drive.read_document_text(file_id=file_id, mime_type=mime_type)
+        return self.drive.read_document_text(
+            file_id=file_id,
+            file_name=file_name,
+            mime_type=mime_type,
+        )
 
     def drive_create_text_file(
         self,

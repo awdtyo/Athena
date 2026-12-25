@@ -10,10 +10,18 @@ from backend.app.routing_heuristics import wants_web_search
 MAX_MODEL_TOOL_SCHEMAS = 64
 DEFAULT_CHAT_TOOL_SHORTLIST = 6
 WEB_TOOL_NAMES = ("web_search", "web_research", "read_webpage")
+DRIVE_TOOL_NAMES = (
+    "google_drive_search_files",
+    "google_drive_read_file",
+)
 
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SPLIT_RE = re.compile(r"[^a-z0-9]+")
 _RESEARCH_INTENT_RE = re.compile(r"\bresearch\w*\b", re.IGNORECASE)
+_DRIVE_INTENT_RE = re.compile(
+    r"\b(drive|gdrive|colab|notebooks?|ipynb|jupyter)\b",
+    re.IGNORECASE,
+)
 
 _STOPWORDS = frozenset(
     {
@@ -106,6 +114,15 @@ for _canonical, _terms in {
     "calendar": ("calendar", "meeting", "event", "schedule"),
     "email": ("email", "gmail", "mail"),
     "file": ("file", "document", "attachment"),
+    "drive": (
+        "drive",
+        "gdrive",
+        "colab",
+        "notebook",
+        "notebooks",
+        "ipynb",
+        "jupyter",
+    ),
     "memory": ("memory", "remember", "preference"),
     "web": ("search", "web", "internet", "online", "youtube", "link", "url"),
     "summarize": ("summarize", "summarise", "summary"),
@@ -117,6 +134,10 @@ for _canonical, _terms in {
 
 def _has_web_intent(query: str) -> bool:
     return wants_web_search(query) or bool(_RESEARCH_INTENT_RE.search(query))
+
+
+def _has_drive_intent(query: str) -> bool:
+    return bool(_DRIVE_INTENT_RE.search(query))
 
 
 def _stem(token: str) -> str:
@@ -227,26 +248,30 @@ def select_chat_tools(
 
     ranked = sorted(scored.values(), key=lambda item: (-item[0], item[1]))
     positive = [item for item in ranked if item[0] > 0]
-    if not positive and not _has_web_intent(query_text):
+    drive_intent = _has_drive_intent(query_text)
+    web_intent = _has_web_intent(query_text)
+    if not positive and not web_intent and not drive_intent:
         return capped
 
     selected_names: set[str] = set()
-    if _has_web_intent(query_text):
+    if drive_intent:
+        available = {name: tool for name, (_, _, tool) in scored.items()}
+        for drive_name in DRIVE_TOOL_NAMES:
+            if len(selected_names) >= limit:
+                break
+            if drive_name in available:
+                selected_names.add(drive_name)
+    if web_intent:
         available = {name: tool for name, (_, _, tool) in scored.items()}
         for web_name in WEB_TOOL_NAMES:
             if len(selected_names) >= limit:
                 break
             if web_name in available:
                 selected_names.add(web_name)
-        for score, name, _tool in positive:
-            if len(selected_names) >= limit:
-                break
-            selected_names.add(name)
-    else:
-        for _score, name, _tool in positive:
-            if len(selected_names) >= limit:
-                break
-            selected_names.add(name)
+    for _score, name, _tool in positive:
+        if len(selected_names) >= limit:
+            break
+        selected_names.add(name)
 
     if not selected_names:
         return capped

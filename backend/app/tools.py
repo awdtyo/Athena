@@ -80,6 +80,9 @@ CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "web_research": "Run bounded web research with optional filters, source-linked citations and a links-only mode.",
     "summarize_document_external": "Share a local document excerpt with the model provider; requires approval.",
     "delete_processed_document": "Propose deleting a processed document record; requires approval.",
+    "google_drive_search_files": "Search Google Drive by file name or words from a file name or content; first step to resolve a Drive filename to its file ID.",
+    "google_drive_get_file": "Read metadata for one Google Drive file by the file_id returned by google_drive_search_files.",
+    "google_drive_read_file": "Read or export a supported Google Drive file as bounded text. Pass file_id returned by google_drive_search_files, or file_name to search and automatically read a unique match. Supports Docs, Sheets, Slides, text/PDF files and Colab .ipynb notebooks.",
     "shell_command": "Blocked shell command placeholder.",
     "unrestricted_browser": "Blocked browser automation placeholder.",
 }
@@ -242,6 +245,7 @@ def _string(
     max_length: int = 500,
     min_length: int = 1,
     enum: list[str] | None = None,
+    description: str | None = None,
 ) -> dict[str, Any]:
     schema: dict[str, Any] = {
         "type": "string",
@@ -250,11 +254,25 @@ def _string(
     }
     if enum:
         schema["enum"] = enum
+    if description:
+        schema["description"] = description
     return schema
 
 
-def _integer(*, minimum: int = 0, maximum: int = 1000) -> dict[str, Any]:
-    return {"type": "integer", "minimum": minimum, "maximum": maximum}
+def _integer(
+    *,
+    minimum: int = 0,
+    maximum: int = 1000,
+    description: str | None = None,
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "integer",
+        "minimum": minimum,
+        "maximum": maximum,
+    }
+    if description:
+        schema["description"] = description
+    return schema
 
 
 def _boolean() -> dict[str, Any]:
@@ -990,7 +1008,7 @@ def tool_google_drive_search_files(
     mime_type: str | None = None,
     max_results: int | None = None,
 ) -> dict[str, Any]:
-    """Search Google Drive file metadata without downloading content."""
+    """Search Google Drive by file name or words from a file name/content."""
     return _google(context).drive_search_files(
         query=query, mime_type=mime_type, max_results=max_results
     )
@@ -999,15 +1017,21 @@ def tool_google_drive_search_files(
 def tool_google_drive_get_file(
     context: ToolContext, *, file_id: str
 ) -> dict[str, Any]:
-    """Read metadata for one Google Drive file."""
+    """Read metadata for one Google Drive file by file_id."""
     return _google(context).drive_get_file(file_id=file_id)
 
 
 def tool_google_drive_read_file(
-    context: ToolContext, *, file_id: str, mime_type: str | None = None
+    context: ToolContext,
+    *,
+    file_id: str | None = None,
+    file_name: str | None = None,
+    mime_type: str | None = None,
 ) -> dict[str, Any]:
     """Read or export a supported Google Drive file as bounded text."""
-    return _google(context).drive_read_file(file_id=file_id, mime_type=mime_type)
+    return _google(context).drive_read_file(
+        file_id=file_id, file_name=file_name, mime_type=mime_type
+    )
 
 
 def tool_google_drive_create_text_file(
@@ -2124,34 +2148,82 @@ class ToolRegistry:
         # Drive / Docs (read)
         add(
             "google_drive_search_files",
-            "Search Google Drive file metadata without downloading content.",
+            (
+                "Search Google Drive file metadata by file name or words from "
+                "a file name/content without downloading content. Use this "
+                "first to resolve a Drive filename to its file ID; returns "
+                "file IDs and metadata, with exact filename matches first."
+            ),
             tier="free",
             properties={
-                "query": _string(max_length=500),
-                "mime_type": _string(max_length=200),
-                "max_results": _integer(minimum=1, maximum=100),
+                "query": _string(
+                    max_length=500,
+                    description=(
+                        "File name, words from a file name, or content terms "
+                        "to search for in Google Drive."
+                    ),
+                ),
+                "mime_type": _string(
+                    max_length=200,
+                    description="Optional exact Drive MIME type filter.",
+                ),
+                "max_results": _integer(
+                    minimum=1,
+                    maximum=100,
+                    description="Maximum number of file metadata records to return.",
+                ),
             },
             handler=tool_google_drive_search_files,
             service="drive",
         )
         add(
             "google_drive_get_file",
-            "Read metadata for one Google Drive file.",
+            (
+                "Read metadata for one Google Drive file using the file_id "
+                "returned by google_drive_search_files."
+            ),
             tier="free",
-            properties={"file_id": _string(max_length=512)},
+            properties={
+                "file_id": _string(
+                    max_length=512,
+                    description="Drive file ID returned by google_drive_search_files, not a filename.",
+                )
+            },
             required=["file_id"],
             handler=tool_google_drive_get_file,
             service="drive",
         )
         add(
             "google_drive_read_file",
-            "Read or export a supported Google Drive file as bounded text.",
+            (
+                "Read or export a supported Google Drive file as bounded text. "
+                "Pass the file_id returned by google_drive_search_files, or a "
+                "file_name to search and read when there is one clear match; "
+                "multiple matches return candidate metadata. Supports Google "
+                "Docs, Sheets, Slides, text/PDF files and Colab .ipynb "
+                "notebooks."
+            ),
             tier="free",
             properties={
-                "file_id": _string(max_length=512),
-                "mime_type": _string(max_length=200),
+                "file_id": _string(
+                    max_length=512,
+                    description=(
+                        "Drive file ID returned by google_drive_search_files, "
+                        "not a filename."
+                    ),
+                ),
+                "file_name": _string(
+                    max_length=500,
+                    description=(
+                        "Drive file name to resolve and read automatically "
+                        "when there is exactly one clear match."
+                    ),
+                ),
+                "mime_type": _string(
+                    max_length=200,
+                    description="Optional expected Drive MIME type.",
+                ),
             },
-            required=["file_id"],
             handler=tool_google_drive_read_file,
             service="drive",
         )

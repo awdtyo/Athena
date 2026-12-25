@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -27,6 +28,9 @@ _MAX_TABLE_TOTAL_CHARS = 1_000_000
 _MAX_ZIP_ENTRIES = 2000
 _MAX_PDF_PAGES = 200
 _MAX_SLIDES = 150
+_MAX_NOTEBOOK_CELLS = 500
+_MAX_NOTEBOOK_OUTPUT_CHARS = 2000
+_DATA_URI_RE = re.compile(r"data:image/[^\s\"']+;base64,[A-Za-z0-9+/=]+")
 
 SUPPORTED_FORMATS: dict[str, tuple[str, str]] = {
     ".txt": ("text/plain", "text"),
@@ -50,6 +54,7 @@ SUPPORTED_FORMATS: dict[str, tuple[str, str]] = {
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "pptx",
     ),
+    ".ipynb": ("application/x-ipynb+json", "ipynb"),
 }
 
 
@@ -852,6 +857,115 @@ def _parse_pptx(data: bytes, limits: ParseLimits) -> ParsedDocument:
     return ParsedDocument(text=text, metadata=metadata, warnings=warnings)
 
 
+def _ipynb_join(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(item for item in value if isinstance(item, str))
+    return ""
+
+
+def _ipynb_output_text(output: Any) -> str | None:
+    if not isinstance(output, dict):
+        return None
+    output_type = str(output.get("output_type") or "")
+    if output_type == "stream":
+        text = _ipynb_join(output.get("text")).strip()
+        if text:
+            stream_name = str(output.get("name") or "stdout")[:40]
+            return f"{stream_name}: {text}"
+        return None
+    if output_type in {"execute_result", "display_data"}:
+        data = output.get("data")
+        if isinstance(data, dict):
+            plain = data.get("text/plain")
+            if plain is not None:
+                text = _ipynb_join(plain).strip()
+                if text:
+                    return text
+            if any(str(key).startswith("image/") for key in data):
+                return "[image output omitted]"
+        return None
+    if output_type == "error":
+        ename = str(output.get("ename") or "Error")[:200]
+        evalue = str(output.get("evalue") or "")[:500]
+        return f"{ename}: {evalue}".strip()
+    return None
+
+
+def _parse_ipynb(data: bytes, limits: ParseLimits) -> ParsedDocument:
+    raw, encoding = _decode_text_bytes(data)
+    warnings: list[str] = []
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise DocumentParseError(
+            "The notebook JSON could not be parsed."
+        ) from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("cells"), list):
+        raise DocumentParseError("The notebook structure is invalid.")
+    raw_cells = payload["cells"]
+    if len(raw_cells) > _MAX_NOTEBOOK_CELLS:
+        _add_warning(warnings, "cell_limit_reached")
+    chunks: list[str] = []
+    used = 0
+    truncated = len(raw_cells) > _MAX_NOTEBOOK_CELLS
+    for index, cell in enumerate(raw_cells[:_MAX_NOTEBOOK_CELLS], start=1):
+        if not isinstance(cell, dict):
+            continue
+        cell_type = str(cell.get("cell_type") or "cell").strip()[:40] or "cell"
+        source = _ipynb_join(cell.get("source"))
+        source = source.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+        source = _DATA_URI_RE.sub("[embedded image data omitted]", source)
+        parts = [f"Cell {index} [{cell_type}]"]
+        if source.strip():
+            parts.append(source)
+        outputs = cell.get("outputs")
+        if cell_type == "code" and isinstance(outputs, list) and outputs:
+            rendered: list[str] = []
+            for output in outputs[:20]:
+                text = _ipynb_output_text(output)
+                if not text:
+                    continue
+                text = _DATA_URI_RE.sub("[embedded image data omitted]", text)
+                if len(text) > _MAX_NOTEBOOK_OUTPUT_CHARS:
+                    text = (
+                        text[:_MAX_NOTEBOOK_OUTPUT_CHARS].rstrip()
+                        + "\n[output truncated]"
+                    )
+                    _add_warning(warnings, "output_truncated")
+                rendered.append(text)
+            if rendered:
+                parts.append("Outputs:\n" + "\n---\n".join(rendered))
+            else:
+                parts.append("Outputs: [non-text output omitted]")
+        block = "\n".join(parts)
+        remaining = limits.max_text_chars - used
+        if remaining <= 0:
+            truncated = True
+            _add_warning(warnings, "text_truncated")
+            break
+        if len(block) > remaining:
+            chunks.append(block[:remaining].rstrip())
+            used = limits.max_text_chars
+            truncated = True
+            _add_warning(warnings, "text_truncated")
+            break
+        chunks.append(block)
+        used += len(block) + 2
+    if truncated and "text_truncated" not in warnings:
+        _add_warning(warnings, "text_truncated")
+    text = _truncate_text("\n\n".join(chunks), limits.max_text_chars, warnings)
+    if not text:
+        _add_warning(warnings, "no_extractable_text")
+    metadata: dict[str, Any] = {
+        "format": "ipynb",
+        "encoding": encoding,
+        "cell_count": len(raw_cells),
+    }
+    return ParsedDocument(text=text, metadata=metadata, warnings=warnings)
+
+
 def parse_document(
     data: bytes,
     extension: str,
@@ -883,4 +997,6 @@ def parse_document(
         return _parse_docx(data, limits)
     if parser == "pptx":
         return _parse_pptx(data, limits)
+    if parser == "ipynb":
+        return _parse_ipynb(data, limits)
     raise UnsupportedFileTypeError()  # pragma: no cover - unreachable

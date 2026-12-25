@@ -71,7 +71,8 @@ class GoogleScopeMissingError(GoogleError):
     status_code = 403
     public_message = (
         "The connected Google account has not granted the scopes required for "
-        "this action. Reconnect and grant the enabled scopes."
+        "this action. Reconnect Google and grant the enabled scopes, including "
+        "Drive read access for Google Drive files."
     )
 
 

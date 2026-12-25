@@ -23,6 +23,7 @@ from backend.app.google.errors import (
     GoogleConfirmationRequiredError,
     GoogleError,
     GoogleFeatureDisabledError,
+    GoogleNotFoundError,
     GoogleValidationError,
 )
 from backend.app.google.validators import (
@@ -47,6 +48,11 @@ _GOOGLE_DOCS_MIME = "application/vnd.google-apps.document"
 _GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet"
 _GOOGLE_SLIDES_MIME = "application/vnd.google-apps.presentation"
 _FOLDER_MIME = "application/vnd.google-apps.folder"
+_GOOGLE_COLAB_MIME = "application/vnd.google.colaboratory"
+_NOTEBOOK_MIME_TYPES = {
+    "application/x-ipynb+json",
+    _GOOGLE_COLAB_MIME,
+}
 
 _ALLOWED_UPLOAD_TYPES = {
     "text/plain",
@@ -117,6 +123,33 @@ def _normalize_file(raw: Any) -> dict[str, Any]:
 
 def _drive_query_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _normalize_file_name(value: str) -> str:
+    return " ".join(str(value).split()).casefold()
+
+
+def _filename_rank(name: str, query: str) -> int:
+    candidate = _normalize_file_name(name)
+    target = _normalize_file_name(query)
+    if candidate == target:
+        return 0
+    if candidate.startswith(target):
+        return 1
+    if target in candidate:
+        return 2
+    return 3
+
+
+def _candidate_metadata(file_record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": file_record["id"],
+        "name": file_record["name"],
+        "mime_type": file_record["mime_type"],
+        "size": file_record["size"],
+        "modified_time": file_record["modified_time"],
+        "web_view_link": file_record["web_view_link"],
+    }
 
 
 class DriveAdapter:
@@ -198,24 +231,28 @@ class DriveAdapter:
                 maximum=100,
             )
             clauses = ["trashed = false"]
+            clean_query: str | None = None
             if query is not None:
                 clean_query = optional_text(
                     query, "query", max_length=500, allow_newlines=False
                 )
                 if clean_query:
+                    escaped = _drive_query_escape(clean_query)
                     clauses.append(
-                        "fullText contains '" + _drive_query_escape(clean_query) + "'"
+                        f"(name contains '{escaped}' or "
+                        f"fullText contains '{escaped}')"
                     )
             if mime_type is not None:
                 clean_mime = require_id(mime_type, "mime_type", max_length=200).lower()
                 if any(char not in "abcdefghijklmnopqrstuvwxyz0123456789/+.-" for char in clean_mime):
                     raise GoogleValidationError("mime_type is invalid.")
                 clauses.append("mimeType = '" + clean_mime + "'")
+            fetch_size = min(100, max(limit, 25))
             payload = self.client.get_json(
                 f"{DRIVE_BASE}/files",
                 params={
                     "q": " and ".join(clauses),
-                    "pageSize": limit,
+                    "pageSize": fetch_size,
                     "fields": f"files({_FILE_FIELDS}),nextPageToken",
                 },
             )
@@ -224,8 +261,19 @@ class DriveAdapter:
             files: list[dict[str, Any]] = []
             raw_files = payload.get("files")
             if isinstance(raw_files, list):
-                for item in raw_files[:limit]:
+                for item in raw_files:
                     files.append(_normalize_file(item))
+            if clean_query:
+                files.sort(
+                    key=lambda item: (
+                        _filename_rank(item["name"], clean_query),
+                        item["name"].casefold(),
+                        item["id"],
+                    )
+                )
+            else:
+                files.sort(key=lambda item: (item["name"].casefold(), item["id"]))
+            files = files[:limit]
             return {
                 "files": files,
                 "count": len(files),
@@ -327,29 +375,112 @@ class DriveAdapter:
         return self._audited("drive_get_file", run)
 
     def read_document_text(
-        self, *, file_id: str, mime_type: str | None = None
+        self,
+        *,
+        file_id: str | None = None,
+        file_name: str | None = None,
+        mime_type: str | None = None,
     ) -> dict[str, Any]:
-        """Export or download a supported Drive file as bounded text."""
+        """Export or download a supported Drive file as bounded text.
+
+        Pass either an existing ``file_id`` or a ``file_name``. A filename is
+        resolved through a Drive search and read automatically only when there
+        is one clear match; ambiguous matches return candidate metadata.
+        """
 
         def run() -> dict[str, Any]:
-            clean_id = require_id(file_id, "file_id")
+            if file_id is not None and file_name is not None:
+                raise GoogleValidationError(
+                    "Provide either file_id or file_name, not both."
+                )
+            if file_id is None and file_name is None:
+                raise GoogleValidationError(
+                    "file_id or file_name is required."
+                )
+            resolved_file_id = file_id
+            if file_name is not None:
+                clean_name = require_text(
+                    file_name,
+                    "file_name",
+                    max_length=500,
+                    allow_newlines=False,
+                )
+                search_result = self.search_files(
+                    query=clean_name, max_results=100
+                )
+                found = search_result.get("files") or []
+                normalized = _normalize_file_name(clean_name)
+                exact = [
+                    item
+                    for item in found
+                    if _normalize_file_name(item.get("name", "")) == normalized
+                ]
+                candidates = exact if exact else found
+                if not candidates:
+                    raise GoogleNotFoundError(
+                        f"No Google Drive file named {clean_name!r} was found."
+                    )
+                if len(candidates) > 1:
+                    candidate_payload = [
+                        _candidate_metadata(item) for item in candidates[:25]
+                    ]
+                    return {
+                        "status": "ambiguous",
+                        "file_name": clean_name,
+                        "message": (
+                            f"Multiple Google Drive files match {clean_name!r}. "
+                            "Ask the user which candidate to read; do not guess."
+                        ),
+                        "count": len(candidate_payload),
+                        "candidates": candidate_payload,
+                        "files": candidate_payload,
+                    }
+                resolved_file_id = candidates[0]["id"]
+            clean_id = require_id(resolved_file_id, "file_id")
             metadata = self._get_file_metadata(clean_id)
             effective_mime = metadata["mime_type"]
             if mime_type:
-                normalized = require_id(
+                normalized_mime = require_id(
                     mime_type, "mime_type", max_length=200
                 ).lower()
-                if normalized != effective_mime and effective_mime:
+                if normalized_mime != effective_mime and effective_mime:
                     raise GoogleValidationError(
                         "mime_type does not match the Drive file metadata."
                     )
-                effective_mime = normalized
+                effective_mime = normalized_mime
             if effective_mime == _FOLDER_MIME:
                 raise GoogleValidationError("Folders cannot be read as documents.")
             max_bytes = self.settings.google_max_attachment_bytes
             warnings: list[str] = []
             raw_bytes: bytes | None = None
-            if effective_mime in {
+            extension = Path(metadata["name"]).suffix.lower()
+            is_notebook = (
+                extension == ".ipynb"
+                or effective_mime in _NOTEBOOK_MIME_TYPES
+            )
+            if is_notebook:
+                raw_bytes = self.client.get_bytes(
+                    f"{DRIVE_BASE}/files/{url_segment(clean_id)}",
+                    params={"alt": "media"},
+                    max_bytes=max_bytes,
+                )
+                try:
+                    parsed = parse_document(
+                        raw_bytes,
+                        ".ipynb",
+                        filename=metadata["name"],
+                        limits=ParseLimits(
+                            max_text_chars=self.settings.google_max_content_chars
+                        ),
+                    )
+                except DocumentParseError as exc:
+                    raise GoogleValidationError(
+                        "The Google Drive notebook could not be parsed as text."
+                    ) from exc
+                text = parsed.text
+                warnings = list(parsed.warnings)
+                parsed_format = str(parsed.metadata.get("format") or "ipynb")
+            elif effective_mime in {
                 _GOOGLE_DOCS_MIME,
                 _GOOGLE_SHEETS_MIME,
                 _GOOGLE_SLIDES_MIME,
@@ -379,7 +510,6 @@ class DriveAdapter:
                 text = raw_bytes.decode("utf-8", errors="replace")
                 parsed_format = "text"
             else:
-                extension = Path(metadata["name"]).suffix.lower()
                 if format_info(extension) is None:
                     raise GoogleValidationError(
                         "This Google Drive file type cannot be extracted as text."
@@ -426,7 +556,11 @@ class DriveAdapter:
         return self._audited(
             "drive_read_file",
             run,
-            metadata=lambda result: {"result_count": 1},
+            metadata=lambda result: {
+                "result_count": int(result.get("count", 1))
+                if isinstance(result, dict)
+                else 1
+            },
         )
 
     def _multipart_upload(
