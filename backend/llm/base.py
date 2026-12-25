@@ -156,6 +156,7 @@ class LLMProvider(Protocol):
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         max_output_tokens: int,
         temperature: float,
     ) -> AsyncIterator[LLMStreamEvent]:

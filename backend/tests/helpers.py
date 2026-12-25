@@ -85,6 +85,7 @@ class MockProvider:
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None = None,
         max_output_tokens: int,
         temperature: float,
     ) -> None:
@@ -92,6 +93,7 @@ class MockProvider:
             {
                 "messages": [dict(message) for message in messages],
                 "tools": tools,
+                "tool_choice": tool_choice,
                 "max_output_tokens": max_output_tokens,
                 "temperature": temperature,
             }
@@ -122,12 +124,14 @@ class MockProvider:
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         max_output_tokens: int,
         temperature: float,
     ):
         self._record_call(
             messages,
             tools=tools,
+            tool_choice=tool_choice,
             max_output_tokens=max_output_tokens,
             temperature=temperature,
         )
@@ -178,12 +182,14 @@ class PartialThenHangProvider(MockProvider):
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         max_output_tokens: int,
         temperature: float,
     ):
         self._record_call(
             messages,
             tools=tools,
+            tool_choice=tool_choice,
             max_output_tokens=max_output_tokens,
             temperature=temperature,
         )
@@ -232,12 +238,14 @@ class PartialThenFailProvider(MockProvider):
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         max_output_tokens: int,
         temperature: float,
     ):
         self._record_call(
             messages,
             tools=tools,
+            tool_choice=tool_choice,
             max_output_tokens=max_output_tokens,
             temperature=temperature,
         )

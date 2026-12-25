@@ -40,7 +40,11 @@ from backend.app.routing import (
     classify_failure,
     provider_error_status,
 )
-from backend.app.routing_heuristics import analyze_message, resolve_task_category
+from backend.app.routing_heuristics import (
+    analyze_message,
+    resolve_task_category,
+    wants_web_search,
+)
 from backend.app.style_notes import load_style_notes
 from backend.app.schemas import MessageCreateRequest
 from backend.app.tool_policy import default_tool_policy
@@ -1759,6 +1763,9 @@ class ConversationTurnService:
         deadline = ctx.started_at + float(limits.turn_timeout_seconds)
         max_tool_calls = int(limits.max_tool_calls_per_turn)
         max_rounds = int(limits.max_model_round_trips_per_turn)
+        explicit_web_intent = wants_web_search(
+            str(ctx.user_message.get("content", ""))
+        )
 
         for round_index in range(max_rounds):
             remaining = deadline - time.monotonic()
@@ -1781,6 +1788,17 @@ class ConversationTurnService:
                 )
                 else []
             )
+            tool_choice = (
+                "required"
+                if (
+                    round_index == 0
+                    and tools
+                    and tiers
+                    and round_tools
+                    and explicit_web_intent
+                )
+                else None
+            )
             round_text: list[str] = []
             round_calls: list[ToolCall] = []
             rate_limit_retries = 0
@@ -1796,6 +1814,7 @@ class ConversationTurnService:
                         iterator = target.provider.stream_chat_events(
                             messages,
                             tools=round_tools or None,
+                            tool_choice=tool_choice,
                             max_output_tokens=settings.llm_max_output_tokens,
                             temperature=settings.llm_temperature,
                         ).__aiter__()

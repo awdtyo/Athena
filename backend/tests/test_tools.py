@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.app.search import SearchResult
 from backend.app.tools import (
     ToolApprovalMismatchError,
     ToolBlockedError,
@@ -16,6 +17,7 @@ from backend.app.tools import (
     ToolValidationError,
 )
 from backend.app.tools_repository import canonical_arguments
+from backend.llm.base import TextDelta, ToolCall, ToolCallEvent
 from backend.tests.helpers import MockProvider
 from backend.tests.phase6_helpers import (
     FakeSearchProvider,
@@ -787,3 +789,73 @@ def test_tool_schema_validation_rejects_extra_and_invalid_values(tmp_path):
             pass
         else:  # pragma: no cover - defensive
             raise AssertionError("invalid type accepted")
+
+
+def test_chat_tool_choice_required_only_on_first_round_for_web_intent(tmp_path):
+    provider = MockProvider(
+        responses=[
+            [
+                ToolCallEvent(
+                    ToolCall(
+                        id="call_1",
+                        name="web_search",
+                        arguments=json.dumps(
+                            {"query": "synthetic web intent query"}
+                        ),
+                    )
+                )
+            ],
+            [TextDelta("Synthetic answer from web results.")],
+        ]
+    )
+    search = FakeSearchProvider(
+        results=[
+            SearchResult(
+                url="https://example.org/synthetic",
+                title="Synthetic result",
+                snippet="Synthetic snippet.",
+                domain="example.org",
+                provider="fake-search",
+                rank=1,
+            )
+        ]
+    )
+    with phase6_client(
+        tmp_path, provider=provider, search_provider=search
+    ) as client:
+        conversation_id = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        response = client.post(
+            f"/conversations/{conversation_id}/messages",
+            json={
+                "content": "Search the internet for synthetic links.",
+                "stream": False,
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["assistant_message"]["content"] == (
+            "Synthetic answer from web results."
+        )
+        assert len(provider.calls) == 2
+        assert provider.calls[0]["tools"]
+        assert provider.calls[0]["tool_choice"] == "required"
+        assert provider.calls[1]["tools"]
+        assert provider.calls[1]["tool_choice"] is None
+
+
+def test_chat_tool_choice_none_for_non_web_message(tmp_path):
+    provider = MockProvider(responses=[[TextDelta("Hello!")]])
+    with phase6_client(tmp_path, provider=provider) as client:
+        conversation_id = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        response = client.post(
+            f"/conversations/{conversation_id}/messages",
+            json={"content": "what do you think?", "stream": False},
+        )
+        assert response.status_code == 200
+        assert response.json()["assistant_message"]["content"] == "Hello!"
+        assert len(provider.calls) == 1
+        assert provider.calls[0]["tools"]
+        assert provider.calls[0]["tool_choice"] is None

@@ -294,6 +294,7 @@ class OpenAICompatibleProvider:
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         max_output_tokens: int,
         temperature: float,
     ) -> AsyncIterator[LLMStreamEvent]:
@@ -309,6 +310,8 @@ class OpenAICompatibleProvider:
         }
         if tools:
             payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
         reasoning_effort = self.request_params.get("reasoning_effort")
         if reasoning_effort in {"low", "medium", "high"}:
             payload["reasoning_effort"] = reasoning_effort

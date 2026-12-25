@@ -16,8 +16,14 @@ _MATH_RE = re.compile(
     r"calculate|step[- ]by[- ]step|reason through)\b|[=<>]\s*\d|\d+\s*[\+\-\*/^]\s*\d+)",
     re.IGNORECASE,
 )
+_WEB_SEARCH_PATTERN = (
+    r"\b(search(?:es|ed|ing)?|google|googling|brows(?:e|es|ed|ing)|web|"
+    r"internet|online|websites?|urls?|links?|youtube)\b"
+)
+_WEB_SEARCH_RE = re.compile(_WEB_SEARCH_PATTERN, re.IGNORECASE)
 _RESEARCH_RE = re.compile(
-    r"\b(research|compare|comparison|analy[sz]e|analysis|sources?|cite|"
+    _WEB_SEARCH_PATTERN
+    + r"|\b(research|compare|comparison|analy[sz]e|analysis|sources?|cite|"
     r"citation|latest|news|study|studies|evidence|survey|who is|what happened|"
     r"find information|look up|explain why)\b",
     re.IGNORECASE,
@@ -49,6 +55,13 @@ class RouteHint:
         data = asdict(self)
         data["signals"] = list(self.signals)
         return data
+
+
+def wants_web_search(content: str) -> bool:
+    """Whether a message explicitly asks for web/search actions."""
+    text = (content or "").strip()
+    routing_text = _TRAILING_RESEARCH_MARKER_RE.sub("", text).strip()
+    return bool(_WEB_SEARCH_RE.search(routing_text))
 
 
 def analyze_message(content: str, *, attachments: int = 0) -> RouteHint:

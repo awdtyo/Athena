@@ -367,6 +367,7 @@ class ScriptedProvider:
         messages,
         *,
         tools=None,
+        tool_choice=None,
         max_output_tokens: int,
         temperature: float,
     ):

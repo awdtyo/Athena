@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from backend.app.db import Database
 from backend.app.main import create_app
+from backend.app.routing_heuristics import analyze_message, wants_web_search
 from backend.llm.base import ProviderRateLimitError, ProviderTemporaryError
 from backend.llm.registry import TASK_CATEGORIES, ModelRegistry
 from backend.tests.helpers import (
@@ -930,3 +931,31 @@ def test_intelligence_payload_reflects_state_without_secrets(tmp_path):
         )
         assert "gsk_synthetic_primary_123456" not in log_text
         assert "AIzaSyntheticKey_1234567890abcd" not in log_text
+
+
+def test_research_heuristics_recognize_explicit_web_search_intent():
+    for content in (
+        "Search the internet, particularly YouTube and give me the links.",
+        "Search some videos online on YouTube and all about synth music.",
+        "can you search the web for synthetic examples",
+        "google the latest synthetic weather news",
+        "browse online for a website link",
+    ):
+        hint = analyze_message(content)
+        assert hint.task_category == "research_analysis", content
+        assert "research" in hint.signals, content
+
+    for content in ("hello", "thanks", "what do you think?"):
+        hint = analyze_message(content)
+        assert hint.task_category == "everyday_conversation", content
+        assert hint.signals == (), content
+
+    assert wants_web_search("Search the internet for synthetic links.") is True
+    assert wants_web_search("can you google this for me") is True
+    assert wants_web_search("browse the website and read the url") is True
+    assert wants_web_search("please search my saved notes") is True
+    assert wants_web_search("hello") is False
+    assert wants_web_search("thanks") is False
+    assert wants_web_search("what do you think?") is False
+    assert wants_web_search("linked lists explained") is False
+    assert wants_web_search("idk brainstorm more Research:") is False
