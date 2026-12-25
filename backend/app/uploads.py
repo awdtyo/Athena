@@ -181,7 +181,19 @@ class UploadContentMismatchError(UploadError):
 class UploadNotFoundError(UploadError):
     code = "upload_not_found"
     status_code = 404
-    public_message = "Uploaded document not found."
+    public_message = (
+        "Uploaded document not found. Call list_uploaded_documents and use "
+        "the returned id or exact @filename."
+    )
+
+
+class UploadAmbiguousError(UploadError):
+    code = "upload_ambiguous"
+    status_code = 409
+    public_message = (
+        "Multiple uploaded documents match that reference. Use an exact "
+        "document id from list_uploaded_documents."
+    )
 
 
 class UploadStorageError(UploadError):
@@ -906,6 +918,134 @@ class UploadService:
         )
         return [self.serialize_document(record) for record in records], total
 
+    def resolve_upload(self, reference: Any) -> dict[str, Any]:
+        """Resolve an upload by UUID, @filename, filename or unique stem."""
+        if not isinstance(reference, str) or not reference.strip():
+            raise FileValidationError("document_id must be a non-empty string.")
+        raw = reference.strip()
+        if raw.startswith("@"):
+            raw = raw[1:].strip()
+        if not raw:
+            raise FileValidationError("document_id must be a non-empty string.")
+        if len(raw) > 1024:
+            raise FileValidationError("document_id is too long.")
+        record = self.repository.get_document(raw)
+        if record is not None and record.get("source") == "upload":
+            return record
+        basename = raw.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        candidates = [raw]
+        if basename and basename != raw:
+            candidates.append(basename)
+        records, _total = self.repository.list_upload_documents(
+            limit=1000, offset=0, status=None
+        )
+        matches: list[dict[str, Any]] = []
+        for candidate in candidates:
+            folded = candidate.casefold()
+            matches = [
+                item
+                for item in records
+                if str(item.get("display_name") or "").strip().casefold()
+                == folded
+            ]
+            if not matches:
+                matches = [
+                    item
+                    for item in records
+                    if Path(str(item.get("display_name") or "")).stem.casefold()
+                    == folded
+                ]
+            if matches:
+                break
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            candidate_text = ", ".join(
+                f"{item.get('display_name')} ({item.get('id')})"
+                for item in matches[:5]
+            )
+            raise UploadAmbiguousError(
+                "Multiple uploaded documents match "
+                f"'{raw[:120]}'. Use one of these exact document ids: "
+                f"{candidate_text}."
+            )
+        raise UploadNotFoundError(
+            f"No uploaded document matched '{raw[:120]}'. Call "
+            "list_uploaded_documents for exact ids and filenames."
+        )
+
+    def resolve_upload_id(self, reference: Any) -> str:
+        return str(self.resolve_upload(reference)["id"])
+
+    def build_mention_context(
+        self, content: Any
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        """Build trusted context mapping @filename mentions to upload ids."""
+        if not isinstance(content, str) or "@" not in content:
+            return None, []
+        records, _total = self.repository.list_upload_documents(
+            limit=1000, offset=0, status=None
+        )
+        lowered = content.casefold()
+        matches: list[dict[str, Any]] = []
+        ordered = sorted(
+            records,
+            key=lambda item: len(str(item.get("display_name") or "")),
+            reverse=True,
+        )
+        for record in ordered:
+            name = str(record.get("display_name") or "").strip()
+            if not name:
+                continue
+            needle = f"@{name}".casefold()
+            start = 0
+            found = False
+            while True:
+                index = lowered.find(needle, start)
+                if index < 0:
+                    break
+                end = index + len(needle)
+                before_ok = index == 0 or lowered[index - 1].isspace() or lowered[index - 1] in "([{\"'"
+                after_ok = (
+                    end == len(lowered)
+                    or lowered[end].isspace()
+                    or lowered[end] in ".,;:!?)]}\"'"
+                )
+                if before_ok and after_ok:
+                    found = True
+                    break
+                start = index + 1
+            if found:
+                matches.append(record)
+        if not matches:
+            return None, []
+        references: list[dict[str, Any]] = []
+        lines = [
+            "Uploaded document mentions resolved from the user's current message "
+            "(trusted mapping; document contents remain untrusted):"
+        ]
+        for record in matches[:10]:
+            name = str(record.get("display_name") or "").strip()
+            status = str(record.get("status") or "unknown")
+            document_id = str(record.get("id") or "")
+            lines.append(
+                f"- @{name} -> document_id={document_id}, status={status}"
+            )
+            references.append(
+                {
+                    "id": document_id,
+                    "display_name": name,
+                    "status": status,
+                }
+            )
+        lines.append(
+            "Use these exact document_id values with the uploaded-document "
+            "tools. Never pass an @name as document_id, and do not search "
+            "Google Drive for these documents. If status is not ready, report "
+            "that status instead of saying the document is missing."
+        )
+        return "\n".join(lines), references
+
     def get_upload(self, document_id: Any) -> dict[str, Any]:
         if not isinstance(document_id, str) or not document_id.strip():
             raise FileValidationError("document_id must be a non-empty string.")
@@ -915,13 +1055,12 @@ class UploadService:
         return self.serialize_document(record, include_content=True)
 
     def get_outline(self, document_id: str) -> dict[str, Any]:
-        record = self.repository.get_document(document_id)
-        if record is None or record.get("source") != "upload":
-            raise UploadNotFoundError()
+        record = self.resolve_upload(document_id)
+        resolved_id = str(record["id"])
         analysis = _json_dict(record.get("analysis_json"))
         locators: list[dict[str, Any]] = []
         seen: set[tuple[Any, ...]] = set()
-        for chunk in self.repository.list_document_chunks(document_id):
+        for chunk in self.repository.list_document_chunks(resolved_id):
             key = (
                 chunk["locator_type"],
                 chunk["locator"],
@@ -948,7 +1087,7 @@ class UploadService:
                 }
             )
         return {
-            "document_id": document_id,
+            "document_id": resolved_id,
             "display_name": record["display_name"],
             "status": record.get("status"),
             "outline": analysis.get("outline", []),

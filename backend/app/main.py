@@ -371,6 +371,7 @@ def create_app(
         )
         app.state.uploads = upload_service
         app.state.upload_worker = upload_worker
+        app.state.conversation_turns.upload_service = upload_service
 
         google_repository = GoogleRepository(database)
         google_service = GoogleService(

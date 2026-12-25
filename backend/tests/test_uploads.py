@@ -253,6 +253,110 @@ def test_scanned_pdf_flagged_needs_ocr(tmp_path):
         assert ready["error_message"]
 
 
+def test_upload_tools_resolve_at_filename_and_build_mention_context(tmp_path):
+    with phase6_client(tmp_path) as client:
+        filename = "DRMS_Semester_Project_Report_Final.pdf"
+        data = make_pdf(
+            "DRMS Semester Project Report. Alpha project quarterly budget summary."
+        )
+        upload = _upload(client, filename, data, "application/pdf")
+        assert upload.status_code == 201, upload.text
+        document_id = upload.json()["document"]["id"]
+        ready = _wait_ready(client, document_id)
+        assert ready["status"] == "ready"
+
+        for reference in (
+            f"@{filename}",
+            filename,
+            filename.casefold(),
+            "DRMS_Semester_Project_Report_Final",
+            document_id,
+        ):
+            outline = client.post(
+                "/tools/execute",
+                json={
+                    "tool_name": "get_uploaded_document_outline",
+                    "arguments": {"document_id": reference},
+                },
+            )
+            assert outline.status_code == 200, (reference, outline.text)
+            assert outline.json()["result"]["document_id"] == document_id
+            assert outline.json()["result"]["locators"]
+
+        summary = client.post(
+            "/tools/execute",
+            json={
+                "tool_name": "summarize_uploaded_document_local",
+                "arguments": {"document_id": f"@{filename}", "max_sentences": 2},
+            },
+        )
+        assert summary.status_code == 200, summary.text
+        result = summary.json()["result"]
+        assert result["document_id"] == document_id
+        assert result["external_processing"] is False
+        assert "Alpha project" in result["summary"]
+
+        searched = client.post(
+            "/tools/execute",
+            json={
+                "tool_name": "search_uploaded_documents",
+                "arguments": {
+                    "query": "quarterly budget",
+                    "document_ids": [f"@{filename}"],
+                },
+            },
+        )
+        assert searched.status_code == 200, searched.text
+        assert searched.json()["result"]["count"] >= 1
+
+        missing = client.post(
+            "/tools/execute",
+            json={
+                "tool_name": "summarize_uploaded_document_local",
+                "arguments": {"document_id": "@does-not-exist.pdf"},
+            },
+        )
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "upload_not_found"
+
+        context, references = client.app.state.uploads.build_mention_context(
+            f"@{filename} give me a summary of this file"
+        )
+        assert context is not None
+        assert document_id in context
+        assert f"@{filename}" in context
+        assert "status=ready" in context
+        assert "Google Drive" in context
+        assert references == [
+            {"id": document_id, "display_name": filename, "status": "ready"}
+        ]
+        assert client.app.state.conversation_turns.upload_service is (
+            client.app.state.uploads
+        )
+
+
+def test_upload_filename_resolution_reports_ambiguous_matches(tmp_path):
+    with phase6_client(tmp_path) as client:
+        first = _upload(client, "report.txt", b"First synthetic report text.", "text/plain")
+        second = _upload(client, "REPORT.txt", b"Second synthetic report text.", "text/plain")
+        assert first.status_code == 201
+        assert second.status_code == 201
+        _wait_ready(client, first.json()["document"]["id"])
+        _wait_ready(client, second.json()["document"]["id"])
+
+        ambiguous = client.post(
+            "/tools/execute",
+            json={
+                "tool_name": "summarize_uploaded_document_local",
+                "arguments": {"document_id": "@report.txt"},
+            },
+        )
+        assert ambiguous.status_code == 409
+        error = ambiguous.json()["error"]
+        assert error["code"] == "upload_ambiguous"
+        assert "exact document ids" in error["message"]
+
+
 def test_upload_xlsx_table_analysis_and_outline(tmp_path):
     with phase6_client(tmp_path) as client:
         data = make_xlsx([["Item", "Amount"], ["Alpha", 10], ["Beta", 20]])

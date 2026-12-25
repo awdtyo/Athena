@@ -30,6 +30,7 @@ from backend.app.prompt import (
     GOOGLE_TOOL_INSTRUCTIONS,
     MEMORY_TOOL_INSTRUCTIONS,
     TOOL_USE_INSTRUCTIONS,
+    UPLOAD_TOOL_INSTRUCTIONS,
     build_current_time_context,
     build_llm_messages,
 )
@@ -217,6 +218,22 @@ def _tool_is_google(tool: dict[str, Any]) -> bool:
     function = tool.get("function")
     name = function.get("name") if isinstance(function, dict) else None
     return isinstance(name, str) and name.startswith("google_")
+
+def _tool_is_upload(tool: Any) -> bool:
+    if not isinstance(tool, dict):
+        return False
+    function = tool.get("function")
+    if not isinstance(function, dict):
+        return False
+    name = function.get("name")
+    return isinstance(name, str) and name in {
+        "list_uploaded_documents",
+        "search_uploaded_documents",
+        "get_uploaded_document_outline",
+        "summarize_uploaded_document_local",
+        "analyze_uploaded_document_tables",
+    }
+
 
 
 def _google_audit_result(
@@ -776,6 +793,8 @@ class ConversationTurnService:
                 else len(messages)
             )
             instructions = f"{MEMORY_TOOL_INSTRUCTIONS}\n\n{TOOL_USE_INSTRUCTIONS}"
+            if any(_tool_is_upload(tool) for tool in tools):
+                instructions = f"{instructions}\n\n{UPLOAD_TOOL_INSTRUCTIONS}"
             if any(_tool_is_google(tool) for tool in tools):
                 instructions = f"{instructions}\n\n{GOOGLE_TOOL_INSTRUCTIONS}"
             messages.insert(
@@ -2450,6 +2469,18 @@ class ConversationTurnService:
             )
             user_content_for_storage = f"{content}\n\n{suffix}"
 
+        upload_context: str | None = None
+        upload_service = getattr(self, "upload_service", None)
+        if upload_service is not None and isinstance(content, str) and "@" in content:
+            try:
+                upload_context, _upload_mentions = await run_in_threadpool(
+                    upload_service.build_mention_context, content
+                )
+            except Exception as exc:
+                logger.warning(
+                    "upload_mention_resolution_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
         style_notes = load_style_notes(self.app_settings)
         llm_messages = build_llm_messages(
             identity_prompt=self.identity_prompt,
@@ -2464,6 +2495,7 @@ class ConversationTurnService:
             voice_mode=mode == "voice",
             style_notes=style_notes,
             space_context=space_context,
+            upload_context=upload_context,
         )
         context_base = {
             "route": {

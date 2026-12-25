@@ -14,12 +14,17 @@ DRIVE_TOOL_NAMES = (
     "google_drive_search_files",
     "google_drive_read_file",
 )
+UPLOAD_RESOLVER_TOOL_NAMES = ("list_uploaded_documents",)
 
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SPLIT_RE = re.compile(r"[^a-z0-9]+")
 _RESEARCH_INTENT_RE = re.compile(r"\bresearch\w*\b", re.IGNORECASE)
 _DRIVE_INTENT_RE = re.compile(
     r"\b(drive|gdrive|colab|notebooks?|ipynb|jupyter)\b",
+    re.IGNORECASE,
+)
+_UPLOAD_INTENT_RE = re.compile(
+    r"(?:^|\s)@\S|\b(upload(?:ed|s)?|document library|upload library)\b",
     re.IGNORECASE,
 )
 
@@ -140,6 +145,10 @@ def _has_drive_intent(query: str) -> bool:
     return bool(_DRIVE_INTENT_RE.search(query))
 
 
+def _has_upload_intent(query: str) -> bool:
+    return bool(_UPLOAD_INTENT_RE.search(query))
+
+
 def _stem(token: str) -> str:
     if len(token) > 4 and token.endswith("ies"):
         return token[:-3] + "y"
@@ -250,7 +259,8 @@ def select_chat_tools(
     positive = [item for item in ranked if item[0] > 0]
     drive_intent = _has_drive_intent(query_text)
     web_intent = _has_web_intent(query_text)
-    if not positive and not web_intent and not drive_intent:
+    upload_intent = _has_upload_intent(query_text)
+    if not positive and not web_intent and not drive_intent and not upload_intent:
         return capped
 
     selected_names: set[str] = set()
@@ -268,6 +278,13 @@ def select_chat_tools(
                 break
             if web_name in available:
                 selected_names.add(web_name)
+    if upload_intent:
+        available = {name: tool for name, (_, _, tool) in scored.items()}
+        for upload_name in UPLOAD_RESOLVER_TOOL_NAMES:
+            if len(selected_names) >= limit:
+                break
+            if upload_name in available:
+                selected_names.add(upload_name)
     for _score, name, _tool in positive:
         if len(selected_names) >= limit:
             break

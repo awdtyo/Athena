@@ -48,6 +48,22 @@ GOOGLE_TOOL_INSTRUCTIONS = (
     "deployment explicitly allows it."
 )
 
+UPLOAD_TOOL_INSTRUCTIONS = (
+    "The private uploaded document library is separate from local file roots "
+    "and Google Drive. When the user references an upload with @filename, or "
+    "asks about an uploaded file, use the uploaded-document tools. A system "
+    "note may map an @mention to an exact document_id and status; use that "
+    "exact id directly. If no id is known, call list_uploaded_documents "
+    "first and match the display_name; never pass a filename as document_id "
+    "unless the upload tool explicitly accepts a unique @filename. "
+    "summarize_uploaded_document_local and the other upload analysis tools "
+    "are free and local. Do not search Google Drive or local file roots for "
+    "an upload just because a lookup failed, unless the user asked about "
+    "Drive or local files. Never claim an upload is missing before checking "
+    "list_uploaded_documents. If its status is processing, say it is still "
+    "processing; if failed or needs_ocr, report that status."
+)
+
 TOOL_USE_INSTRUCTIONS = (
     "Tools are supplied only as capabilities. You may propose tool calls when "
     "they help answer the user's request; the backend validates all arguments "
@@ -140,6 +156,7 @@ def build_llm_messages(
     voice_mode: bool = False,
     style_notes: list[str] | None = None,
     space_context: str | None = None,
+    upload_context: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build chat messages with identity injected for every provider/model."""
     messages: list[dict[str, Any]] = []
@@ -164,6 +181,8 @@ def build_llm_messages(
         )
     if memory_context:
         messages.append({"role": "system", "content": memory_context})
+    if upload_context:
+        messages.append({"role": "system", "content": upload_context})
     if space_context:
         messages.append({"role": "system", "content": space_context})
     style_context = build_style_notes_context(style_notes)

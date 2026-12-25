@@ -143,6 +143,34 @@ def test_max_tools_is_respected_and_web_priority_is_kept():
     assert _names(one) == ["web_search"]
 
 
+def test_upload_mention_forces_upload_list_and_summary_tools():
+    tools = _schemas() + [
+        _schema(
+            "list_uploaded_documents",
+            "List uploaded personal documents with UUIDs, names and status.",
+            {"status": {}, "limit": {}},
+        ),
+        _schema(
+            "summarize_uploaded_document_local",
+            "Create a local-only summary of an uploaded document.",
+            {"document_id": {}, "focus": {}},
+        ),
+        _schema(
+            "search_uploaded_documents",
+            "Search local chunks of uploaded documents.",
+            {"query": {}, "document_ids": {}},
+        ),
+    ]
+    selected = select_chat_tools(
+        tools,
+        "@DRMS_Semester_Project_Report_Final.pdf give me a summary of this file",
+    )
+    names = set(_names(selected))
+    assert "list_uploaded_documents" in names
+    assert "summarize_uploaded_document_local" in names
+    assert len(selected) <= DEFAULT_CHAT_TOOL_SHORTLIST
+
+
 def test_selection_is_deterministic_with_name_tiebreak():
     tools = [
         _schema("zeta_widget", "Manage a synthetic widget."),
