@@ -32,6 +32,7 @@ import type {
   CustomProviderModelsAddInput,
   DocumentAnalysisResponse,
   DocumentAnalyzeInput,
+  DocumentChunkSummary,
   DocumentColumnDescription,
   DocumentDeleteResponse,
   DocumentDetailResponse,
@@ -97,6 +98,12 @@ import type {
   ProcessedDocumentDetail,
   ProcessFileResponse,
   ProviderInfo,
+  UploadChunkSearchInput,
+  UploadChunkSearchResponse,
+  UploadDetailResponse,
+  UploadOutlineResponse,
+  UploadsListOptions,
+  UploadsResponse,
   ReadyResponse,
   Reminder,
   ReminderCreateInput,
@@ -687,7 +694,7 @@ function detailResearchSource(source: ResearchSource): ResearchSource {
 function cloneProcessedDocument(
   document: ProcessedDocumentDetail,
 ): ProcessedDocument {
-  return {
+  const cloned: ProcessedDocument = {
     id: document.id,
     root_id: document.root_id,
     root_available: document.root_available,
@@ -707,6 +714,25 @@ function cloneProcessedDocument(
     table_summaries: document.table_summaries.map((item) => ({ ...item })),
     created_at: document.created_at,
   };
+  if (document.source !== undefined) cloned.source = document.source;
+  if (document.analysis !== undefined) {
+    cloned.analysis = document.analysis
+      ? JSON.parse(JSON.stringify(document.analysis))
+      : null;
+  }
+  if (document.needs_ocr !== undefined) cloned.needs_ocr = document.needs_ocr;
+  if (document.error_code !== undefined) cloned.error_code = document.error_code;
+  if (document.error_message !== undefined) {
+    cloned.error_message = document.error_message;
+  }
+  if (document.chunk_count !== undefined) {
+    cloned.chunk_count = document.chunk_count;
+  }
+  if (document.content_hash !== undefined) {
+    cloned.content_hash = document.content_hash;
+  }
+  if (document.updated_at !== undefined) cloned.updated_at = document.updated_at;
+  return cloned;
 }
 
 function cloneDocumentDetail(
@@ -721,6 +747,9 @@ function cloneDocumentDetail(
       columns: [...table.columns],
       rows: table.rows.map((row) => [...row]),
     })),
+    ...(document.chunks
+      ? { chunks: document.chunks.map((chunk) => ({ ...chunk })) }
+      : {}),
   };
 }
 
@@ -1230,6 +1259,7 @@ export class MockAthenaApi implements AthenaApi {
   private readonly researchSources = new Map<string, ResearchSource>();
   private readonly researchRuns = new Map<string, ResearchRunDetail>();
   private readonly documents = new Map<string, ProcessedDocumentDetail>();
+  private readonly uploads = new Map<string, ProcessedDocumentDetail>();
   private readonly spaces = new Map<string, Space>();
   private readonly inboxItems = new Map<string, InboxItem>();
   private readonly briefingItems = new Map<string, BriefingItem>();
@@ -1267,6 +1297,8 @@ export class MockAthenaApi implements AthenaApi {
   private researchSequence = 0;
   private researchRunSequence = 0;
   private documentSequence = 0;
+  private uploadSequence = 0;
+  private uploadUsedBytes = 0;
   private readonly toolApprovals = new Map<string, ToolApproval>();
   private readonly cancelledVoiceSessions = new Set<string>();
   private googleConnected = true;
@@ -5721,13 +5753,29 @@ export class MockAthenaApi implements AthenaApi {
         'document_id must be a non-empty string.',
       );
     }
-    const document = this.documents.get(cleaned);
+    const document = this.documents.get(cleaned) ?? this.uploads.get(cleaned);
     if (!document) {
       throw mockError(
         404,
         'document_not_found',
         'Processed document not found.',
       );
+    }
+    return document;
+  }
+
+  private requireMockUpload(documentId: string): ProcessedDocumentDetail {
+    const cleaned = typeof documentId === 'string' ? documentId.trim() : '';
+    if (!cleaned) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'document_id must be a non-empty string.',
+      );
+    }
+    const document = this.uploads.get(cleaned);
+    if (!document) {
+      throw mockError(404, 'upload_not_found', 'Uploaded document not found.');
     }
     return document;
   }
@@ -5909,6 +5957,7 @@ export class MockAthenaApi implements AthenaApi {
       );
     }
     const filtered = [...this.documents.values()]
+      .filter((document) => document.source !== 'upload')
       .filter((document) => !cleanRoot || document.root_id === cleanRoot)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     return {
@@ -6474,6 +6523,21 @@ export class MockAthenaApi implements AthenaApi {
         'document_id must be a non-empty string.',
       );
     }
+    const uploaded = this.uploads.get(cleaned);
+    if (uploaded) {
+      this.uploads.delete(cleaned);
+      this.uploadUsedBytes = Math.max(
+        0,
+        this.uploadUsedBytes - uploaded.size_bytes,
+      );
+      return {
+        deleted: true,
+        document_id: cleaned,
+        original_file_modified: false,
+        stored_original_removed: true,
+        source: 'upload',
+      };
+    }
     if (!this.documents.has(cleaned)) {
       throw mockError(
         404,
@@ -6486,6 +6550,345 @@ export class MockAthenaApi implements AthenaApi {
       deleted: true,
       document_id: cleaned,
       original_file_modified: false,
+      source: 'root',
+    };
+  }
+
+  async uploadDocument(
+    file: File,
+    options: RequestOptions = {},
+  ): Promise<UploadDetailResponse & { deduplicated: boolean }> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const name = (file.name || 'document.txt').trim();
+    const extension = mockExtensionOf(name);
+    const info = mockFormatFor(extension);
+    if (!info) {
+      throw mockError(
+        422,
+        'unsupported_file_type',
+        'This file type is not supported for upload.',
+      );
+    }
+    const sizeBytes =
+      typeof file.size === 'number' && file.size > 0
+        ? file.size
+        : 64;
+    if (sizeBytes > MOCK_FILE_MAX_BYTES) {
+      throw mockError(
+        413,
+        'file_too_large',
+        'The file exceeds the configured size limit.',
+      );
+    }
+    const quotaBytes = 512 * 1024 * 1024;
+    let rawText: string;
+    try {
+      rawText = typeof file.text === 'function' ? await file.text() : '';
+    } catch {
+      rawText = '';
+    }
+    const content =
+      rawText.trim() || `Synthetic demo upload for ${name}.`;
+    const existing = [...this.uploads.values()].find(
+      (item) =>
+        item.display_name === name &&
+        item.size_bytes === sizeBytes &&
+        item.extracted_text === content,
+    );
+    if (existing) {
+      return {
+        document: cloneDocumentDetail(existing),
+        deduplicated: true,
+      };
+    }
+    if (this.uploadUsedBytes + sizeBytes > quotaBytes) {
+      throw mockError(
+        409,
+        'library_quota_exceeded',
+        'The document library quota would be exceeded.',
+      );
+    }
+    this.uploadSequence += 1;
+    const id = `demo-upload-${this.uploadSequence}`;
+    const nowIso = this.now().toISOString();
+    const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+    const outline = content
+      .split(/\r?\n/)
+      .map((line) => line.match(/^#{1,6}\s+(.+)$/)?.[1]?.trim() ?? '')
+      .filter(Boolean)
+      .slice(0, 20);
+    const termCounts = new Map<string, number>();
+    for (const word of content.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []) {
+      termCounts.set(word, (termCounts.get(word) ?? 0) + 1);
+    }
+    const keyTerms = [...termCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([word]) => word);
+    const tables: ProcessedDocumentDetail['tables'] = [];
+    if (extension === '.csv') {
+      const lines = content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (lines.length >= 2) {
+        const columns = lines[0].split(',').map((cell) => cell.trim());
+        const rows = lines
+          .slice(1)
+          .map((line) => line.split(',').map((cell) => cell.trim()));
+        tables.push({
+          name,
+          columns,
+          rows,
+          row_count: rows.length,
+          column_count: columns.length,
+          truncated: false,
+        });
+      }
+    }
+    const summarySource = content.replace(/\s+/g, ' ').trim();
+    const localSummary = summarySource.slice(0, 280);
+    const chunks: DocumentChunkSummary[] = [
+      {
+        id: `${id}-chunk-1`,
+        seq: 1,
+        locator_type: 'section',
+        locator: outline[0] ?? 'Document',
+        locator_index: null,
+        section: outline[0] ?? 'Document',
+        char_start: 0,
+        char_end: content.length,
+        citation: `[${name}, ${outline[0] ?? 'Document'}]`,
+      },
+    ];
+    const detail: ProcessedDocumentDetail = {
+      id,
+      source: 'upload',
+      root_id: 'upload-library',
+      root_available: true,
+      relative_path: `uploads/${id}`,
+      display_name: name,
+      extension,
+      media_type: info.media_type,
+      size_bytes: sizeBytes,
+      source_modified_at: nowIso,
+      word_count: words,
+      char_count: content.length,
+      has_text: content.trim().length > 0,
+      status: 'ready',
+      metadata: {
+        format: info.media_type.split('/').at(-1) ?? 'upload',
+        local_only: true,
+      },
+      warnings: [],
+      table_count: tables.length,
+      table_summaries: tables.map((table, index) => ({
+        index,
+        name: table.name,
+        row_count: table.row_count,
+        column_count: table.column_count,
+        truncated: table.truncated,
+      })),
+      created_at: nowIso,
+      updated_at: nowIso,
+      analysis: {
+        title: name,
+        format: 'upload',
+        extension,
+        size_bytes: sizeBytes,
+        word_count: words,
+        char_count: content.length,
+        language: 'en',
+        outline,
+        tables: tables.map((table, index) => ({
+          index,
+          name: table.name,
+          row_count: table.row_count,
+          column_count: table.column_count,
+          columns: [...table.columns],
+          truncated: table.truncated,
+        })),
+        table_columns: Object.fromEntries(
+          tables.map((table) => [table.name, [...table.columns]]),
+        ),
+        warnings: [],
+        needs_ocr: false,
+        duplicate: false,
+        duplicate_of: null,
+        local_only: true,
+        key_terms: keyTerms,
+        local_summary: localSummary,
+        chunk_count: chunks.length,
+      },
+      needs_ocr: false,
+      error_code: null,
+      error_message: null,
+      chunk_count: chunks.length,
+      content_hash: `demo-hash-${sizeBytes}-${content.length}`,
+      extracted_text: content,
+      excerpt: summarySource.slice(0, 400),
+      tables,
+      chunks,
+    };
+    this.uploads.set(id, detail);
+    this.uploadUsedBytes += sizeBytes;
+    return { document: cloneDocumentDetail(detail), deduplicated: false };
+  }
+
+  async listUploads(
+    options: UploadsListOptions = {},
+  ): Promise<UploadsResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'limit must be between 1 and 100.',
+      );
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw mockError(
+        422,
+        'invalid_file_request',
+        'offset must be a non-negative integer.',
+      );
+    }
+    const filtered = [...this.uploads.values()]
+      .filter((item) => !options.status || item.status === options.status)
+      .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+    return {
+      documents: filtered
+        .slice(offset, offset + limit)
+        .map(cloneProcessedDocument),
+      total: filtered.length,
+      library: {
+        used_bytes: this.uploadUsedBytes,
+        quota_bytes: 512 * 1024 * 1024,
+        max_file_bytes: MOCK_FILE_MAX_BYTES,
+      },
+    };
+  }
+
+  async getUpload(
+    documentId: string,
+    options: RequestOptions = {},
+  ): Promise<UploadDetailResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const document = this.requireMockUpload(documentId);
+    return { document: cloneDocumentDetail(document) };
+  }
+
+  async getUploadOutline(
+    documentId: string,
+    options: RequestOptions = {},
+  ): Promise<UploadOutlineResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const document = this.requireMockUpload(documentId);
+    const analysis = document.analysis ?? {};
+    const outline = Array.isArray(analysis.outline)
+      ? analysis.outline.map(String)
+      : [];
+    const chunks = document.chunks ?? [];
+    return {
+      document_id: document.id,
+      display_name: document.display_name,
+      status: document.status,
+      outline,
+      locators: chunks.map((chunk) => ({
+        locator_type: chunk.locator_type,
+        locator: chunk.locator,
+        locator_index: chunk.locator_index,
+        section: chunk.section,
+        citation: chunk.citation,
+      })),
+      tables: Array.isArray(analysis.tables)
+        ? analysis.tables.map((table) => ({
+            index: Number(table.index ?? 0),
+            name: String(table.name ?? 'Table'),
+            row_count: Number(table.row_count ?? 0),
+            column_count: Number(table.column_count ?? 0),
+            columns: Array.isArray(table.columns)
+              ? table.columns.map(String)
+              : [],
+            truncated: Boolean(table.truncated),
+          }))
+        : [],
+      warnings: [...document.warnings],
+      chunk_count: document.chunk_count ?? chunks.length,
+      metadata: { ...document.metadata },
+    };
+  }
+
+  async searchUploads(
+    input: UploadChunkSearchInput,
+    options: RequestOptions = {},
+  ): Promise<UploadChunkSearchResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const query = input.query.trim();
+    if (!query) {
+      throw mockError(422, 'invalid_file_request', 'query must not be empty.');
+    }
+    const limit = Math.min(input.limit ?? 20, 100);
+    const terms = query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    const ids =
+      Array.isArray(input.document_ids) && input.document_ids.length > 0
+        ? new Set(input.document_ids)
+        : null;
+    const results: UploadChunkSearchResponse['results'] = [];
+    for (const document of this.uploads.values()) {
+      if (ids && !ids.has(document.id)) continue;
+      const lowered = document.extracted_text.toLowerCase();
+      if (terms.some((term) => !lowered.includes(term))) continue;
+      const chunks = document.chunks ?? [];
+      const chunk = chunks[0] ?? {
+        id: `${document.id}-chunk-1`,
+        seq: 1,
+        locator_type: 'section',
+        locator: 'Document',
+        locator_index: null,
+        section: 'Document',
+        char_start: 0,
+        char_end: document.extracted_text.length,
+        citation: `[${document.display_name}, Document]`,
+      };
+      const first = Math.min(
+        ...terms.map((term) => lowered.indexOf(term)).filter((i) => i >= 0),
+      );
+      const start = Math.max(0, first - 80);
+      const end = Math.min(
+        document.extracted_text.length,
+        first + 240,
+      );
+      results.push({
+        chunk_id: chunk.id,
+        document_id: document.id,
+        display_name: document.display_name,
+        extension: document.extension,
+        chunk_index: chunk.seq,
+        locator_type: chunk.locator_type,
+        locator: chunk.locator,
+        locator_index: chunk.locator_index,
+        section: chunk.section,
+        citation: chunk.citation,
+        snippet: document.extracted_text.slice(start, end).replace(/\s+/g, ' ').trim(),
+        score: 1,
+        char_start: chunk.char_start,
+        char_end: chunk.char_end,
+        matched_terms: terms,
+      });
+    }
+    results.sort((a, b) => b.score - a.score);
+    return {
+      query,
+      count: results.slice(0, limit).length,
+      total_matches: results.length,
+      results: results.slice(0, limit),
+      search: 'local_fts5_demo',
     };
   }
 

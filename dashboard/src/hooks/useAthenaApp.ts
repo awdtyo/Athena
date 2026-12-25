@@ -85,6 +85,9 @@ import type {
   TaskPriority,
   TaskStatus,
   TaskUpdateInput,
+  UploadChunkSearchInput,
+  UploadChunkSearchResponse,
+  UploadLibraryUsage,
   VoiceState,
   VoiceStreamEvent,
   VoiceTimings,
@@ -521,6 +524,16 @@ export function useAthenaApp(api: AthenaApi) {
   );
   const [isSummarizingDocument, setIsSummarizingDocument] = useState(false);
   const [isDeletingDocumentId, setIsDeletingDocumentId] = useState<string | null>(null);
+  const [uploads, setUploads] = useState<ProcessedDocument[]>([]);
+  const [uploadTotal, setUploadTotal] = useState(0);
+  const [uploadsStatus, setUploadsStatus] = useState<LoadStatus>('idle');
+  const [uploadsError, setUploadsError] = useState<string | null>(null);
+  const [uploadLibrary, setUploadLibrary] = useState<UploadLibraryUsage | null>(null);
+  const [isUploadingDocuments, setIsUploadingDocuments] = useState(false);
+  const [composerUploadError, setComposerUploadError] = useState<string | null>(null);
+  const [uploadSearchResult, setUploadSearchResult] =
+    useState<UploadChunkSearchResponse | null>(null);
+  const [isSearchingUploads, setIsSearchingUploads] = useState(false);
 
   const [googleStatusInfo, setGoogleStatusInfo] =
     useState<GoogleStatusResponse | null>(null);
@@ -676,6 +689,7 @@ export function useAthenaApp(api: AthenaApi) {
   const filesRequestRef = useRef(0);
   const fileDirectoryRequestRef = useRef(0);
   const documentsRequestRef = useRef(0);
+  const uploadsRequestRef = useRef(0);
   const documentDetailRequestRef = useRef(0);
   const googleRequestRef = useRef(0);
   const googleAuditRequestRef = useRef(0);
@@ -967,6 +981,7 @@ export function useAthenaApp(api: AthenaApi) {
     filesRequestRef.current += 1;
     fileDirectoryRequestRef.current += 1;
     documentsRequestRef.current += 1;
+    uploadsRequestRef.current += 1;
     documentDetailRequestRef.current += 1;
     googleRequestRef.current += 1;
     googleAuditRequestRef.current += 1;
@@ -1050,6 +1065,15 @@ export function useAthenaApp(api: AthenaApi) {
     setDocumentSummary(null);
     setIsSummarizingDocument(false);
     setIsDeletingDocumentId(null);
+    setUploads([]);
+    setUploadTotal(0);
+    setUploadsStatus('idle');
+    setUploadsError(null);
+    setUploadLibrary(null);
+    setIsUploadingDocuments(false);
+    setComposerUploadError(null);
+    setUploadSearchResult(null);
+    setIsSearchingUploads(false);
     setGoogleStatusInfo(null);
     setGoogleLoadStatus('idle');
     setGoogleError(null);
@@ -5222,6 +5246,58 @@ export function useAthenaApp(api: AthenaApi) {
     [api, handleAccessError],
   );
 
+  const loadUploads = useCallback(
+    async (
+      options: { silent?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> => {
+      const { silent = false, signal } = options;
+      const requestId = ++uploadsRequestRef.current;
+      if (!silent) {
+        setUploadsStatus('loading');
+        setUploadsError(null);
+      }
+      try {
+        const payload = await api.listUploads({ signal });
+        if (requestId !== uploadsRequestRef.current || signal?.aborted) {
+          return;
+        }
+        setUploads(payload.documents);
+        setUploadTotal(payload.total);
+        setUploadLibrary(payload.library);
+        setUploadsStatus('ready');
+        setUploadsError(null);
+      } catch (error) {
+        if (
+          requestId !== uploadsRequestRef.current ||
+          signal?.aborted ||
+          isAbortError(error)
+        ) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setUploadsError(errorMessage(error));
+        setUploadsStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const refreshSelectedUpload = useCallback(
+    async (documentId: string): Promise<void> => {
+      try {
+        const payload = await api.getUpload(documentId);
+        if (selectedDocumentIdRef.current === documentId) {
+          setSelectedDocument(payload.document);
+        }
+      } catch {
+        // Polling refreshes are best-effort; transient errors are ignored.
+      }
+    },
+    [api],
+  );
+
   const loadDocuments = useCallback(
     async (
       options: { silent?: boolean; signal?: AbortSignal } = {},
@@ -5299,6 +5375,46 @@ export function useAthenaApp(api: AthenaApi) {
     void loadDocuments({ signal: controller.signal });
     return () => controller.abort();
   }, [authStatus, activeView, loadDocuments]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadUploads({ signal: controller.signal });
+    return () => controller.abort();
+  }, [authStatus, loadUploads]);
+
+  const hasPendingUploads = uploads.some(
+    (item) => item.status === 'uploading' || item.status === 'processing',
+  );
+  const selectedUploadPending =
+    selectedDocument?.source === 'upload' &&
+    (selectedDocument.status === 'uploading' ||
+      selectedDocument.status === 'processing');
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    if (!hasPendingUploads && !selectedUploadPending) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadUploads({ silent: true });
+      const selectedId = selectedDocumentIdRef.current;
+      if (selectedUploadPending && selectedId) {
+        void refreshSelectedUpload(selectedId);
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [
+    authStatus,
+    hasPendingUploads,
+    selectedUploadPending,
+    loadUploads,
+    refreshSelectedUpload,
+  ]);
 
   const clearFileActionError = useCallback(
     () => setFileActionError(null),
@@ -5503,14 +5619,19 @@ export function useAthenaApp(api: AthenaApi) {
       setIsDeletingDocumentId(documentId);
       setFileActionError(null);
       try {
-        await api.deleteDocument(documentId, true);
+        const response = await api.deleteDocument(documentId, true);
         if (selectedDocumentIdRef.current === documentId) {
           clearSelectedDocument();
         }
         setAnnouncement(
-          'Processed document record deleted. The original file was not modified.',
+          response.source === 'upload' || response.stored_original_removed
+            ? 'Uploaded document deleted, including the stored original and search index.'
+            : 'Processed document record deleted. The original file was not modified.',
         );
-        await loadDocuments({ silent: true });
+        await Promise.all([
+          loadDocuments({ silent: true }),
+          loadUploads({ silent: true }),
+        ]);
         return true;
       } catch (error) {
         if (isAbortError(error)) {
@@ -5525,8 +5646,129 @@ export function useAthenaApp(api: AthenaApi) {
         setIsDeletingDocumentId(null);
       }
     },
-    [api, clearSelectedDocument, handleAccessError, loadDocuments],
+    [api, clearSelectedDocument, handleAccessError, loadDocuments, loadUploads],
   );
+
+  const uploadDocument = useCallback(
+    async (file: File): Promise<ProcessedDocumentDetail | null> => {
+      setIsUploadingDocuments(true);
+      setFileActionError(null);
+      setComposerUploadError(null);
+      try {
+        const payload = await api.uploadDocument(file);
+        setSelectedDocument(payload.document);
+        selectedDocumentIdRef.current = payload.document.id;
+        setDocumentDetailStatus('ready');
+        setDocumentDetailError(null);
+        setDocumentAnalysis(null);
+        setDocumentSummary(null);
+        setAnnouncement(
+          payload.deduplicated
+            ? 'This file is already in your document library.'
+            : 'Document uploaded. Local processing has started.',
+        );
+        await Promise.all([
+          loadUploads({ silent: true }),
+          loadDocuments({ silent: true }),
+        ]);
+        return payload.document;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        const message = errorMessage(error);
+        setFileActionError(message);
+        setComposerUploadError(message);
+        return null;
+      } finally {
+        setIsUploadingDocuments(false);
+      }
+    },
+    [api, handleAccessError, loadDocuments, loadUploads],
+  );
+
+  const selectUpload = useCallback(
+    async (documentId: string): Promise<void> => {
+      const requestId = ++documentDetailRequestRef.current;
+      selectedDocumentIdRef.current = documentId;
+      setDocumentDetailStatus('loading');
+      setDocumentDetailError(null);
+      setDocumentAnalysis(null);
+      setDocumentSummary(null);
+      setFileActionError(null);
+      try {
+        const payload = await api.getUpload(documentId);
+        if (
+          requestId !== documentDetailRequestRef.current ||
+          selectedDocumentIdRef.current !== documentId
+        ) {
+          return;
+        }
+        setSelectedDocument(payload.document);
+        setDocumentDetailStatus('ready');
+      } catch (error) {
+        if (
+          requestId !== documentDetailRequestRef.current ||
+          selectedDocumentIdRef.current !== documentId
+        ) {
+          return;
+        }
+        if (isAbortError(error)) {
+          return;
+        }
+        if (handleAccessError(error)) {
+          return;
+        }
+        setDocumentDetailError(errorMessage(error));
+        setDocumentDetailStatus('error');
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const refreshUploads = useCallback(() => {
+    setFileActionError(null);
+    void loadUploads();
+  }, [loadUploads]);
+
+  const searchUploads = useCallback(
+    async (
+      input: UploadChunkSearchInput,
+    ): Promise<UploadChunkSearchResponse | null> => {
+      setIsSearchingUploads(true);
+      setFileActionError(null);
+      try {
+        if (!api.searchUploads) {
+          throw new Error('Upload search is not available.');
+        }
+        const payload = await api.searchUploads(input);
+        setUploadSearchResult(payload);
+        setAnnouncement(
+          `Found ${payload.count} matching uploaded document passage(s).`,
+        );
+        return payload;
+      } catch (error) {
+        if (isAbortError(error)) {
+          return null;
+        }
+        if (handleAccessError(error)) {
+          return null;
+        }
+        setFileActionError(errorMessage(error));
+        return null;
+      } finally {
+        setIsSearchingUploads(false);
+      }
+    },
+    [api, handleAccessError],
+  );
+
+  const clearUploadSearch = useCallback(() => {
+    setUploadSearchResult(null);
+  }, []);
 
   const updateComposerDraft = useCallback((value: string) => {
     setComposerDraft(value);
@@ -7835,6 +8077,15 @@ export function useAthenaApp(api: AthenaApi) {
     documentSummary,
     isSummarizingDocument,
     isDeletingDocumentId,
+    uploads,
+    uploadTotal,
+    uploadsStatus,
+    uploadsError,
+    uploadLibrary,
+    isUploadingDocuments,
+    composerUploadError,
+    uploadSearchResult,
+    isSearchingUploads,
     googleStatusInfo,
     googleLoadStatus,
     googleError,
@@ -7968,6 +8219,11 @@ export function useAthenaApp(api: AthenaApi) {
     analyzeDocument,
     summarizeDocument,
     deleteDocument,
+    uploadDocument,
+    refreshUploads,
+    selectUpload,
+    searchUploads,
+    clearUploadSearch,
     refreshGoogle,
     clearGoogleActionError,
     dismissGoogleNotice,

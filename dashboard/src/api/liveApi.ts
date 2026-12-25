@@ -105,6 +105,12 @@ import type {
   ProcessedDocument,
   ProcessedDocumentDetail,
   ProcessFileResponse,
+  UploadChunkSearchInput,
+  UploadChunkSearchResponse,
+  UploadDetailResponse,
+  UploadOutlineResponse,
+  UploadsListOptions,
+  UploadsResponse,
   ProviderInfo,
   ReadyResponse,
   Reminder,
@@ -1527,7 +1533,13 @@ function isProcessedDocument(value: unknown): value is ProcessedDocument {
     isFiniteNumber(value.word_count) &&
     isFiniteNumber(value.char_count) &&
     typeof value.has_text === 'boolean' &&
-    (value.status === 'processed' || value.status === 'processed_with_warnings') &&
+    (value.status === 'processed' ||
+      value.status === 'processed_with_warnings' ||
+      value.status === 'uploading' ||
+      value.status === 'processing' ||
+      value.status === 'ready' ||
+      value.status === 'failed' ||
+      value.status === 'needs_ocr') &&
     isRecord(value.metadata) &&
     isStringArray(value.warnings) &&
     isFiniteNumber(value.table_count) &&
@@ -1541,7 +1553,20 @@ function isProcessedDocument(value: unknown): value is ProcessedDocument {
         isFiniteNumber(summary.column_count) &&
         typeof summary.truncated === 'boolean',
     ) &&
-    isString(value.created_at)
+    isString(value.created_at) &&
+    (value.source === undefined ||
+      value.source === 'root' ||
+      value.source === 'upload') &&
+    (value.analysis === undefined ||
+      value.analysis === null ||
+      isRecord(value.analysis)) &&
+    (value.needs_ocr === undefined || typeof value.needs_ocr === 'boolean') &&
+    (value.error_code === undefined || isNullableString(value.error_code)) &&
+    (value.error_message === undefined ||
+      isNullableString(value.error_message)) &&
+    (value.chunk_count === undefined ||
+      isFiniteNumber(value.chunk_count)) &&
+    (value.updated_at === undefined || isNullableString(value.updated_at))
   );
 }
 
@@ -1569,7 +1594,98 @@ function isProcessedDocumentDetail(
     isString(record.extracted_text) &&
     isString(record.excerpt) &&
     Array.isArray(record.tables) &&
-    record.tables.every(isDocumentTable)
+    record.tables.every(isDocumentTable) &&
+    (record.chunks === undefined ||
+      (Array.isArray(record.chunks) &&
+        record.chunks.every(
+          (chunk) =>
+            isRecord(chunk) &&
+            isString(chunk.id) &&
+            isFiniteNumber(chunk.seq) &&
+            isString(chunk.locator_type) &&
+            isString(chunk.locator) &&
+            (chunk.locator_index === null ||
+              isFiniteNumber(chunk.locator_index)) &&
+            isNullableString(chunk.section) &&
+            isFiniteNumber(chunk.char_start) &&
+            isFiniteNumber(chunk.char_end) &&
+            isString(chunk.citation),
+        )))
+  );
+}
+
+function isUploadLibraryUsage(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.used_bytes) &&
+    isFiniteNumber(value.quota_bytes) &&
+    isFiniteNumber(value.max_file_bytes)
+  );
+}
+
+function isUploadsResponse(value: unknown): value is UploadsResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.documents) &&
+    value.documents.every(isProcessedDocument) &&
+    isFiniteNumber(value.total) &&
+    isUploadLibraryUsage(value.library)
+  );
+}
+
+function isUploadOutlineResponse(value: unknown): value is UploadOutlineResponse {
+  return (
+    isRecord(value) &&
+    isString(value.document_id) &&
+    isString(value.display_name) &&
+    isString(value.status) &&
+    isStringArray(value.outline) &&
+    isStringArray(value.warnings) &&
+    isFiniteNumber(value.chunk_count) &&
+    isRecord(value.metadata) &&
+    Array.isArray(value.locators) &&
+    value.locators.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.locator_type) &&
+        isString(item.locator) &&
+        (item.locator_index === null || isFiniteNumber(item.locator_index)) &&
+        isNullableString(item.section) &&
+        isString(item.citation),
+    ) &&
+    Array.isArray(value.tables)
+  );
+}
+
+function isUploadChunkSearchResponse(
+  value: unknown,
+): value is UploadChunkSearchResponse {
+  return (
+    isRecord(value) &&
+    isString(value.query) &&
+    isFiniteNumber(value.count) &&
+    isFiniteNumber(value.total_matches) &&
+    isString(value.search) &&
+    Array.isArray(value.results) &&
+    value.results.every(
+      (item) =>
+        isRecord(item) &&
+        isString(item.chunk_id) &&
+        isString(item.document_id) &&
+        isString(item.display_name) &&
+        isString(item.extension) &&
+        isFiniteNumber(item.chunk_index) &&
+        isString(item.locator_type) &&
+        isString(item.locator) &&
+        (item.locator_index === null || isFiniteNumber(item.locator_index)) &&
+        isNullableString(item.section) &&
+        isString(item.citation) &&
+        isString(item.snippet) &&
+        isFiniteNumber(item.score) &&
+        isFiniteNumber(item.char_start) &&
+        isFiniteNumber(item.char_end) &&
+        isStringArray(item.matched_terms),
+    )
   );
 }
 
@@ -4683,6 +4799,126 @@ export class LiveAthenaApi implements AthenaApi {
     }
     const payload = await this.readJson(response);
     if (!isDocumentDeleteResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async uploadDocument(
+    file: File,
+    options: RequestOptions = {},
+  ): Promise<UploadDetailResponse & { deduplicated: boolean }> {
+    const filename = file.name || 'document';
+    const response = await this.fetchRaw(
+      `/files/uploads?filename=${encodeURIComponent(filename)}`,
+      {
+        method: 'POST',
+        rawBody: file,
+        contentType: file.type || 'application/octet-stream',
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (
+      !isRecord(payload) ||
+      !isProcessedDocument(payload.document) ||
+      typeof payload.deduplicated !== 'boolean'
+    ) {
+      throw invalidResponse();
+    }
+    return payload as unknown as UploadDetailResponse & {
+      deduplicated: boolean;
+    };
+  }
+
+  async listUploads(
+    options: UploadsListOptions = {},
+  ): Promise<UploadsResponse> {
+    const params = new URLSearchParams();
+    if (options.status) {
+      params.set('status', options.status);
+    }
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const query = params.toString();
+    const response = await this.fetchRaw(
+      `/files/uploads${query ? `?${query}` : ''}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isUploadsResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async getUpload(
+    documentId: string,
+    options: RequestOptions = {},
+  ): Promise<UploadDetailResponse> {
+    const response = await this.fetchRaw(
+      `/files/uploads/${encodeURIComponent(documentId)}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isRecord(payload) || !isProcessedDocumentDetail(payload.document)) {
+      throw invalidResponse();
+    }
+    return payload as unknown as UploadDetailResponse;
+  }
+
+  async getUploadOutline(
+    documentId: string,
+    options: RequestOptions = {},
+  ): Promise<UploadOutlineResponse> {
+    const response = await this.fetchRaw(
+      `/files/uploads/${encodeURIComponent(documentId)}/outline`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isUploadOutlineResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
+  }
+
+  async searchUploads(
+    input: UploadChunkSearchInput,
+    options: RequestOptions = {},
+  ): Promise<UploadChunkSearchResponse> {
+    const body: Record<string, unknown> = { query: input.query };
+    if (input.document_ids !== undefined) {
+      body.document_ids = input.document_ids;
+    }
+    if (input.limit !== undefined) {
+      body.limit = input.limit;
+    }
+    const response = await this.fetchRaw('/files/uploads/search', {
+      method: 'POST',
+      body,
+      signal: options.signal,
+    });
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isUploadChunkSearchResponse(payload)) {
       throw invalidResponse();
     }
     return payload;

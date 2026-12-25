@@ -176,6 +176,32 @@ systemctl list-timers athena-backup.timer --no-pager
 
 The timer runs daily at 03:30 with `Persistent=true`, a randomized delay up to 15 minutes, `User=athena`, and keeps 14 backups with a 256 MiB free-space reserve.
 
+## Personal document library (uploads)
+
+Uploaded documents live in the managed library configured by `ATHENA_UPLOAD_DIR`. By default this is `ATHENA_DATA_DIR/uploads`, which on the Pi resolves to `/mnt/seafile/athena/data/uploads`. Keep it outside `ATHENA_FILE_ALLOWED_ROOTS` (startup rejects an upload directory inside an allowlisted root). The systemd unit already allows writes under `/mnt/seafile/athena/data`, so the default path needs no unit change; a custom upload directory outside `data/` would also need a `ReadWritePaths=` entry.
+
+Configuration (also documented in `.env.example`):
+
+- `ATHENA_UPLOAD_DIR`: managed storage directory (default `<ATHENA_DATA_DIR>/uploads`).
+- `ATHENA_UPLOAD_MAX_BYTES`: per-file limit, default 25 MiB.
+- `ATHENA_UPLOAD_LIBRARY_QUOTA_BYTES`: total library quota, default 512 MiB (range 1 MiB–10 GiB; on the Pi 500 MiB–1 GiB is recommended).
+- `ATHENA_UPLOAD_CHUNK_CHARS` / `ATHENA_UPLOAD_CHUNK_OVERLAP_CHARS`: local chunk size and overlap for `document_chunks` / FTS5 search; overlap must be smaller than chunk size.
+- `ATHENA_UPLOAD_MAX_CHUNKS_PER_DOCUMENT`: cap on indexed chunks per document.
+- `ATHENA_UPLOAD_ALLOWED_EXTENSIONS`: comma-separated allowlist (PDF, DOCX, Markdown, TXT/log, CSV/TSV, XLSX, PPTX, IPYNB). Macro-enabled and unsafe variants are rejected.
+- `ATHENA_UPLOAD_INGEST_POLL_SECONDS`: polling interval for the single local ingestion worker.
+
+Processing is durable and single-flight on the Pi: uploads are recorded in SQLite, processed one at a time by a background worker, and never make network calls during automatic parsing or analysis. Interrupted uploads are recovered as failed on startup. Scan-only PDFs are marked `needs_ocr`.
+
+Backups: `scripts/backup_sqlite.py` backs up the SQLite database (including upload metadata, extracted text, chunks and FTS5 index), not the original upload files. Back up the upload directory separately with the same cadence, for example:
+
+```bash
+rsync -a --delete /mnt/seafile/athena/data/uploads/ /mnt/seafile/athena/backups/uploads/
+```
+
+Restore the database and upload directory together so stored originals match their metadata. Deleting an upload through the dashboard removes its original, extracted text, chunks and search index entries.
+
+Pi resource notes: keep one ingestion worker (the default), prefer the 500 MiB–1 GiB quota, and avoid uploading very large PDFs/spreadsheets over Tailscale in one batch. The worker bounds extracted text, table rows and chunk counts; still check `df -h /mnt/seafile` and `journalctl -u athena.service` if processing slows down. Never build the Vite dashboard on the Pi; build on the laptop and copy `dist/` as described above.
+
 ## Monitoring behavior
 
 The authenticated dashboard calls `GET /system/status`. Monitoring is read-only and uses:

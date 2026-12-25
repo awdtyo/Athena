@@ -997,6 +997,81 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=20,
+        name="managed_upload_library_and_chunks",
+        statements=(
+            "ALTER TABLE documents ADD COLUMN source TEXT NOT NULL DEFAULT 'root'",
+            "ALTER TABLE documents ADD COLUMN storage_id TEXT",
+            "ALTER TABLE documents ADD COLUMN content_hash TEXT",
+            "ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'",
+            "ALTER TABLE documents ADD COLUMN error_code TEXT",
+            "ALTER TABLE documents ADD COLUMN error_message TEXT",
+            "ALTER TABLE documents ADD COLUMN analysis_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE documents ADD COLUMN updated_at TEXT",
+            "ALTER TABLE documents ADD COLUMN chunk_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE documents ADD COLUMN duplicate_of TEXT",
+            """
+            CREATE INDEX documents_source_created_idx
+                ON documents (source, created_at DESC)
+            """,
+            """
+            CREATE UNIQUE INDEX documents_upload_hash_idx
+                ON documents (content_hash)
+                WHERE source = 'upload' AND content_hash IS NOT NULL
+            """,
+            """
+            CREATE TABLE document_chunks (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL
+                    REFERENCES documents(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                locator_type TEXT NOT NULL DEFAULT 'text',
+                locator TEXT NOT NULL DEFAULT '',
+                locator_index INTEGER,
+                section TEXT,
+                char_start INTEGER NOT NULL DEFAULT 0,
+                char_end INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                UNIQUE (document_id, seq)
+            )
+            """,
+            """
+            CREATE INDEX document_chunks_document_idx
+                ON document_chunks (document_id, seq)
+            """,
+            """
+            CREATE VIRTUAL TABLE document_chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                content,
+                tokenize = 'porter unicode61'
+            )
+            """,
+            """
+            CREATE TRIGGER document_chunks_fts_insert
+            AFTER INSERT ON document_chunks BEGIN
+                DELETE FROM document_chunks_fts WHERE chunk_id = new.id;
+                INSERT INTO document_chunks_fts (chunk_id, content)
+                VALUES (new.id, new.content);
+            END
+            """,
+            """
+            CREATE TRIGGER document_chunks_fts_update
+            AFTER UPDATE OF content ON document_chunks BEGIN
+                DELETE FROM document_chunks_fts WHERE chunk_id = old.id;
+                INSERT INTO document_chunks_fts (chunk_id, content)
+                VALUES (new.id, new.content);
+            END
+            """,
+            """
+            CREATE TRIGGER document_chunks_fts_delete
+            AFTER DELETE ON document_chunks BEGIN
+                DELETE FROM document_chunks_fts WHERE chunk_id = old.id;
+            END
+            """,
+        ),
+    ),
 )
 
 

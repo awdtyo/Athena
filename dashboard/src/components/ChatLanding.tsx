@@ -13,7 +13,7 @@ import {
 import { Composer } from './Composer';
 import type { PendingImageAttachment } from '../lib/imageAttach';
 import { LANDING_COPY } from '../lib/copy';
-import type { SmartInputTarget } from '../lib/smartInput';
+import type { MentionDocument, SmartInputTarget } from '../lib/smartInput';
 import {
   VoiceMicButton,
   VoiceStatus,
@@ -80,6 +80,10 @@ interface ChatLandingProps {
   imageError?: string | null;
   imageHint?: string | null;
   imageBusy?: boolean;
+  documentMentions?: MentionDocument[];
+  onUploadDocument?: (file: File) => void | Promise<unknown>;
+  uploadBusy?: boolean;
+  uploadError?: string | null;
 }
 
 export function ChatLanding({
@@ -115,6 +119,10 @@ export function ChatLanding({
   imageError,
   imageHint,
   imageBusy,
+  documentMentions,
+  onUploadDocument,
+  uploadBusy,
+  uploadError,
 }: ChatLandingProps) {
   const [starterFocus, setStarterFocus] = useState(0);
   const voiceActive = voice.state !== 'idle' && voice.state !== 'error';
@@ -225,6 +233,10 @@ export function ChatLanding({
             imageError={imageError}
             imageHint={imageHint}
             imageBusy={imageBusy}
+            documentMentions={documentMentions}
+            onUploadDocument={onUploadDocument}
+            uploadBusy={uploadBusy}
+            uploadError={uploadError}
           />
         </div>
 

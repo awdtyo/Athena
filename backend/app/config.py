@@ -314,6 +314,27 @@ class Settings(BaseSettings):
         default=12000, ge=500, le=50000
     )
 
+    # Managed personal document library. Uploads live outside the allowlisted
+    # roots in an opaque-id directory and are only stored with original bytes,
+    # extracted text and local chunks. No automatic external calls are made.
+    upload_dir: Path | None = None
+    upload_max_bytes: int = Field(
+        default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024
+    )
+    upload_library_quota_bytes: int = Field(
+        default=512 * 1024 * 1024, ge=1024 * 1024, le=10 * 1024 * 1024 * 1024
+    )
+    upload_chunk_chars: int = Field(default=1200, ge=200, le=4000)
+    upload_chunk_overlap_chars: int = Field(default=150, ge=0, le=1000)
+    upload_max_chunks_per_document: int = Field(
+        default=2000, ge=1, le=20000
+    )
+    upload_allowed_extensions: str = (
+        ".pdf,.docx,.md,.markdown,.txt,.text,.log,.csv,.tsv,"
+        ".xlsx,.pptx,.ipynb"
+    )
+    upload_ingest_poll_seconds: float = Field(default=0.5, gt=0, le=60)
+
     tool_approval_ttl_seconds: int = Field(default=600, ge=30, le=3600)
 
     # Phase 6: bounded undo window for Athena-initiated actions and the
@@ -458,6 +479,16 @@ class Settings(BaseSettings):
             return Path(cleaned)
         return value
 
+    @field_validator("upload_dir", mode="before")
+    @classmethod
+    def _validate_optional_upload_dir(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return Path(cleaned) if cleaned else None
+        return value
+
     @field_validator("storage_mount_path", mode="before")
     @classmethod
     def _validate_optional_mount_path(cls, value: Any) -> Any:
@@ -475,12 +506,59 @@ class Settings(BaseSettings):
             raise ValueError("service_name must be a safe systemd .service unit name")
         return value
 
+    @field_validator("upload_allowed_extensions", mode="before")
+    @classmethod
+    def _validate_upload_extensions(cls, value: Any) -> Any:
+        from backend.app.file_parsers import normalize_extension
+
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("upload_allowed_extensions must be comma-separated text")
+        supported = {
+            ".pdf",
+            ".docx",
+            ".md",
+            ".markdown",
+            ".txt",
+            ".text",
+            ".log",
+            ".csv",
+            ".tsv",
+            ".xlsx",
+            ".pptx",
+            ".ipynb",
+        }
+        cleaned: list[str] = []
+        for raw in value.split(","):
+            item = raw.strip().lower()
+            if not item:
+                continue
+            extension = normalize_extension(item)
+            if extension not in supported:
+                raise ValueError(
+                    f"upload_allowed_extensions contains unsupported or unsafe format: {extension}"
+                )
+            if extension not in cleaned:
+                cleaned.append(extension)
+        return ",".join(cleaned)
+
     @model_validator(mode="after")
     def _validate_disk_thresholds(self) -> "Settings":
         if self.disk_critical_percent < self.disk_warning_percent:
             raise ValueError(
                 "disk_critical_percent must be greater than or equal to disk_warning_percent"
             )
+        if self.upload_chunk_overlap_chars >= self.upload_chunk_chars:
+            raise ValueError(
+                "upload_chunk_overlap_chars must be smaller than upload_chunk_chars"
+            )
+        upload_resolved = self.effective_upload_dir
+        for root in self.file_allowed_root_paths:
+            if upload_resolved == root or root in upload_resolved.parents:
+                raise ValueError(
+                    "upload_dir must be outside ATHENA_FILE_ALLOWED_ROOTS"
+                )
         return self
 
     @field_validator("allowed_hosts")
@@ -894,6 +972,21 @@ class Settings(BaseSettings):
         if self.search_provider == "brave" and "brave" not in order:
             order.insert(0, "brave")
         return order
+
+    @property
+    def upload_allowed_extension_set(self) -> frozenset[str]:
+        return frozenset(
+            item for item in self.upload_allowed_extensions.split(",") if item
+        )
+
+    @property
+    def effective_upload_dir(self) -> Path:
+        if self.upload_dir is None:
+            return (self.data_dir / "uploads").resolve(strict=False)
+        upload_dir = self.upload_dir.expanduser()
+        if not upload_dir.is_absolute():
+            upload_dir = Path.cwd() / upload_dir
+        return upload_dir.resolve(strict=False)
 
     @property
     def file_allowed_root_paths(self) -> tuple[Path, ...]:

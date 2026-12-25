@@ -390,6 +390,14 @@ class FileService:
         *,
         include_content: bool = False,
     ) -> dict[str, Any]:
+        if record.get("source") == "upload":
+            from backend.app.uploads import serialize_upload_document
+
+            return serialize_upload_document(
+                record,
+                repository=self.repository,
+                include_content=include_content,
+            )
         warnings = _json_list(record.get("warnings_json"))
         tables = _json_list(record.get("tables_json"))
         metadata = _json_dict(record.get("metadata_json"))
@@ -1045,15 +1053,23 @@ class FileService:
             )
         if not isinstance(document_id, str) or not document_id.strip():
             raise FileValidationError("document_id must be a non-empty string.")
-        deleted = self.repository.delete_document(document_id.strip())
+        clean_id = document_id.strip()
+        existing = self.repository.get_document(clean_id)
+        if existing is not None and existing.get("source") == "upload":
+            from backend.app.uploads import UploadService
+
+            return UploadService(
+                settings=self.settings, repository=self.repository
+            ).delete_upload(clean_id, confirm)
+        deleted = self.repository.delete_document(clean_id)
         if not deleted:
             raise DocumentNotFoundError()
         logger.info(
             "processed_document_deleted",
-            extra={"fields": {"document_id": document_id.strip()}},
+            extra={"fields": {"document_id": clean_id}},
         )
         return {
             "deleted": True,
-            "document_id": document_id.strip(),
+            "document_id": clean_id,
             "original_file_modified": False,
         }

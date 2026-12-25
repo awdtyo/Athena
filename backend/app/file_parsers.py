@@ -99,6 +99,9 @@ class ParsedDocument:
     metadata: dict[str, Any] = field(default_factory=dict)
     tables: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Ordered structural blocks used for citation-aware chunking. Each block
+    # carries text plus locator metadata (page/section/slide/sheet/cell).
+    blocks: list[dict[str, Any]] = field(default_factory=list)
 
 
 def normalize_extension(extension: str) -> str:
@@ -268,9 +271,53 @@ def _parse_text_file(
             if line.lstrip().startswith("#")
         ][:50]
         metadata["headings"] = headings
+    blocks: list[dict[str, Any]] = []
+    if markdown and text:
+        current_lines: list[str] = []
+        current_heading: str | None = None
+        section_index = 0
+        def _flush() -> None:
+            nonlocal section_index
+            body = "\n".join(current_lines).strip()
+            if not body:
+                return
+            blocks.append(
+                {
+                    "text": body,
+                    "locator_type": "section" if current_heading else "text",
+                    "locator": current_heading or "Document",
+                    "locator_index": section_index,
+                    "section": current_heading,
+                }
+            )
+            section_index += 1
+        for line in text.splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                heading = stripped.lstrip("#").strip()[:200]
+                if current_lines or current_heading:
+                    _flush()
+                    current_lines = []
+                current_heading = heading or current_heading
+                current_lines.append(line)
+            else:
+                current_lines.append(line)
+        _flush()
+    if not blocks and text:
+        blocks.append(
+            {
+                "text": text,
+                "locator_type": "text",
+                "locator": "Document",
+                "locator_index": 0,
+                "section": None,
+            }
+        )
     if not text:
         _add_warning(warnings, "no_extractable_text")
-    return ParsedDocument(text=text, metadata=metadata, warnings=warnings)
+    return ParsedDocument(
+        text=text, metadata=metadata, warnings=warnings, blocks=blocks
+    )
 
 
 def _parse_delimited(
@@ -328,8 +375,21 @@ def _parse_delimited(
         "column_count": table["column_count"] if table else 0,
         "table_count": len(tables),
     }
+    blocks = [
+        {
+            "text": text,
+            "locator_type": "table",
+            "locator": filename[:120],
+            "locator_index": 0,
+            "section": None,
+        }
+    ] if text else []
     return ParsedDocument(
-        text=text, metadata=metadata, tables=tables, warnings=warnings
+        text=text,
+        metadata=metadata,
+        tables=tables,
+        warnings=warnings,
+        blocks=blocks,
     )
 
 
@@ -427,6 +487,7 @@ def _parse_pdf(data: bytes, limits: ParseLimits) -> ParsedDocument:
     if page_count > _MAX_PDF_PAGES:
         _add_warning(warnings, "pdf_page_limit_reached")
     chunks: list[str] = []
+    blocks: list[dict[str, Any]] = []
     used = 0
     pages_read = 0
     truncated = False
@@ -445,11 +506,30 @@ def _parse_pdf(data: bytes, limits: ParseLimits) -> ParsedDocument:
             truncated = True
             break
         if len(cleaned) > remaining:
-            chunks.append(cleaned[:remaining].rstrip())
+            piece = cleaned[:remaining].rstrip()
+            chunks.append(piece)
+            blocks.append(
+                {
+                    "text": piece,
+                    "locator_type": "page",
+                    "locator": str(index + 1),
+                    "locator_index": index + 1,
+                    "section": None,
+                }
+            )
             used = limits.max_text_chars
             truncated = True
             break
         chunks.append(cleaned)
+        blocks.append(
+            {
+                "text": cleaned,
+                "locator_type": "page",
+                "locator": str(index + 1),
+                "locator_index": index + 1,
+                "section": None,
+            }
+        )
         used += len(cleaned) + 2
     if truncated or (pages_read < page_count):
         _add_warning(warnings, "text_truncated")
@@ -473,7 +553,9 @@ def _parse_pdf(data: bytes, limits: ParseLimits) -> ParsedDocument:
                     metadata[field_name] = _normalize_cell(value)[:300]
     except Exception:
         pass
-    return ParsedDocument(text=text, metadata=metadata, warnings=warnings)
+    return ParsedDocument(
+        text=text, metadata=metadata, warnings=warnings, blocks=blocks
+    )
 
 
 def _parse_xlsx(data: bytes, limits: ParseLimits) -> ParsedDocument:
@@ -526,6 +608,7 @@ def _parse_xlsx(data: bytes, limits: ParseLimits) -> ParsedDocument:
             )
 
         tables: list[dict[str, Any]] = []
+        blocks: list[dict[str, Any]] = []
         table_budget = [_MAX_TABLE_TOTAL_CHARS]
         text_parts: list[str] = []
         text_used = 0
@@ -641,12 +724,31 @@ def _parse_xlsx(data: bytes, limits: ParseLimits) -> ParsedDocument:
                     _add_warning(warnings, "text_truncated")
                     break
                 if len(sheet_block) > remaining:
-                    text_parts.append(sheet_block[:remaining].rstrip())
+                    piece = sheet_block[:remaining].rstrip()
+                    text_parts.append(piece)
+                    blocks.append(
+                        {
+                            "text": piece,
+                            "locator_type": "sheet",
+                            "locator": sheet_name[:120],
+                            "locator_index": sheet_index + 1,
+                            "section": sheet_name[:200],
+                        }
+                    )
                     text_used = limits.max_text_chars
                     truncated_any = True
                     _add_warning(warnings, "text_truncated")
                     break
                 text_parts.append(sheet_block)
+                blocks.append(
+                    {
+                        "text": sheet_block,
+                        "locator_type": "sheet",
+                        "locator": sheet_name[:120],
+                        "locator_index": sheet_index + 1,
+                        "section": sheet_name[:200],
+                    }
+                )
                 text_used += len(sheet_block) + 2
     text = _truncate_text("\n".join(text_parts), limits.max_text_chars, warnings)
     if truncated_any:
@@ -660,7 +762,11 @@ def _parse_xlsx(data: bytes, limits: ParseLimits) -> ParsedDocument:
         "table_count": len(tables),
     }
     return ParsedDocument(
-        text=text, metadata=metadata, tables=tables, warnings=warnings
+        text=text,
+        metadata=metadata,
+        tables=tables,
+        warnings=warnings,
+        blocks=blocks,
     )
 
 
@@ -699,6 +805,7 @@ def _parse_docx(data: bytes, limits: ParseLimits) -> ParsedDocument:
         if body is None:
             raise DocumentParseError("The Word document structure is invalid.")
         paragraphs: list[str] = []
+        blocks: list[dict[str, Any]] = []
         text_parts: list[str] = []
         raw_tables: list[tuple[str, list[list[str]]]] = []
         for child in body:
@@ -708,6 +815,15 @@ def _parse_docx(data: bytes, limits: ParseLimits) -> ParsedDocument:
                 )
                 if paragraph:
                     paragraphs.append(paragraph)
+                    blocks.append(
+                        {
+                            "text": paragraph,
+                            "locator_type": "paragraph",
+                            "locator": str(len(paragraphs)),
+                            "locator_index": len(paragraphs),
+                            "section": None,
+                        }
+                    )
                     text_parts.append(paragraph)
             elif child.tag == f"{_W_NS}tbl":
                 rows: list[list[str]] = []
@@ -765,13 +881,27 @@ def _parse_docx(data: bytes, limits: ParseLimits) -> ParsedDocument:
         )
         if table is not None:
             tables.append(table)
-            text_parts.append(f"{name}:\n{_table_text(table)}")
+            block_text = f"{name}:\n{_table_text(table)}"
+            text_parts.append(block_text)
+            blocks.append(
+                {
+                    "text": block_text,
+                    "locator_type": "table",
+                    "locator": name[:120],
+                    "locator_index": len(tables),
+                    "section": None,
+                }
+            )
     text = _truncate_text("\n\n".join(text_parts), limits.max_text_chars, warnings)
     if not text:
         _add_warning(warnings, "no_extractable_text")
     metadata["table_count"] = len(tables)
     return ParsedDocument(
-        text=text, metadata=metadata, tables=tables, warnings=warnings
+        text=text,
+        metadata=metadata,
+        tables=tables,
+        warnings=warnings,
+        blocks=blocks,
     )
 
 
@@ -794,6 +924,7 @@ def _parse_pptx(data: bytes, limits: ParseLimits) -> ParsedDocument:
         total_slides = len(slide_members)
         slide_members = slide_members[:_MAX_SLIDES]
         chunks: list[str] = []
+        blocks: list[dict[str, Any]] = []
         used = 0
         truncated = False
         first_heading = ""
@@ -822,11 +953,30 @@ def _parse_pptx(data: bytes, limits: ParseLimits) -> ParsedDocument:
                 truncated = True
                 break
             if len(block) > remaining:
-                chunks.append(block[:remaining].rstrip())
+                piece = block[:remaining].rstrip()
+                chunks.append(piece)
+                blocks.append(
+                    {
+                        "text": piece,
+                        "locator_type": "slide",
+                        "locator": str(order),
+                        "locator_index": order,
+                        "section": paragraphs[0][:200] if paragraphs else None,
+                    }
+                )
                 used = limits.max_text_chars
                 truncated = True
                 break
             chunks.append(block)
+            blocks.append(
+                {
+                    "text": block,
+                    "locator_type": "slide",
+                    "locator": str(order),
+                    "locator_index": order,
+                    "section": paragraphs[0][:200] if paragraphs else None,
+                }
+            )
             used += len(block) + 2
         core_data = _read_zip_member(
             archive, "docProps/core.xml", min(limits.max_zip_member_bytes, 1_000_000)
@@ -854,7 +1004,9 @@ def _parse_pptx(data: bytes, limits: ParseLimits) -> ParsedDocument:
         metadata["title"] = first_heading
     if not text:
         _add_warning(warnings, "no_extractable_text")
-    return ParsedDocument(text=text, metadata=metadata, warnings=warnings)
+    return ParsedDocument(
+        text=text, metadata=metadata, warnings=warnings, blocks=blocks
+    )
 
 
 def _ipynb_join(value: Any) -> str:
@@ -908,6 +1060,7 @@ def _parse_ipynb(data: bytes, limits: ParseLimits) -> ParsedDocument:
     if len(raw_cells) > _MAX_NOTEBOOK_CELLS:
         _add_warning(warnings, "cell_limit_reached")
     chunks: list[str] = []
+    blocks: list[dict[str, Any]] = []
     used = 0
     truncated = len(raw_cells) > _MAX_NOTEBOOK_CELLS
     for index, cell in enumerate(raw_cells[:_MAX_NOTEBOOK_CELLS], start=1):
@@ -946,12 +1099,31 @@ def _parse_ipynb(data: bytes, limits: ParseLimits) -> ParsedDocument:
             _add_warning(warnings, "text_truncated")
             break
         if len(block) > remaining:
-            chunks.append(block[:remaining].rstrip())
+            piece = block[:remaining].rstrip()
+            chunks.append(piece)
+            blocks.append(
+                {
+                    "text": piece,
+                    "locator_type": "cell",
+                    "locator": str(index),
+                    "locator_index": index,
+                    "section": f"Cell {index} [{cell_type}]"[:200],
+                }
+            )
             used = limits.max_text_chars
             truncated = True
             _add_warning(warnings, "text_truncated")
             break
         chunks.append(block)
+        blocks.append(
+            {
+                "text": block,
+                "locator_type": "cell",
+                "locator": str(index),
+                "locator_index": index,
+                "section": f"Cell {index} [{cell_type}]"[:200],
+            }
+        )
         used += len(block) + 2
     if truncated and "text_truncated" not in warnings:
         _add_warning(warnings, "text_truncated")
@@ -963,7 +1135,9 @@ def _parse_ipynb(data: bytes, limits: ParseLimits) -> ParsedDocument:
         "encoding": encoding,
         "cell_count": len(raw_cells),
     }
-    return ParsedDocument(text=text, metadata=metadata, warnings=warnings)
+    return ParsedDocument(
+        text=text, metadata=metadata, warnings=warnings, blocks=blocks
+    )
 
 
 def parse_document(

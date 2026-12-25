@@ -1386,8 +1386,61 @@ export interface DocumentTableSummary {
   truncated: boolean;
 }
 
+export type UploadDocumentStatus =
+  | 'uploading'
+  | 'processing'
+  | 'ready'
+  | 'failed'
+  | 'needs_ocr';
+
+export interface UploadTableAnalysis {
+  index: number;
+  name: string;
+  row_count: number;
+  column_count: number;
+  columns: string[];
+  truncated: boolean;
+}
+
+export interface UploadDocumentAnalysis {
+  title?: string;
+  format?: string;
+  extension?: string;
+  size_bytes?: number;
+  word_count?: number;
+  char_count?: number;
+  page_count?: number;
+  language?: string | null;
+  outline?: string[];
+  tables?: UploadTableAnalysis[];
+  table_columns?: Record<string, string[]>;
+  warnings?: string[];
+  needs_ocr?: boolean;
+  duplicate?: boolean;
+  duplicate_of?: string | null;
+  local_only?: boolean;
+  key_terms?: string[];
+  local_summary?: string;
+  chunk_count?: number;
+  failures?: string[];
+  [key: string]: unknown;
+}
+
+export interface DocumentChunkSummary {
+  id: string;
+  seq: number;
+  locator_type: string;
+  locator: string;
+  locator_index: number | null;
+  section: string | null;
+  char_start: number;
+  char_end: number;
+  citation: string;
+}
+
 export interface ProcessedDocument {
   id: string;
+  source?: 'root' | 'upload';
   root_id: string;
   root_available: boolean;
   relative_path: string;
@@ -1399,12 +1452,22 @@ export interface ProcessedDocument {
   word_count: number;
   char_count: number;
   has_text: boolean;
-  status: 'processed' | 'processed_with_warnings';
+  status:
+    | 'processed'
+    | 'processed_with_warnings'
+    | UploadDocumentStatus;
   metadata: Record<string, unknown>;
   warnings: string[];
   table_count: number;
   table_summaries: DocumentTableSummary[];
   created_at: string;
+  analysis?: UploadDocumentAnalysis | null;
+  needs_ocr?: boolean;
+  error_code?: string | null;
+  error_message?: string | null;
+  chunk_count?: number;
+  content_hash?: string | null;
+  updated_at?: string | null;
 }
 
 export interface DocumentTable {
@@ -1420,6 +1483,7 @@ export interface ProcessedDocumentDetail extends ProcessedDocument {
   extracted_text: string;
   excerpt: string;
   tables: DocumentTable[];
+  chunks?: DocumentChunkSummary[];
 }
 
 export interface ProcessFileResponse {
@@ -1571,6 +1635,82 @@ export interface DocumentDeleteResponse {
   deleted: true;
   document_id: string;
   original_file_modified: false;
+  stored_original_removed?: boolean;
+  source?: 'root' | 'upload';
+}
+
+export interface UploadLibraryUsage {
+  used_bytes: number;
+  quota_bytes: number;
+  max_file_bytes: number;
+}
+
+export interface UploadsListOptions extends RequestOptions {
+  status?: UploadDocumentStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UploadsResponse {
+  documents: ProcessedDocument[];
+  total: number;
+  library: UploadLibraryUsage;
+}
+
+export interface UploadDetailResponse {
+  document: ProcessedDocumentDetail;
+}
+
+export interface UploadOutlineLocator {
+  locator_type: string;
+  locator: string;
+  locator_index: number | null;
+  section: string | null;
+  citation: string;
+}
+
+export interface UploadOutlineResponse {
+  document_id: string;
+  display_name: string;
+  status: string;
+  outline: string[];
+  locators: UploadOutlineLocator[];
+  tables: UploadTableAnalysis[];
+  warnings: string[];
+  chunk_count: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface UploadChunkSearchInput {
+  query: string;
+  document_ids?: string[] | null;
+  limit?: number;
+}
+
+export interface UploadChunkSearchResult {
+  chunk_id: string;
+  document_id: string;
+  display_name: string;
+  extension: string;
+  chunk_index: number;
+  locator_type: string;
+  locator: string;
+  locator_index: number | null;
+  section: string | null;
+  citation: string;
+  snippet: string;
+  score: number;
+  char_start: number;
+  char_end: number;
+  matched_terms: string[];
+}
+
+export interface UploadChunkSearchResponse {
+  query: string;
+  count: number;
+  total_matches: number;
+  results: UploadChunkSearchResult[];
+  search: string;
 }
 
 /* ---------- Phase 7: Google account integration ---------- */
@@ -2522,6 +2662,23 @@ export interface AthenaApi {
     confirm: boolean,
     options?: RequestOptions,
   ): Promise<DocumentDeleteResponse>;
+  uploadDocument(
+    file: File,
+    options?: RequestOptions,
+  ): Promise<UploadDetailResponse & { deduplicated: boolean }>;
+  listUploads(options?: UploadsListOptions): Promise<UploadsResponse>;
+  getUpload(
+    documentId: string,
+    options?: RequestOptions,
+  ): Promise<UploadDetailResponse>;
+  getUploadOutline(
+    documentId: string,
+    options?: RequestOptions,
+  ): Promise<UploadOutlineResponse>;
+  searchUploads?(
+    input: UploadChunkSearchInput,
+    options?: RequestOptions,
+  ): Promise<UploadChunkSearchResponse>;
   getGoogleStatus(options?: RequestOptions): Promise<GoogleStatusResponse>;
   startGoogleOAuth(options?: RequestOptions): Promise<GoogleOAuthStartResponse>;
   disconnectGoogle(options?: RequestOptions): Promise<GoogleDisconnectResponse>;

@@ -256,6 +256,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
   }
 
   const provider = app.readiness?.checks.llm_provider;
+  const composerDocumentMentions = app.uploads
+    .filter((item) => item.status === 'ready')
+    .map((item) => ({ id: item.id, display_name: item.display_name }));
   const isToday = app.activeView === 'today';
   const isSearch = app.activeView === 'search';
   const isIntelligence = app.activeView === 'intelligence';
@@ -717,6 +720,19 @@ export function App({ api, apiBaseUrl }: AppProps) {
               documentSummary={app.documentSummary}
               isSummarizingDocument={app.isSummarizingDocument}
               isDeletingDocumentId={app.isDeletingDocumentId}
+              uploads={app.uploads}
+              uploadTotal={app.uploadTotal}
+              uploadsStatus={app.uploadsStatus}
+              uploadsError={app.uploadsError}
+              uploadLibrary={app.uploadLibrary}
+              isUploadingDocuments={app.isUploadingDocuments}
+              uploadSearchResult={app.uploadSearchResult}
+              isSearchingUploads={app.isSearchingUploads}
+              onRefreshUploads={app.refreshUploads}
+              onUploadDocument={app.uploadDocument}
+              onSelectUpload={app.selectUpload}
+              onSearchUploads={app.searchUploads}
+              onClearUploadSearch={app.clearUploadSearch}
               onClearActionError={app.clearFileActionError}
               onRefreshRoots={app.refreshFileRoots}
               onRefreshDirectory={app.refreshFileDirectory}
@@ -1055,6 +1071,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
               imageError={app.imageError}
               imageHint={app.imageHint}
               imageBusy={app.isPreparingImages}
+              documentMentions={composerDocumentMentions}
+              onUploadDocument={app.uploadDocument}
+              uploadBusy={app.isUploadingDocuments}
+              uploadError={app.composerUploadError}
             />
           ) : (
             <ChatLanding
@@ -1102,6 +1122,10 @@ export function App({ api, apiBaseUrl }: AppProps) {
               imageError={app.imageError}
               imageHint={app.imageHint}
               imageBusy={app.isPreparingImages}
+              documentMentions={composerDocumentMentions}
+              onUploadDocument={app.uploadDocument}
+              uploadBusy={app.isUploadingDocuments}
+              uploadError={app.composerUploadError}
             />
           )}
           </Suspense>

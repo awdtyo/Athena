@@ -117,7 +117,11 @@ function isWhitespace(char: string): boolean {
 }
 
 /** Locate an active slash-command or @mention token at the caret. */
-export function findSmartInputTrigger(value: string, caret: number): SmartInputTrigger | null {
+export function findSmartInputTrigger(
+  value: string,
+  caret: number,
+  documentMentions: SmartInputSuggestion[] = [],
+): SmartInputTrigger | null {
   if (caret < 1 || caret > value.length) {
     return null;
   }
@@ -143,7 +147,10 @@ export function findSmartInputTrigger(value: string, caret: number): SmartInputT
   if (query.includes(marker)) {
     return null;
   }
-  const source = marker === '/' ? SLASH_COMMANDS : MENTIONS;
+  const source =
+    marker === '/'
+      ? SLASH_COMMANDS
+      : [...documentMentions, ...MENTIONS];
   const needle = query.toLowerCase();
   const items = source.filter((item) =>
     item.label.slice(1).toLowerCase().startsWith(needle),
@@ -159,6 +166,11 @@ export function findSmartInputTrigger(value: string, caret: number): SmartInputT
     key: `${marker}:${start}:${query}`,
     items,
   };
+}
+
+export interface MentionDocument {
+  id: string;
+  display_name: string;
 }
 
 export interface AppliedSmartInput {

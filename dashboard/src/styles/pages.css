@@ -1478,6 +1478,63 @@
   padding-left: 18px;
 }
 
+.p6-meter {
+  width: min(320px, 100%);
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+}
+
+.p6-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.p6-upload-zone {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 16px;
+  border: 1px dashed var(--color-border-strong, var(--color-border));
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.p6-upload-zone.is-dragging {
+  border-color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-surface-muted));
+}
+
+.p6-upload-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.p6-upload-copy strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  margin-bottom: 3px;
+}
+
+.p6-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .p6-inline-note {
   margin: 0;
   padding: 9px 11px;
@@ -1767,6 +1824,14 @@
   .p6-card-head {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .p6-upload-zone {
+    align-items: stretch;
+  }
+
+  .p6-upload-zone > button {
+    width: 100%;
   }
 }
 

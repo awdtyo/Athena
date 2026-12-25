@@ -66,6 +66,12 @@ import type {
   ResearchSynthesisResponse,
   SupportedFileFormat,
   SystemStatusResponse,
+  UploadChunkSearchInput,
+  UploadChunkSearchResponse,
+  UploadDetailResponse,
+  UploadOutlineResponse,
+  UploadsListOptions,
+  UploadsResponse,
   TaskCreateInput,
   TaskItem,
   TaskListOptions,
@@ -769,6 +775,174 @@ export const fakeDocumentSearchResponse: DocumentSearchResponse = {
       created_at: NOW_ISO,
     },
   ],
+};
+
+export const fakeUploadDocument: ProcessedDocument = {
+  id: 'upload-1',
+  source: 'upload',
+  root_id: 'upload-library',
+  root_available: true,
+  relative_path: 'uploads/upload-1',
+  display_name: 'report.md',
+  extension: '.md',
+  media_type: 'text/markdown',
+  size_bytes: 256,
+  source_modified_at: NOW_ISO,
+  word_count: 12,
+  char_count: 120,
+  has_text: true,
+  status: 'ready',
+  metadata: { format: 'markdown', local_only: true },
+  warnings: [],
+  table_count: 1,
+  table_summaries: [
+    { index: 0, name: 'Summary', row_count: 2, column_count: 2, truncated: false },
+  ],
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+  analysis: {
+    title: 'report.md',
+    format: 'markdown',
+    extension: '.md',
+    size_bytes: 256,
+    word_count: 12,
+    char_count: 120,
+    language: 'en',
+    outline: ['Summary'],
+    tables: [
+      {
+        index: 0,
+        name: 'Summary',
+        row_count: 2,
+        column_count: 2,
+        columns: ['item', 'amount'],
+        truncated: false,
+      },
+    ],
+    table_columns: { Summary: ['item', 'amount'] },
+    warnings: [],
+    needs_ocr: false,
+    duplicate: false,
+    duplicate_of: null,
+    local_only: true,
+    key_terms: ['synthetic', 'report'],
+    local_summary: 'Synthetic local summary of the uploaded report.',
+    chunk_count: 2,
+  },
+  needs_ocr: false,
+  error_code: null,
+  error_message: null,
+  chunk_count: 2,
+  content_hash: 'hash-upload-1',
+};
+
+export const fakeUploadDocumentDetail: ProcessedDocumentDetail = {
+  ...fakeUploadDocument,
+  extracted_text:
+    'Synthetic uploaded report text about budget planning and quarterly totals.',
+  excerpt: 'Synthetic uploaded report text.',
+  tables: [
+    {
+      name: 'Summary',
+      columns: ['item', 'amount'],
+      rows: [
+        ['Books', '20'],
+        ['Travel', '80'],
+      ],
+      row_count: 2,
+      column_count: 2,
+      truncated: false,
+    },
+  ],
+  chunks: [
+    {
+      id: 'upload-1-chunk-1',
+      seq: 1,
+      locator_type: 'section',
+      locator: 'Summary',
+      locator_index: null,
+      section: 'Summary',
+      char_start: 0,
+      char_end: 60,
+      citation: '[report.md, Summary]',
+    },
+    {
+      id: 'upload-1-chunk-2',
+      seq: 2,
+      locator_type: 'section',
+      locator: 'Totals',
+      locator_index: null,
+      section: 'Totals',
+      char_start: 61,
+      char_end: 120,
+      citation: '[report.md, Totals]',
+    },
+  ],
+};
+
+export const fakeUploadsResponse: UploadsResponse = {
+  documents: [{ ...fakeUploadDocument }],
+  total: 1,
+  library: {
+    used_bytes: 256,
+    quota_bytes: 512 * 1024 * 1024,
+    max_file_bytes: 25 * 1024 * 1024,
+  },
+};
+
+export const fakeUploadOutlineResponse: UploadOutlineResponse = {
+  document_id: 'upload-1',
+  display_name: 'report.md',
+  status: 'ready',
+  outline: ['Summary'],
+  locators: [
+    {
+      locator_type: 'section',
+      locator: 'Summary',
+      locator_index: null,
+      section: 'Summary',
+      citation: '[report.md, Summary]',
+    },
+  ],
+  tables: [
+    {
+      index: 0,
+      name: 'Summary',
+      row_count: 2,
+      column_count: 2,
+      columns: ['item', 'amount'],
+      truncated: false,
+    },
+  ],
+  warnings: [],
+  chunk_count: 2,
+  metadata: { format: 'markdown', local_only: true },
+};
+
+export const fakeUploadChunkSearchResponse: UploadChunkSearchResponse = {
+  query: 'budget',
+  count: 1,
+  total_matches: 1,
+  results: [
+    {
+      chunk_id: 'upload-1-chunk-1',
+      document_id: 'upload-1',
+      display_name: 'report.md',
+      extension: '.md',
+      chunk_index: 1,
+      locator_type: 'section',
+      locator: 'Summary',
+      locator_index: null,
+      section: 'Summary',
+      citation: '[report.md, Summary]',
+      snippet: 'Synthetic uploaded report text about budget planning.',
+      score: 1.2,
+      char_start: 0,
+      char_end: 60,
+      matched_terms: ['budget'],
+    },
+  ],
+  search: 'local_fts5',
 };
 
 export const fakeDocumentAnalysis: DocumentAnalysisResponse = {
@@ -1997,6 +2171,61 @@ export class FakeAthenaApi implements AthenaApi {
         original_file_modified: false,
       };
     },
+  );
+
+  uploadDocument = vi.fn(
+    async (
+      file: File,
+      _options?: RequestOptions,
+    ): Promise<UploadDetailResponse & { deduplicated: boolean }> => ({
+      document: {
+        ...fakeUploadDocumentDetail,
+        display_name: file.name || fakeUploadDocumentDetail.display_name,
+      },
+      deduplicated: false,
+    }),
+  );
+
+  listUploads = vi.fn(
+    async (_options?: UploadsListOptions): Promise<UploadsResponse> => ({
+      ...fakeUploadsResponse,
+      documents: fakeUploadsResponse.documents.map((document) => ({
+        ...document,
+      })),
+      library: { ...fakeUploadsResponse.library },
+    }),
+  );
+
+  getUpload = vi.fn(
+    async (
+      documentId: string,
+      _options?: RequestOptions,
+    ): Promise<UploadDetailResponse> => ({
+      document: { ...fakeUploadDocumentDetail, id: documentId },
+    }),
+  );
+
+  getUploadOutline = vi.fn(
+    async (
+      documentId: string,
+      _options?: RequestOptions,
+    ): Promise<UploadOutlineResponse> => ({
+      ...fakeUploadOutlineResponse,
+      document_id: documentId,
+    }),
+  );
+
+  searchUploads = vi.fn(
+    async (
+      input: UploadChunkSearchInput,
+      _options?: RequestOptions,
+    ): Promise<UploadChunkSearchResponse> => ({
+      ...fakeUploadChunkSearchResponse,
+      query: input.query,
+      results: fakeUploadChunkSearchResponse.results.map((result) => ({
+        ...result,
+      })),
+    }),
   );
 
   getGoogleStatus = vi.fn(

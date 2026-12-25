@@ -39,6 +39,7 @@ from backend.app.embeddings import build_embedding_provider
 from backend.app.errors import APIError, error_payload, error_response
 from backend.app.files import FileService
 from backend.app.files_repository import FilesRepository
+from backend.app.uploads import UploadIngestionWorker, UploadService
 from backend.app.google.repository import GoogleRepository
 from backend.app.google.service import GoogleService
 from backend.app.logging_config import (
@@ -361,6 +362,15 @@ def create_app(
         )
         app.state.files_repo = files_repository
         app.state.files = file_service
+        upload_service = UploadService(
+            settings=settings, repository=files_repository
+        )
+        upload_worker = UploadIngestionWorker(
+            upload_service,
+            poll_seconds=settings.upload_ingest_poll_seconds,
+        )
+        app.state.uploads = upload_service
+        app.state.upload_worker = upload_worker
 
         google_repository = GoogleRepository(database)
         google_service = GoogleService(
@@ -482,6 +492,7 @@ def create_app(
             research=research_service,
             files=file_service,
             settings=settings,
+            uploads=upload_service,
             memory_service=app.state.memory_service,
             conversation_search=conversation_search_service,
             conversation_repository=conversation_repository,
@@ -610,6 +621,7 @@ def create_app(
         await app.state.notification_scheduler.start()
         await app.state.telegram_poller.start()
         await background_jobs_manager.start_expiry_loop()
+        await upload_worker.start()
         try:
             yield
         finally:
@@ -628,6 +640,13 @@ def create_app(
             except Exception as exc:
                 logger.error(
                     "background_jobs_shutdown_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+            try:
+                await upload_worker.stop()
+            except Exception as exc:
+                logger.error(
+                    "upload_worker_shutdown_failed",
                     extra={"fields": {"error_type": type(exc).__name__}},
                 )
             try:

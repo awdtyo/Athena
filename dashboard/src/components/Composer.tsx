@@ -8,10 +8,12 @@ import {
 import {
   applySmartInput,
   findSmartInputTrigger,
+  type MentionDocument,
   type SmartInputSuggestion,
   type SmartInputTarget,
 } from '../lib/smartInput';
-import { CloseIcon, SendIcon, StopIcon } from './Icons';
+import { CloseIcon, FilesIcon, SendIcon, StopIcon } from './Icons';
+import { UPLOAD_ACCEPT } from '../lib/uploadFormats';
 
 interface ComposerProps {
   value: string;
@@ -50,6 +52,12 @@ interface ComposerProps {
   imageError?: string | null;
   imageHint?: string | null;
   imageBusy?: boolean;
+  /** Ready uploaded documents that can be referenced with @name. */
+  documentMentions?: MentionDocument[];
+  /** Upload a document to the managed library from the composer. */
+  onUploadDocument?: (file: File) => void | Promise<unknown>;
+  uploadBusy?: boolean;
+  uploadError?: string | null;
 }
 
 export function Composer({
@@ -81,11 +89,17 @@ export function Composer({
   imageError = null,
   imageHint = null,
   imageBusy = false,
+  documentMentions = [],
+  onUploadDocument,
+  uploadBusy = false,
+  uploadError = null,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const documentInputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const fileInputId = useId();
+  const documentInputId = useId();
   const hintId = useId();
   const toolsId = useId();
   const modelId = useId();
@@ -99,16 +113,57 @@ export function Composer({
 
   const inputDisabled = disabled || voiceActive;
 
+  const documentSuggestions = useMemo<SmartInputSuggestion[]>(
+    () =>
+      documentMentions
+        .filter((item) => item.display_name.trim().length > 0)
+        .map((item) => ({
+          id: `document-${item.id}`,
+          label: `@${item.display_name}`,
+          hint: `Attach uploaded document ${item.display_name} for local analysis.`,
+          kind: 'mention' as const,
+          insert: `@${item.display_name} `,
+        })),
+    [documentMentions],
+  );
+
   const smart = useMemo(() => {
     if (inputDisabled || isStarting || isStreaming) {
       return null;
     }
-    const trigger = findSmartInputTrigger(value, caret);
+    const trigger = findSmartInputTrigger(value, caret, documentSuggestions);
     if (!trigger || trigger.key === dismissedKey) {
       return null;
     }
     return trigger;
-  }, [value, caret, dismissedKey, inputDisabled, isStarting, isStreaming]);
+  }, [
+    value,
+    caret,
+    dismissedKey,
+    inputDisabled,
+    isStarting,
+    isStreaming,
+    documentSuggestions,
+  ]);
+
+  const attachedDocuments = useMemo(
+    () =>
+      documentMentions.filter(
+        (item) =>
+          item.display_name.trim().length > 0 &&
+          value.includes(`@${item.display_name}`),
+      ),
+    [documentMentions, value],
+  );
+
+  const removeDocumentMention = (displayName: string) => {
+    const token = `@${displayName}`;
+    const next = value
+      .replace(token, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/^ /, '');
+    onChange(next);
+  };
 
   const smartKey = smart?.key ?? null;
   const activeIndex =
@@ -224,7 +279,7 @@ export function Composer({
       ? unavailableReason
       : isStreaming
         ? 'ATHENA is replying — press Stop to cancel.'
-        : 'Enter to send · Shift + Enter for a new line · / for commands · @ to reference a service';
+        : 'Enter to send · Shift + Enter for a new line · / for commands · @ to reference a service or uploaded document';
 
   return (
     <form
@@ -239,7 +294,9 @@ export function Composer({
           aria-label={smart.mode === 'command' ? 'Slash commands' : 'Mentions'}
         >
           <p className="smart-input-heading">
-            {smart.mode === 'command' ? 'Commands' : 'Reference a service'}
+            {smart.mode === 'command'
+              ? 'Commands'
+              : 'Reference a service or uploaded document'}
           </p>
           {smart.items.map((item, index) => (
             <button
@@ -264,8 +321,41 @@ export function Composer({
           voiceActive ? 'is-voice-active' : ''
         }`}
       >
-        {(pendingImages.length > 0 || imageError || imageHint) && (
+        {(pendingImages.length > 0 ||
+          attachedDocuments.length > 0 ||
+          imageError ||
+          imageHint ||
+          uploadError) && (
           <div className="composer-attachments">
+            {attachedDocuments.length > 0 && (
+              <ul
+                className="attachment-chips"
+                aria-label="Referenced uploaded documents"
+              >
+                {attachedDocuments.map((document) => (
+                  <li
+                    key={document.id}
+                    className="attachment-chip attachment-chip--document"
+                  >
+                    <span className="attachment-chip-name">
+                      @{document.display_name}
+                    </span>
+                    <span className="attachment-chip-status">Document</span>
+                    <button
+                      type="button"
+                      className="attachment-remove"
+                      onClick={() =>
+                        removeDocumentMention(document.display_name)
+                      }
+                      aria-label={`Remove mention of ${document.display_name}`}
+                      disabled={isStreaming || isStarting}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {pendingImages.length > 0 && (
               <ul className="attachment-chips" aria-label="Attached photos">
                 {pendingImages.map((image) => (
@@ -297,6 +387,11 @@ export function Composer({
             {imageHint && (
               <p className="attachment-message" role="status">
                 {imageHint}
+              </p>
+            )}
+            {uploadError && (
+              <p className="attachment-message attachment-message--error" role="alert">
+                {uploadError}
               </p>
             )}
           </div>
@@ -393,6 +488,41 @@ export function Composer({
                   </svg>
                 )}
                 <span>Photo</span>
+              </button>
+            </>
+          )}
+          {onUploadDocument && (
+            <>
+              <input
+                id={documentInputId}
+                ref={documentInputRef}
+                type="file"
+                className="sr-only"
+                accept={UPLOAD_ACCEPT}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) {
+                    void onUploadDocument(file);
+                  }
+                }}
+                disabled={inputDisabled || isStreaming || isStarting || uploadBusy}
+                aria-label="Choose document to upload from chat"
+              />
+              <button
+                type="button"
+                className="attach-button"
+                onClick={() => documentInputRef.current?.click()}
+                disabled={inputDisabled || isStreaming || isStarting || uploadBusy}
+                aria-label="Upload document"
+                title="Upload a document to your private library"
+              >
+                {uploadBusy ? (
+                  <span className="spinner spinner--small" aria-hidden="true" />
+                ) : (
+                  <FilesIcon size={15} />
+                )}
+                <span>Doc</span>
               </button>
             </>
           )}

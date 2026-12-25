@@ -287,6 +287,14 @@ class FileSearchRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
 
 
+class FileUploadSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=500)
+    document_ids: list[str] | None = Field(default=None, max_length=50)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
 class FileAnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

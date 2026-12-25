@@ -11,7 +11,7 @@ import { ChatErrorBanner, InlineError } from './Feedback';
 import { AlertIcon, ArrowDownIcon, BrandMark } from './Icons';
 import { Composer } from './Composer';
 import type { PendingImageAttachment } from '../lib/imageAttach';
-import type { SmartInputTarget } from '../lib/smartInput';
+import type { MentionDocument, SmartInputTarget } from '../lib/smartInput';
 import { MessageList, MessageSkeleton } from './Messages';
 import {
   VoiceMicButton,
@@ -66,6 +66,10 @@ interface ChatViewProps {
   imageError?: string | null;
   imageHint?: string | null;
   imageBusy?: boolean;
+  documentMentions?: MentionDocument[];
+  onUploadDocument?: (file: File) => void | Promise<unknown>;
+  uploadBusy?: boolean;
+  uploadError?: string | null;
   onLoadMessageContext?: (
     messageId: string,
   ) => Promise<MessageContext | null>;
@@ -109,6 +113,10 @@ export function ChatView({
   imageError,
   imageHint,
   imageBusy,
+  documentMentions,
+  onUploadDocument,
+  uploadBusy,
+  uploadError,
   onLoadMessageContext,
 }: ChatViewProps) {
   const [localDraft, setLocalDraft] = useState('');
@@ -326,6 +334,10 @@ export function ChatView({
             imageError={imageError}
             imageHint={imageHint}
             imageBusy={imageBusy}
+            documentMentions={documentMentions}
+            onUploadDocument={onUploadDocument}
+            uploadBusy={uploadBusy}
+            uploadError={uploadError}
           />
         </div>
       </div>
