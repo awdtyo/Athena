@@ -40,6 +40,13 @@ const SLASH_COMMANDS: SmartInputSuggestion[] = [
     kind: 'template',
     insert: 'Research: ',
   },
+  {
+    id: 'background',
+    label: '/background',
+    hint: 'Run a task in the background — results appear in this chat.',
+    kind: 'template',
+    insert: '/background ',
+  },
   { id: 'memory', label: '/memory', hint: 'Open Memory.', kind: 'navigate', target: 'memory' },
   { id: 'files', label: '/files', hint: 'Open Files.', kind: 'navigate', target: 'files' },
   { id: 'drive', label: '/drive', hint: 'Open Google Drive.', kind: 'navigate', target: 'google' },

@@ -47,6 +47,20 @@ describe('smart input triggers', () => {
     expect(trigger?.items.map((item) => item.id)).toEqual(['remind']);
   });
 
+  it('offers the background task command and inserts its prefix', () => {
+    const trigger = findSmartInputTrigger('/', 1);
+    expect(trigger?.items.map((item) => item.id)).toContain('background');
+    const background = findSmartInputTrigger('/back', 5);
+    expect(background?.items.map((item) => item.id)).toEqual(['background']);
+    const applied = applySmartInput(
+      '/background',
+      findSmartInputTrigger('/background', 11)!,
+      background!.items[0],
+    );
+    expect(applied.value).toBe('/background ');
+    expect(applied.caret).toBe('/background '.length);
+  });
+
   it('maps navigation commands to existing services and templates', () => {
     const slash = findSmartInputTrigger('/memory', 7);
     expect(slash?.items[0]).toMatchObject({ kind: 'navigate', target: 'memory' });
