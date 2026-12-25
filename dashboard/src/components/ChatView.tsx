@@ -51,6 +51,7 @@ interface ChatViewProps {
   draft?: string;
   onDraftChange?: (value: string) => void;
   initialScrollTop?: number;
+  focusMessageId?: string | null;
   onScrollOffset?: (offset: number) => void;
   onSend: (content: string) => void;
   onStop: () => void;
@@ -93,6 +94,7 @@ export function ChatView({
   draft: controlledDraft,
   onDraftChange: setControlledDraft,
   initialScrollTop = 0,
+  focusMessageId = null,
   onScrollOffset,
   onSend,
   onStop,
@@ -142,6 +144,29 @@ export function ChatView({
       element.scrollTop = element.scrollHeight;
     }
   }, [messages, messagesStatus]);
+
+  useEffect(() => {
+    if (!focusMessageId || messagesStatus !== 'ready') {
+      return;
+    }
+    const element = scrollRef.current;
+    if (!element) {
+      return;
+    }
+    const target = Array.from(
+      element.querySelectorAll<HTMLElement>('[data-message-id]'),
+    ).find((node) => node.dataset.messageId === focusMessageId);
+    if (!target) {
+      return;
+    }
+    stickToBottomRef.current = false;
+    setAtBottom(false);
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center', behavior: 'auto' });
+    } else {
+      element.scrollTop = Math.max(0, target.offsetTop - element.offsetTop - 60);
+    }
+  }, [focusMessageId, messages, messagesStatus]);
 
   const handleScroll = () => {
     const element = scrollRef.current;
@@ -220,6 +245,7 @@ export function ChatView({
           {messagesStatus === 'ready' && messages.length > 0 && (
             <MessageList
               messages={messages}
+              highlightMessageId={focusMessageId}
               onQuestionOption={fillComposer}
               onLoadContext={onLoadMessageContext}
             />

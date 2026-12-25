@@ -20,10 +20,12 @@ function providerModelLabel(message: Message): string | null {
 
 function MessageItem({
   message,
+  highlighted = false,
   onQuestionOption,
   onLoadContext,
 }: {
   message: Message;
+  highlighted?: boolean;
   onQuestionOption?: (option: string) => void;
   onLoadContext?: (messageId: string) => Promise<MessageContext | null>;
 }) {
@@ -77,7 +79,11 @@ function MessageItem({
 
   return (
     <article
-      className={`message message--${isUser ? 'user' : 'assistant'} message--${message.status}`}
+      id={`message-${message.id}`}
+      data-message-id={message.id}
+      className={`message message--${isUser ? 'user' : 'assistant'} message--${message.status} ${
+        highlighted ? 'message--highlight' : ''
+      }`}
       aria-label={isUser ? 'Your message' : 'ATHENA message'}
       aria-busy={isStreaming || undefined}
     >
@@ -223,10 +229,12 @@ function MessageItem({
 
 export function MessageList({
   messages,
+  highlightMessageId,
   onQuestionOption,
   onLoadContext,
 }: {
   messages: Message[];
+  highlightMessageId?: string | null;
   onQuestionOption?: (option: string) => void;
   onLoadContext?: (messageId: string) => Promise<MessageContext | null>;
 }) {
@@ -236,6 +244,7 @@ export function MessageList({
         <MessageItem
           key={message.id}
           message={message}
+          highlighted={highlightMessageId === message.id}
           onQuestionOption={onQuestionOption}
           onLoadContext={onLoadContext}
         />

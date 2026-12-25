@@ -25,6 +25,35 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface ConversationSearchResult {
+  conversation_id: string;
+  conversation_title: string;
+  snippet: string;
+  anchor_message_id: string | null;
+  role_label: string;
+  seq: number;
+  score: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationSearchResponse {
+  query: string;
+  results: ConversationSearchResult[];
+  total: number;
+  returned: number;
+  has_more: boolean;
+  search_mode: 'keyword' | 'hybrid';
+}
+
+export interface ConversationSearchOptions extends RequestOptions {
+  query: string;
+  limit?: number;
+  spaceId?: string | null;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
 export interface ChatToolSource {
   id: string;
   title: string;
@@ -2138,6 +2167,9 @@ export interface AthenaApi {
     options?: RequestOptions,
   ): Promise<RevokeOtherDevicesResponse>;
   listConversations(options?: RequestOptions): Promise<Conversation[]>;
+  searchConversations?(
+    options: ConversationSearchOptions,
+  ): Promise<ConversationSearchResponse>;
   createConversation(
     title?: string,
     options?: CreateConversationOptions,

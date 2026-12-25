@@ -166,10 +166,42 @@ class Settings(BaseSettings):
     memory_max_content_chars: int = Field(default=4000, ge=100, le=10000)
     memory_max_prompt_items: int = Field(default=5, ge=1, le=20)
     memory_max_prompt_chars: int = Field(default=1600, ge=200, le=8000)
-    memory_search_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    # Blended hybrid scores (0.5 keyword/FTS + 0.5 vector) sit lower than raw
+    # keyword-overlap scores, so the default minimum is tuned to 0.35. When
+    # embeddings are disabled the FTS-only score still uses this threshold.
+    memory_search_min_score: float = Field(default=0.35, ge=0.0, le=1.0)
     memory_auto_write_enabled: bool = True
     memory_auto_write_max_per_turn: int = Field(default=2, ge=1, le=10)
     memory_auto_write_max_chars: int = Field(default=800, ge=100, le=10000)
+
+    # Local semantic recall and searchable past conversations. Embeddings are
+    # offline-capable by default (model2vec) and degrade to FTS when disabled
+    # or unavailable. No extra LLM calls are made on the conversational path.
+    embeddings_provider: Literal["local", "custom", "off"] = "local"
+    embeddings_model: str = "minishlab/potion-base-8M"
+    # 0 means use the model's native dimension; a positive value truncates/pads.
+    embeddings_dim: int = Field(default=0, ge=0, le=4096)
+    embeddings_batch_size: int = Field(default=32, ge=1, le=256)
+    embeddings_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    embeddings_max_chars: int = Field(default=2000, ge=100, le=8000)
+    # Optional custom OpenAI-compatible /embeddings endpoint. OFF unless
+    # embeddings_provider="custom" and a connection is configured. Sending
+    # content to a remote endpoint shares it under that endpoint's data policy.
+    embeddings_custom_base_url: str = ""
+    embeddings_custom_api_key: SecretStr | None = None
+    embeddings_custom_model: str = ""
+    memory_semantic_recall_enabled: bool = True
+    memory_vector_weight: float = Field(default=0.5, ge=0.0, le=1.0)
+    memory_semantic_candidate_limit: int = Field(default=50, ge=1, le=500)
+    conversation_index_enabled: bool = True
+    conversation_index_batch_size: int = Field(default=8, ge=1, le=100)
+    conversation_index_backfill_interval_seconds: float = Field(
+        default=0.05, ge=0.0, le=60.0
+    )
+    conversation_chunk_target_tokens: int = Field(default=400, ge=100, le=1000)
+    conversation_chunk_overlap_tokens: int = Field(default=50, ge=0, le=200)
+    conversation_search_max_results: int = Field(default=5, ge=1, le=10)
+    conversation_search_min_score: float = Field(default=0.25, ge=0.0, le=1.0)
 
     voice_enabled: bool = True
     voice_chat_tools_enabled: bool = False
@@ -500,6 +532,7 @@ class Settings(BaseSettings):
         "tavily_api_key",
         "exa_api_key",
         "brave_search_api_key",
+        "embeddings_custom_api_key",
         mode="before",
     )
     @classmethod
@@ -539,12 +572,41 @@ class Settings(BaseSettings):
     def _validate_searxng_url(cls, value: str) -> str:
         return validate_searxng_base_url(value)
 
-    @field_validator("llm_model", "voice_stt_model", "voice_tts_model", "voice_tts_voice")
+    @field_validator(
+        "llm_model",
+        "voice_stt_model",
+        "voice_tts_model",
+        "voice_tts_voice",
+        "embeddings_model",
+    )
     @classmethod
     def _validate_model(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned or any(char.isspace() for char in cleaned):
             raise ValueError("model identifiers must be single non-empty values")
+        return cleaned
+
+    @field_validator("embeddings_custom_model")
+    @classmethod
+    def _validate_optional_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned and any(char.isspace() for char in cleaned):
+            raise ValueError("model identifiers must be single non-empty values")
+        return cleaned
+
+    @field_validator("embeddings_custom_base_url")
+    @classmethod
+    def _validate_optional_base_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return ""
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("base URLs must be http(s) URLs")
+        if parsed.username or parsed.password:
+            raise ValueError("base URLs must not contain credentials")
+        if parsed.query or parsed.fragment:
+            raise ValueError("base URLs must not contain query or fragment")
         return cleaned
 
     @field_validator("llm_base_url", "voice_stt_base_url", "voice_tts_base_url")
@@ -900,6 +962,7 @@ class Settings(BaseSettings):
             self.google_client_secret,
             self.telegram_bot_token,
             self.web_push_vapid_private_key,
+            self.embeddings_custom_api_key,
         ):
             if secret is not None:
                 raw = secret.get_secret_value().strip()

@@ -488,6 +488,9 @@ class ChatJobManager:
             status="cancelled",
             **attr,
         )
+        indexer = getattr(self.service, "conversation_indexer", None)
+        if indexer is not None:
+            indexer.index_conversation_safe(ctx.conversation_id)
 
     async def _finalize_failure(
         self,
@@ -524,6 +527,11 @@ class ChatJobManager:
                 status="error",
                 **attr,
             )
+            indexer = getattr(self.service, "conversation_indexer", None)
+            if indexer is not None:
+                await run_in_threadpool(
+                    indexer.index_conversation_safe, ctx.conversation_id
+                )
             assistant = self.service.enrich_message(assistant)
             if only_if_no_terminal:
                 await self._emit_event(

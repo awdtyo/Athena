@@ -44,6 +44,7 @@ interface SidebarProps {
   onNew: () => void;
   onShowToday: () => void;
   onShowChat: () => void;
+  onShowSearch: () => void;
   onShowTasks: () => void;
   onShowResearch: () => void;
   onShowFiles: () => void;
@@ -132,6 +133,7 @@ export function Sidebar({
   onNew,
   onShowToday,
   onShowChat,
+  onShowSearch,
   onShowTasks,
   onShowResearch,
   onShowFiles,
@@ -199,6 +201,15 @@ export function Sidebar({
         >
           <ConversationIcon size={16} />
           <span>Chat</span>
+        </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === 'search' ? 'is-active' : ''}`}
+          onClick={onShowSearch}
+          aria-current={activeView === 'search' ? 'page' : undefined}
+        >
+          <SearchIcon size={16} />
+          <span>Search chats</span>
         </button>
         <button
           type="button"

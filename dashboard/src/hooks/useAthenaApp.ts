@@ -135,6 +135,7 @@ export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type DashboardView =
   | 'today'
   | 'chat'
+  | 'search'
   | 'tasks'
   | 'research'
   | 'files'
@@ -316,6 +317,7 @@ export function useAthenaApp(api: AthenaApi) {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const activeConversationRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [jumpMessageId, setJumpMessageId] = useState<string | null>(null);
   const [composerDraft, setComposerDraft] = useState('');
   const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
   const [lastSeenAt, setLastSeenAt] = useState<number | null>(null);
@@ -3729,6 +3731,11 @@ export function useAthenaApp(api: AthenaApi) {
     setSidebarOpen(false);
   }, [navigateTo]);
 
+  const showSearch = useCallback(() => {
+    navigateTo('search');
+    setSidebarOpen(false);
+  }, [navigateTo]);
+
   const showIntelligence = useCallback(() => {
     navigateTo('intelligence');
     setSidebarOpen(false);
@@ -6518,9 +6525,10 @@ export function useAthenaApp(api: AthenaApi) {
   }, [stopVoiceResources]);
 
   const selectConversation = useCallback(
-    (conversationId: string) => {
+    (conversationId: string, options: { messageId?: string } = {}) => {
       setSidebarOpen(false);
       setActiveView('chat');
+      setJumpMessageId(options.messageId ?? null);
       if (activeConversationRef.current === conversationId) {
         return;
       }
@@ -6546,6 +6554,13 @@ export function useAthenaApp(api: AthenaApi) {
     [abortActiveStream, api, loadMessages],
   );
 
+  const openConversationAtMessage = useCallback(
+    (conversationId: string, messageId: string) => {
+      selectConversation(conversationId, { messageId });
+    },
+    [selectConversation],
+  );
+
   const reloadActiveConversation = useCallback(() => {
     const conversationId = activeConversationRef.current;
     if (!conversationId) {
@@ -6559,6 +6574,7 @@ export function useAthenaApp(api: AthenaApi) {
     abortActiveStream();
     messagesRequestRef.current += 1;
     activeConversationRef.current = null;
+    setJumpMessageId(null);
     setActiveConversationId(null);
     setComposerDraft('');
     setPendingImages([]);
@@ -7678,6 +7694,8 @@ export function useAthenaApp(api: AthenaApi) {
     conversationsError,
     activeConversationId,
     activeConversation,
+    jumpMessageId,
+    openConversationAtMessage,
     messages,
     messagesStatus,
     messagesError,
@@ -7872,6 +7890,7 @@ export function useAthenaApp(api: AthenaApi) {
     closeSidebar,
     showToday,
     showChat,
+    showSearch,
     showIntelligence,
     showMemory,
     showTasks,

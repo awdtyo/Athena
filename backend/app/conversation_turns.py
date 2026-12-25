@@ -78,6 +78,7 @@ _TOOL_ACTIVITY_LABELS = {
     "cancel_reminder": "Proposing a reminder cancellation",
     "get_briefing": "Building a briefing",
     "search_memories": "Searching memories",
+    "search_conversations": "Searching past conversations",
     "save_memory": "Saving a memory",
     "list_file_roots": "Checking files",
     "list_files": "Checking files",
@@ -430,8 +431,15 @@ def _safe_tool_summary(
         if tool_name == "web_research":
             count = len(result.get("sources") or [])
             return f"Web research completed with {count} source(s)."
-        if tool_name in {"list_tasks", "list_reminders", "search_memories"}:
-            for key in ("tasks", "reminders", "memories"):
+        if tool_name in {
+            "list_tasks",
+            "list_reminders",
+            "search_memories",
+            "search_conversations",
+        }:
+            for key in ("tasks", "reminders", "memories", "results"):
+                if key == "results" and tool_name != "search_conversations":
+                    continue
                 if key in result:
                     value = result.get(key)
                     if isinstance(value, list):
@@ -636,6 +644,20 @@ class ConversationTurnService:
         self.chat_tool_calls: Any = None
         self.tool_policy: Any = None
         self.app_settings: Any = None
+        self.conversation_indexer: Any = None
+
+    async def _index_conversation_safe(self, conversation_id: str) -> None:
+        """Refresh searchable chunks after a turn is committed (best effort)."""
+        indexer = self.conversation_indexer
+        if indexer is None or not conversation_id:
+            return
+        try:
+            await run_in_threadpool(indexer.index_conversation_safe, conversation_id)
+        except Exception as exc:
+            logger.warning(
+                "conversation_index_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
 
     # ------------------------------------------------------------------
     # Policy, exposure and persistence helpers
@@ -2270,6 +2292,7 @@ class ConversationTurnService:
                     context=self._build_message_context(ctx, attr, assistant_id),
                     **attr,
                 )
+                await self._index_conversation_safe(ctx.conversation_id)
                 raise
             except Exception as exc:
                 info = classify_failure(exc)
@@ -2300,6 +2323,7 @@ class ConversationTurnService:
                     **attr,
                 )
                 assistant = self.enrich_message(assistant)
+                await self._index_conversation_safe(ctx.conversation_id)
                 if attempt_index > 1 and last_failure[0] is not None:
                     notice = self._fallback_notice(
                         last_failure[1], last_failure[0], target
@@ -2331,6 +2355,7 @@ class ConversationTurnService:
             context=self._build_message_context(ctx, attr, assistant_id),
             **attr,
         )
+        await self._index_conversation_safe(ctx.conversation_id)
         status_code = provider_error_status(info.code)
         raise APIError(status_code, info.code, info.message)
 
@@ -2444,6 +2469,7 @@ class ConversationTurnService:
                         **attr,
                     )
                     assistant = self.enrich_message(assistant)
+                    await self._index_conversation_safe(conversation_id)
                     if attempt_index > 1 and last_failure[0] is not None:
                         notice = self._fallback_notice(
                             last_failure[1], last_failure[0], target
@@ -2480,6 +2506,7 @@ class ConversationTurnService:
                 **attr,
             )
             assistant = self.enrich_message(assistant)
+            await self._index_conversation_safe(conversation_id)
             finalized = True
             final_status = "error"
             yield (
@@ -2508,6 +2535,7 @@ class ConversationTurnService:
                 **attr,
             )
             assistant = self.enrich_message(assistant)
+            await self._index_conversation_safe(conversation_id)
             finalized = True
             yield (
                 "cancelled",
@@ -2540,6 +2568,9 @@ class ConversationTurnService:
                         context=self._build_message_context(ctx, attr, assistant_id),
                         **attr,
                     )
+                    indexer = self.conversation_indexer
+                    if indexer is not None:
+                        indexer.index_conversation_safe(conversation_id)
                 except Exception as exc:
                     logger.error(
                         "message_finalize_failed",

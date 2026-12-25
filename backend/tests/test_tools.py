@@ -33,6 +33,7 @@ FREE_TOOLS = {
     "list_processed_documents",
     "research_status",
     "search_memories",
+    "search_conversations",
 }
 CHAT_WRITE_TOOLS = {"save_memory"}
 APPROVAL_TOOLS = {

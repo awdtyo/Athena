@@ -830,6 +830,96 @@ MIGRATIONS: tuple[Migration, ...] = (
             "CREATE INDEX push_subscriptions_device_idx ON push_subscriptions(device_id)",
         ),
     ),
+    Migration(
+        version=18,
+        name="semantic_memory_and_conversation_chunks",
+        statements=(
+            """
+            CREATE TABLE memory_embeddings (
+                memory_id TEXT PRIMARY KEY
+                    REFERENCES memories(id) ON DELETE CASCADE,
+                model_id TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vector BLOB NOT NULL,
+                content_hash TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX memory_embeddings_model_idx
+                ON memory_embeddings (model_id, updated_at)
+            """,
+            """
+            CREATE TABLE conversation_chunks (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                role_label TEXT NOT NULL,
+                content TEXT NOT NULL,
+                token_estimate INTEGER NOT NULL,
+                space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+                anchor_message_id TEXT,
+                message_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (conversation_id, seq)
+            )
+            """,
+            """
+            CREATE INDEX conversation_chunks_conversation_idx
+                ON conversation_chunks (conversation_id, seq)
+            """,
+            """
+            CREATE INDEX conversation_chunks_space_idx
+                ON conversation_chunks (space_id, created_at DESC)
+            """,
+            """
+            CREATE VIRTUAL TABLE conversation_chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                content,
+                tokenize = 'porter unicode61'
+            )
+            """,
+            """
+            CREATE TRIGGER conversation_chunks_fts_insert
+            AFTER INSERT ON conversation_chunks BEGIN
+                DELETE FROM conversation_chunks_fts WHERE chunk_id = new.id;
+                INSERT INTO conversation_chunks_fts (chunk_id, content)
+                VALUES (new.id, new.content);
+            END
+            """,
+            """
+            CREATE TRIGGER conversation_chunks_fts_update
+            AFTER UPDATE OF content ON conversation_chunks BEGIN
+                DELETE FROM conversation_chunks_fts WHERE chunk_id = old.id;
+                INSERT INTO conversation_chunks_fts (chunk_id, content)
+                VALUES (new.id, new.content);
+            END
+            """,
+            """
+            CREATE TRIGGER conversation_chunks_fts_delete
+            AFTER DELETE ON conversation_chunks BEGIN
+                DELETE FROM conversation_chunks_fts WHERE chunk_id = old.id;
+            END
+            """,
+            """
+            CREATE TABLE conversation_chunk_embeddings (
+                chunk_id TEXT PRIMARY KEY
+                    REFERENCES conversation_chunks(id) ON DELETE CASCADE,
+                model_id TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vector BLOB NOT NULL,
+                content_hash TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX conversation_chunk_embeddings_model_idx
+                ON conversation_chunk_embeddings (model_id, updated_at)
+            """,
+        ),
+    ),
 )
 
 

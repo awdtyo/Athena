@@ -15,6 +15,9 @@ import type {
   CaptureSettings,
   CaptureStatusResponse,
   Conversation,
+  ConversationSearchOptions,
+  ConversationSearchResponse,
+  ConversationSearchResult,
   DevicesResponse,
   CreateConversationOptions,
   CustomProviderConnectionCreateInput,
@@ -2785,6 +2788,129 @@ export class MockAthenaApi implements AthenaApi {
   async listConversations(options: RequestOptions = {}): Promise<Conversation[]> {
     await abortableDelay(this.latencyMs, options.signal);
     return sortConversations([...this.conversations.values()]).map(cloneConversation);
+  }
+
+  async searchConversations(
+    options: ConversationSearchOptions,
+  ): Promise<ConversationSearchResponse> {
+    await abortableDelay(this.latencyMs, options.signal);
+    const query = String(options.query ?? '').trim();
+    if (!query) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_conversation_search',
+        message: 'Conversation search query is required.',
+      });
+    }
+    if (query.length > 200) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_conversation_search',
+        message: 'Conversation search query must be 200 characters or fewer.',
+      });
+    }
+    const parseBound = (value: string | undefined, end: boolean): number | null => {
+      const cleaned = value?.trim();
+      if (!cleaned) return null;
+      const parsed =
+        cleaned.length === 10
+          ? new Date(`${cleaned}T${end ? '23:59:59.999' : '00:00:00.000'}Z`)
+          : new Date(cleaned);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new ApiError({
+          status: 422,
+          code: 'invalid_conversation_search',
+          message: 'Invalid date filter.',
+        });
+      }
+      return parsed.getTime();
+    };
+    const start = parseBound(options.dateFrom, false);
+    const end = parseBound(options.dateTo, true);
+    if (start !== null && end !== null && start > end) {
+      throw new ApiError({
+        status: 422,
+        code: 'invalid_conversation_search',
+        message: 'date_from must not be after date_to.',
+      });
+    }
+    const tokens = query
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((token) => token.length > 0);
+    const targetSpace = options.spaceId?.trim() || null;
+    const matches: Array<{ result: ConversationSearchResult; rank: number }> = [];
+    for (const conversation of this.conversations.values()) {
+      const spaceId = conversation.space_id ?? null;
+      if (targetSpace === null) {
+        if (spaceId !== null) continue;
+      } else if (spaceId !== null && spaceId !== targetSpace) {
+        continue;
+      }
+      const stamp = new Date(conversation.updated_at).getTime();
+      if (start !== null && (Number.isNaN(stamp) || stamp < start)) continue;
+      if (end !== null && (Number.isNaN(stamp) || stamp > end)) continue;
+      let best: { message: Message; matched: number } | null = null;
+      for (const message of this.messages.get(conversation.id) ?? []) {
+        if (message.role !== 'user' && message.role !== 'assistant') continue;
+        if (message.status !== 'complete') continue;
+        const content = message.content?.trim() ?? '';
+        if (!content || !/[a-z0-9]/i.test(content)) continue;
+        const lowered = content.toLowerCase();
+        const matched = tokens.filter((token) => lowered.includes(token)).length;
+        if (matched > 0 && (!best || matched > best.matched)) {
+          best = { message, matched };
+        }
+      }
+      if (!best) continue;
+      const content = best.message.content.replace(/\s+/g, ' ').trim();
+      let snippet = content;
+      if (content.length > 220) {
+        const lowered = content.toLowerCase();
+        const firstMatch = tokens.reduce((found, token) => {
+          const index = lowered.indexOf(token);
+          if (index < 0) return found;
+          return found < 0 || index < found ? index : found;
+        }, -1);
+        const snippetStart = Math.max(0, (firstMatch < 0 ? 0 : firstMatch) - 70);
+        snippet =
+          `${snippetStart > 0 ? '…' : ''}${content.slice(
+            snippetStart,
+            snippetStart + 220,
+          ).trim()}${snippetStart + 220 < content.length ? '…' : ''}`;
+      }
+      const rank = best.matched / Math.max(1, tokens.length);
+      matches.push({
+        rank,
+        result: {
+          conversation_id: conversation.id,
+          conversation_title: conversation.title || 'Conversation',
+          snippet,
+          anchor_message_id: best.message.id,
+          role_label: best.message.role,
+          seq: 0,
+          score: Math.round((rank * 0.5 + 0.01) * 10000) / 10000,
+          created_at: conversation.created_at,
+          updated_at: conversation.updated_at,
+        },
+      });
+    }
+    matches.sort(
+      (a, b) =>
+        b.rank - a.rank ||
+        new Date(b.result.updated_at).getTime() -
+          new Date(a.result.updated_at).getTime(),
+    );
+    const limit = Math.min(Math.max(options.limit ?? 5, 1), 10);
+    const results = matches.slice(0, limit).map((item) => item.result);
+    return {
+      query,
+      results,
+      total: matches.length,
+      returned: results.length,
+      has_more: matches.length > results.length,
+      search_mode: 'keyword',
+    };
   }
 
   async createConversation(

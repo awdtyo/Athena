@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from backend.app.db import Database
 from backend.app.time_utils import utc_now_iso
+from backend.app.vectors import content_hash, pack_vector, top_k_similarity, unpack_vector
 
 MEMORY_CATEGORIES: tuple[str, ...] = (
     "user_fact",
@@ -39,6 +40,15 @@ _STOPWORDS = frozenset(
         "would", "you", "your", "about", "please", "tell",
     }
 )
+
+
+def memory_embedding_text(memory: dict[str, Any]) -> str:
+    """Canonical text embedded for a memory (content + optional subject)."""
+    content = str(memory.get("content") or "").strip()
+    subject = str(memory.get("subject") or "").strip()
+    if subject:
+        return f"{content}\nSubject: {subject}"
+    return content
 
 
 def tokenize_query(query: str) -> list[str]:
@@ -551,6 +561,174 @@ class MemoryRepository:
                 (match_query, space_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Semantic embeddings (v18). Vectors are packed float32 BLOBs.
+    # ------------------------------------------------------------------
+
+    def save_memory_embedding(
+        self,
+        memory_id: str,
+        *,
+        model_id: str,
+        vector: list[float],
+        text_hash: str,
+    ) -> None:
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO memory_embeddings
+                        (memory_id, model_id, dim, vector, content_hash, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(memory_id) DO UPDATE SET
+                        model_id = excluded.model_id,
+                        dim = excluded.dim,
+                        vector = excluded.vector,
+                        content_hash = excluded.content_hash,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        memory_id,
+                        model_id,
+                        len(vector),
+                        pack_vector(vector),
+                        text_hash,
+                        now,
+                    ),
+                )
+
+    def delete_memory_embedding(self, memory_id: str) -> None:
+        with self.database.connect() as conn:
+            with conn:
+                conn.execute(
+                    "DELETE FROM memory_embeddings WHERE memory_id = ?",
+                    (memory_id,),
+                )
+
+    def list_stale_memory_ids(
+        self, model_id: str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Return active memories missing a current embedding or stale on edit."""
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.*, e.model_id AS _embedding_model_id,
+                       e.content_hash AS _embedding_hash
+                FROM memories m
+                LEFT JOIN memory_embeddings e ON e.memory_id = m.id
+                WHERE m.status = 'active'
+                ORDER BY m.updated_at ASC
+                """
+            ).fetchall()
+        stale: list[dict[str, Any]] = []
+        for row in rows:
+            memory = dict(row)
+            expected_hash = content_hash(memory_embedding_text(memory))
+            if (
+                memory.get("_embedding_model_id") == model_id
+                and memory.get("_embedding_hash") == expected_hash
+            ):
+                continue
+            memory.pop("_embedding_model_id", None)
+            memory.pop("_embedding_hash", None)
+            stale.append(memory)
+            if len(stale) >= limit:
+                break
+        return stale
+
+    def get_memory_vectors(
+        self, memory_ids: list[str], *, model_id: str
+    ) -> dict[str, tuple[list[float], str]]:
+        if not memory_ids:
+            return {}
+        placeholders = ",".join("?" for _ in memory_ids)
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT memory_id, dim, vector, content_hash
+                FROM memory_embeddings
+                WHERE model_id = ? AND memory_id IN ({placeholders})
+                """,
+                [model_id, *memory_ids],
+            ).fetchall()
+        return {
+            str(row["memory_id"]): (
+                unpack_vector(row["vector"], int(row["dim"])),
+                str(row["content_hash"]),
+            )
+            for row in rows
+        }
+
+    def semantic_candidates(
+        self,
+        query_vector: list[float],
+        *,
+        model_id: str,
+        space_id: str | None = None,
+        limit: int = 50,
+    ) -> list[tuple[dict[str, Any], float]]:
+        """Brute-force cosine top-K over active embedded memories."""
+        if not query_vector:
+            return []
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.*, e.dim AS _embedding_dim, e.vector AS _embedding_vector,
+                       e.content_hash AS _embedding_hash
+                FROM memories m
+                JOIN memory_embeddings e ON e.memory_id = m.id
+                WHERE m.status = 'active' AND e.model_id = ?
+                  AND (m.space_id IS NULL OR m.space_id = ?)
+                """,
+                (model_id, space_id),
+            ).fetchall()
+        vectors: list[tuple[str, list[float]]] = []
+        memories: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            memory = dict(row)
+            expected_hash = content_hash(memory_embedding_text(memory))
+            dim = int(memory.pop("_embedding_dim", 0) or 0)
+            raw = memory.pop("_embedding_vector", None)
+            stored_hash = memory.pop("_embedding_hash", None)
+            if stored_hash != expected_hash:
+                continue
+            vector = unpack_vector(raw, dim)
+            if len(vector) != len(query_vector):
+                continue
+            vectors.append((str(memory["id"]), vector))
+            memories[str(memory["id"])] = memory
+        ranked = top_k_similarity(vectors, query_vector, limit=limit)
+        results: list[tuple[dict[str, Any], float]] = []
+        for memory_id, score in ranked:
+            memory = memories.get(memory_id)
+            if memory is not None:
+                results.append((memory, score))
+        return results
+
+    def embedding_stats(self, model_id: str) -> dict[str, int]:
+        with self.database.connect() as conn:
+            active_row = conn.execute(
+                "SELECT COUNT(*) AS total FROM memories WHERE status = 'active'"
+            ).fetchone()
+            embedded_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM memory_embeddings e
+                JOIN memories m ON m.id = e.memory_id
+                WHERE m.status = 'active' AND e.model_id = ?
+                """,
+                (model_id,),
+            ).fetchone()
+        active = int(active_row["total"]) if active_row else 0
+        embedded = int(embedded_row["total"]) if embedded_row else 0
+        stale = len(self.list_stale_memory_ids(model_id, limit=100000))
+        return {
+            "active": active,
+            "embedded": embedded,
+            "stale": stale,
+        }
 
     def export_all(self) -> dict[str, Any]:
         with self.database.connect() as conn:

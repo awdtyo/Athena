@@ -135,6 +135,18 @@ class ActivityService:
             current = current.replace(tzinfo=timezone.utc)
         return current.astimezone(timezone.utc)
 
+    def _refresh_memory_embedding(self, memory: dict[str, Any] | None) -> None:
+        service = self.memory_service
+        if memory is None or service is None:
+            return
+        refresh = getattr(service, "refresh_embedding_safe", None)
+        if refresh is None:
+            return
+        try:
+            refresh(memory)
+        except Exception:
+            return
+
     def _now_iso(self) -> str:
         return self._now().isoformat()
 
@@ -734,7 +746,9 @@ class ActivityService:
                 restored = dict(superseded)
                 restored["status"] = "active"
                 restored["superseded_by"] = None
-                memory_repository.restore_memory(restored)
+                restored_row = memory_repository.restore_memory(restored)
+                if restored_row is not None:
+                    self._refresh_memory_embedding(restored_row)
             return
 
         if undo_type == "memory_snapshot":
@@ -744,6 +758,7 @@ class ActivityService:
             restored = memory_repository.restore_memory(snapshot)
             if restored is None:
                 raise ActivityUndoError("activity_undo_failed")
+            self._refresh_memory_embedding(restored)
             return
 
         if undo_type == "style_notes":

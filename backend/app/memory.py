@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Iterable
@@ -11,9 +13,13 @@ from backend.app.memory_repository import (
     MEMORY_SOURCES,
     MEMORY_STATUSES,
     MemoryRepository,
+    memory_embedding_text,
     tokenize_query,
 )
 from backend.app.time_utils import utc_now_iso
+from backend.app.vectors import content_hash, cosine_similarity
+
+logger = logging.getLogger("athena")
 
 
 class MemoryError(ValueError):
@@ -210,9 +216,14 @@ class MemoryService:
         max_content_chars: int = 4000,
         max_prompt_items: int = 5,
         max_prompt_chars: int = 1600,
-        min_score: float = 0.5,
+        min_score: float = 0.35,
         max_auto_write_chars: int = 800,
         secret_values: Iterable[str] = (),
+        embedding_provider: Any | None = None,
+        semantic_recall_enabled: bool = True,
+        vector_weight: float = 0.5,
+        semantic_candidate_limit: int = 50,
+        embedding_batch_size: int = 32,
     ) -> None:
         self.repository = repository
         self.max_content_chars = max_content_chars
@@ -221,6 +232,240 @@ class MemoryService:
         self.min_score = min_score
         self.max_auto_write_chars = max_auto_write_chars
         self.secret_values = tuple(value for value in secret_values if value)
+        self.embedding_provider = embedding_provider
+        self.semantic_recall_enabled = bool(semantic_recall_enabled)
+        self.vector_weight = max(0.0, min(1.0, float(vector_weight)))
+        self.semantic_candidate_limit = max(1, int(semantic_candidate_limit))
+        self.embedding_batch_size = max(1, int(embedding_batch_size))
+
+    # ------------------------------------------------------------------
+    # Embedding lifecycle helpers (all failure-tolerant)
+    # ------------------------------------------------------------------
+
+    def _semantic_ready(self) -> bool:
+        provider = self.embedding_provider
+        if provider is None or not self.semantic_recall_enabled:
+            return False
+        try:
+            return bool(
+                getattr(provider, "enabled", True)
+                and provider.available
+                and provider.is_ready
+            )
+        except Exception:
+            return False
+
+    def _provider_model_id(self) -> str | None:
+        provider = self.embedding_provider
+        if provider is None:
+            return None
+        model_id = getattr(provider, "model_id", None)
+        return str(model_id) if model_id else None
+
+    def _embed_memories(
+        self, memories: list[dict[str, Any]], *, allow_load: bool = False
+    ) -> int:
+        provider = self.embedding_provider
+        if provider is None or not memories:
+            return 0
+        if not getattr(provider, "enabled", False):
+            return 0
+        if not getattr(provider, "available", False):
+            return 0
+        if not allow_load and not getattr(provider, "is_ready", False):
+            return 0
+        model_id = self._provider_model_id()
+        if not model_id:
+            return 0
+        updated = 0
+        batch_size = self.embedding_batch_size
+        for start in range(0, len(memories), batch_size):
+            batch = memories[start : start + batch_size]
+            texts = [memory_embedding_text(memory) for memory in batch]
+            try:
+                vectors = provider.embed(texts, allow_load=allow_load)
+            except Exception as exc:
+                logger.warning(
+                    "memory_embedding_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+                break
+            if not vectors or len(vectors) != len(batch):
+                break
+            try:
+                for memory, vector in zip(batch, vectors):
+                    memory_id = str(memory.get("id") or "")
+                    if not memory_id or not vector:
+                        continue
+                    self.repository.save_memory_embedding(
+                        memory_id,
+                        model_id=model_id,
+                        vector=vector,
+                        text_hash=content_hash(memory_embedding_text(memory)),
+                    )
+                    updated += 1
+            except Exception as exc:
+                logger.warning(
+                    "memory_embedding_save_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+                break
+        return updated
+
+    def refresh_embedding_safe(self, memory: dict[str, Any]) -> bool:
+        """Best-effort synchronous embedding for one memory (never raises)."""
+        try:
+            if not memory or not self._semantic_ready():
+                return False
+            return self._embed_memories([memory]) > 0
+        except Exception as exc:
+            logger.warning(
+                "memory_embedding_refresh_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return False
+
+    def backfill_embeddings(self, *, limit: int = 32) -> int:
+        """Embed active memories that are missing or stale; idempotent."""
+        provider = self.embedding_provider
+        model_id = self._provider_model_id()
+        if not provider or not model_id or not self._semantic_ready():
+            return 0
+        try:
+            stale = self.repository.list_stale_memory_ids(
+                model_id, limit=max(1, int(limit))
+            )
+        except Exception as exc:
+            logger.warning(
+                "memory_embedding_backfill_query_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return 0
+        return self._embed_memories(stale)
+
+    def embedding_stats(self) -> dict[str, Any]:
+        provider = self.embedding_provider
+        model_id = self._provider_model_id()
+        status = provider.status() if provider is not None else {
+            "provider": "off",
+            "enabled": False,
+            "ready": False,
+        }
+        if not model_id or not provider or not getattr(provider, "enabled", False):
+            return {**status, "active": 0, "embedded": 0, "stale": 0}
+        try:
+            stats = self.repository.embedding_stats(model_id)
+        except Exception:
+            stats = {"active": 0, "embedded": 0, "stale": 0}
+        return {**status, **stats}
+
+    def _recency_nudge(self, memory: dict[str, Any]) -> float:
+        raw = str(memory.get("updated_at") or "")
+        if not raw:
+            return 0.0
+        try:
+            updated = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+            age_days = max(0.0, (datetime.now(timezone.utc) - updated).total_seconds() / 86400.0)
+        except Exception:
+            return 0.0
+        return 0.01 * math.exp(-age_days / 90.0)
+
+    def _blended_score(
+        self,
+        tokens: list[str],
+        memory: dict[str, Any],
+        *,
+        query_vector: list[float] | None,
+        stored_vector: list[float] | None,
+    ) -> float:
+        keyword = relevance_score(tokens, memory) if tokens else 0.0
+        vector_score = 0.0
+        if query_vector and stored_vector:
+            vector_score = max(0.0, min(1.0, cosine_similarity(query_vector, stored_vector)))
+        weight = self.vector_weight
+        score = (1.0 - weight) * keyword + weight * vector_score
+        confidence = memory.get("confidence")
+        try:
+            confidence_value = float(confidence) if confidence is not None else 1.0
+        except (TypeError, ValueError):
+            confidence_value = 1.0
+        score += 0.02 * (max(0.0, min(1.0, confidence_value)) - 0.5)
+        score += self._recency_nudge(memory)
+        return max(0.0, min(1.0, score))
+
+    def _hybrid_candidates(
+        self,
+        query: str,
+        *,
+        space_id: str | None,
+        category: str | None = None,
+    ) -> tuple[list[tuple[float, str, dict[str, Any]]], list[str], str] | None:
+        """Return scored hybrid candidates, or None when semantic is unavailable."""
+        if not self._semantic_ready():
+            return None
+        provider = self.embedding_provider
+        model_id = self._provider_model_id()
+        if provider is None or not model_id:
+            return None
+        try:
+            query_vector = provider.embed_one(query, allow_load=False)
+        except Exception:
+            query_vector = None
+        if not query_vector:
+            return None
+        tokens = tokenize_query(query)
+        candidates: dict[str, dict[str, Any]] = {}
+        if tokens:
+            try:
+                for memory in self.repository.search_active(
+                    query, limit=self.semantic_candidate_limit, space_id=space_id
+                ):
+                    if category and memory.get("category") != category:
+                        continue
+                    candidates[str(memory["id"])] = memory
+            except Exception:
+                pass
+        try:
+            for memory, _score in self.repository.semantic_candidates(
+                query_vector,
+                model_id=model_id,
+                space_id=space_id,
+                limit=self.semantic_candidate_limit,
+            ):
+                if category and memory.get("category") != category:
+                    continue
+                candidates.setdefault(str(memory["id"]), memory)
+        except Exception:
+            pass
+        if not candidates:
+            return [], tokens, model_id
+        try:
+            stored = self.repository.get_memory_vectors(
+                list(candidates), model_id=model_id
+            )
+        except Exception:
+            stored = {}
+        scored: list[tuple[float, str, dict[str, Any]]] = []
+        for memory in candidates.values():
+            memory_id = str(memory.get("id") or "")
+            entry = stored.get(memory_id)
+            vector: list[float] | None = None
+            if entry is not None:
+                candidate_vector, stored_hash = entry
+                if stored_hash == content_hash(memory_embedding_text(memory)):
+                    vector = candidate_vector
+            score = self._blended_score(
+                tokens,
+                memory,
+                query_vector=query_vector,
+                stored_vector=vector,
+            )
+            scored.append(
+                (score, str(memory.get("updated_at") or ""), memory)
+            )
+        return scored, tokens, model_id
 
     def _clean_content(self, content: Any) -> str:
         if not isinstance(content, str):
@@ -311,6 +556,7 @@ class MemoryService:
             category, content, space_id=space_id
         )
         if existing is not None:
+            self.refresh_embedding_safe(existing)
             return existing
         supersede_id: str | None = None
         if subject:
@@ -319,9 +565,10 @@ class MemoryService:
             )
             if conflicting is not None:
                 if conflicting["content"] == content:
+                    self.refresh_embedding_safe(conflicting)
                     return conflicting
                 supersede_id = conflicting["id"]
-        return self.repository.create_memory(
+        created = self.repository.create_memory(
             category=category,
             content=content,
             source=source,
@@ -333,6 +580,8 @@ class MemoryService:
             supersede_id=supersede_id,
             space_id=space_id,
         )
+        self.refresh_embedding_safe(created)
+        return created
 
     def get(self, memory_id: str) -> dict[str, Any]:
         memory = self.repository.get_memory(memory_id)
@@ -440,6 +689,7 @@ class MemoryService:
         )
         if updated is None:
             raise MemoryNotFoundError(memory_id)
+        self.refresh_embedding_safe(updated)
         return updated
 
     def delete(self, memory_id: str) -> None:
@@ -466,19 +716,30 @@ class MemoryService:
         tokens = tokenize_query(query)
         if not tokens:
             return []
-        candidates = self.repository.search_active(
-            query, limit=50, space_id=space_id
-        )
         excluded = {item.lower() for item in (exclude_subjects or set())}
+        hybrid = self._hybrid_candidates(query, space_id=space_id)
         scored: list[tuple[float, str, dict[str, Any]]] = []
-        for memory in candidates:
-            subject = (memory.get("subject") or "").lower()
-            if subject and subject in excluded:
-                continue
-            score = relevance_score(tokens, memory)
-            if score < self.min_score:
-                continue
-            scored.append((score, str(memory.get("updated_at") or ""), memory))
+        if hybrid is not None:
+            hybrid_scored, _tokens, _model_id = hybrid
+            for score, updated, memory in hybrid_scored:
+                subject = (memory.get("subject") or "").lower()
+                if subject and subject in excluded:
+                    continue
+                if score < self.min_score:
+                    continue
+                scored.append((score, updated, memory))
+        else:
+            candidates = self.repository.search_active(
+                query, limit=50, space_id=space_id
+            )
+            for memory in candidates:
+                subject = (memory.get("subject") or "").lower()
+                if subject and subject in excluded:
+                    continue
+                score = relevance_score(tokens, memory)
+                if score < self.min_score:
+                    continue
+                scored.append((score, str(memory.get("updated_at") or ""), memory))
         scored.sort(key=lambda item: (-item[0], item[1]), reverse=False)
         selected: list[dict[str, Any]] = []
         used_chars = 0
@@ -522,6 +783,22 @@ class MemoryService:
                     "Memory search limit must be between 1 and 20."
                 )
             max_items = min(limit, self.max_prompt_items)
+        if cleaned_query:
+            hybrid = self._hybrid_candidates(
+                cleaned_query, space_id=None, category=cleaned_category
+            )
+            if hybrid is not None:
+                hybrid_scored, _tokens, _model_id = hybrid
+                ranked = [
+                    memory
+                    for score, _updated, memory in sorted(
+                        hybrid_scored, key=lambda item: (-item[0], item[1])
+                    )
+                    if score >= self.min_score
+                ]
+                total = len(ranked)
+                memories = ranked[:max_items]
+                return self._format_tool_search_result(memories, total)
         memories, total = self.repository.list_memories(
             query=cleaned_query or None,
             category=cleaned_category,
@@ -529,6 +806,13 @@ class MemoryService:
             limit=max_items,
             offset=0,
         )
+        return self._format_tool_search_result(memories, total)
+
+    def _format_tool_search_result(
+        self,
+        memories: list[dict[str, Any]],
+        total: int,
+    ) -> dict[str, Any]:
         selected: list[dict[str, Any]] = []
         used_chars = 0
         truncated = False
@@ -604,6 +888,7 @@ class MemoryService:
         )
         if existing is not None:
             if existing["content"] == content:
+                self.refresh_embedding_safe(existing)
                 return existing
             updated = self.repository.update_memory(
                 existing["id"],
@@ -616,8 +901,9 @@ class MemoryService:
                 action="updated",
             )
             assert updated is not None
+            self.refresh_embedding_safe(updated)
             return updated
-        return self.repository.create_memory(
+        created = self.repository.create_memory(
             category="episodic_summary",
             content=content,
             source="conversation_summary",
@@ -627,6 +913,8 @@ class MemoryService:
             conversation_id=conversation_id,
             actor="system",
         )
+        self.refresh_embedding_safe(created)
+        return created
 
     def get_conversation_summary(self, conversation_id: str) -> dict[str, Any] | None:
         subject = f"conversation_summary:{conversation_id}"

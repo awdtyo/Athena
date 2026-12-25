@@ -17,6 +17,9 @@ import type {
   ChatStreamEvent,
   Conversation,
   ConversationDraft,
+  ConversationSearchOptions,
+  ConversationSearchResponse,
+  ConversationSearchResult,
   CreateConversationOptions,
   CustomProviderConnectionCreateInput,
   CustomProviderConnectionUpdateInput,
@@ -677,6 +680,40 @@ function isMemory(value: unknown): value is Memory {
     isNullableString(value.conversation_id) &&
     isString(value.created_at) &&
     isString(value.updated_at)
+  );
+}
+
+function isConversationSearchResult(
+  value: unknown,
+): value is ConversationSearchResult {
+  return (
+    isRecord(value) &&
+    isString(value.conversation_id) &&
+    isString(value.conversation_title) &&
+    isString(value.snippet) &&
+    isNullableString(value.anchor_message_id) &&
+    isString(value.role_label) &&
+    typeof value.seq === 'number' &&
+    Number.isFinite(value.seq) &&
+    typeof value.score === 'number' &&
+    Number.isFinite(value.score) &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
+function isConversationSearchResponse(
+  value: unknown,
+): value is ConversationSearchResponse {
+  return (
+    isRecord(value) &&
+    isString(value.query) &&
+    Array.isArray(value.results) &&
+    value.results.every(isConversationSearchResult) &&
+    typeof value.total === 'number' &&
+    typeof value.returned === 'number' &&
+    typeof value.has_more === 'boolean' &&
+    (value.search_mode === 'keyword' || value.search_mode === 'hybrid')
   );
 }
 
@@ -2742,6 +2779,37 @@ export class LiveAthenaApi implements AthenaApi {
       throw invalidResponse();
     }
     return payload.conversations;
+  }
+
+  async searchConversations(
+    options: ConversationSearchOptions,
+  ): Promise<ConversationSearchResponse> {
+    const params = new URLSearchParams();
+    params.set('query', options.query.trim());
+    if (options.limit !== undefined) {
+      params.set('limit', String(options.limit));
+    }
+    if (options.spaceId) {
+      params.set('space_id', options.spaceId);
+    }
+    if (options.dateFrom?.trim()) {
+      params.set('date_from', options.dateFrom.trim());
+    }
+    if (options.dateTo?.trim()) {
+      params.set('date_to', options.dateTo.trim());
+    }
+    const response = await this.fetchRaw(
+      `/conversations/search?${params.toString()}`,
+      { signal: options.signal },
+    );
+    if (!response.ok) {
+      throw await this.errorFromResponse(response);
+    }
+    const payload = await this.readJson(response);
+    if (!isConversationSearchResponse(payload)) {
+      throw invalidResponse();
+    }
+    return payload;
   }
 
   async createConversation(

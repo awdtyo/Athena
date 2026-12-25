@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from backend.app.auth import get_current_session
+from backend.app.conversation_search import ConversationSearchError
 from backend.app.errors import APIError
 from backend.app.schemas import (
     ConversationCreateRequest,
@@ -111,6 +112,38 @@ def create_conversation(
     return {"conversation": conversation}
 
 
+@router.get("/search")
+def search_conversations(
+    request: Request,
+    query: str = Query(min_length=1, max_length=200),
+    limit: int | None = Query(default=None, ge=1, le=10),
+    space_id: str | None = Query(default=None, max_length=128),
+    date_from: str | None = Query(default=None, max_length=32),
+    date_to: str | None = Query(default=None, max_length=32),
+    _session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    service = getattr(request.app.state, "conversation_search", None)
+    if service is None:
+        return {
+            "query": query.strip(),
+            "results": [],
+            "total": 0,
+            "returned": 0,
+            "has_more": False,
+            "search_mode": "keyword",
+        }
+    try:
+        return service.search(
+            query,
+            limit=limit,
+            space_id=space_id,
+            date_from=date_from,
+            date_to=date_to,
+        )
+    except ConversationSearchError as exc:
+        raise APIError(422, "invalid_conversation_search", str(exc)) from exc
+
+
 @router.put("/{conversation_id}/space")
 def set_conversation_space(
     conversation_id: str,
@@ -131,6 +164,9 @@ def set_conversation_space(
     updated = repository.set_conversation_space(conversation_id, space_id)
     if updated is None:
         raise APIError(404, "conversation_not_found", "Conversation not found.")
+    indexer = getattr(request.app.state, "conversation_indexer", None)
+    if indexer is not None:
+        indexer.index_conversation_safe(conversation_id)
     return {"conversation": updated}
 
 

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -24,8 +26,14 @@ from backend.app.capture import CaptureRepository, CaptureScheduler, CaptureServ
 from backend.app.chat_jobs import ChatJobManager
 from backend.app.chat_jobs_repository import ChatJobRepository
 from backend.app.chat_tools_repository import ChatToolCallsRepository
+from backend.app.conversation_search import (
+    ConversationChunkRepository,
+    ConversationIndexer,
+    ConversationSearchService,
+)
 from backend.app.conversation_turns import ConversationTurnService
 from backend.app.db import Database
+from backend.app.embeddings import build_embedding_provider
 from backend.app.errors import APIError, error_payload, error_response
 from backend.app.files import FileService
 from backend.app.files_repository import FilesRepository
@@ -182,6 +190,10 @@ def create_app(
             min_score=settings.memory_search_min_score,
             max_auto_write_chars=settings.memory_auto_write_max_chars,
             secret_values=settings.secret_values,
+            semantic_recall_enabled=settings.memory_semantic_recall_enabled,
+            vector_weight=settings.memory_vector_weight,
+            semantic_candidate_limit=settings.memory_semantic_candidate_limit,
+            embedding_batch_size=settings.embeddings_batch_size,
         )
 
         registry = model_registry
@@ -211,6 +223,25 @@ def create_app(
         app.state.providers = provider_map
         custom_provider_store = CustomProviderStore(settings.custom_provider_file)
         app.state.custom_provider_store = custom_provider_store
+        embedding_provider = build_embedding_provider(
+            settings, custom_provider_store=custom_provider_store
+        )
+        app.state.embeddings = embedding_provider
+        app.state.memory_service.embedding_provider = embedding_provider
+        conversation_chunk_repository = ConversationChunkRepository(database)
+        conversation_indexer = ConversationIndexer(
+            conversation_chunk_repository,
+            settings=settings,
+            embedding_provider=embedding_provider,
+        )
+        conversation_search_service = ConversationSearchService(
+            conversation_chunk_repository,
+            settings=settings,
+            embedding_provider=embedding_provider,
+        )
+        app.state.conversation_chunks = conversation_chunk_repository
+        app.state.conversation_indexer = conversation_indexer
+        app.state.conversation_search = conversation_search_service
         model_router = ModelRouter(
             settings,
             registry,
@@ -243,6 +274,7 @@ def create_app(
         app.state.conversation_turns.space_service = space_service
         app.state.conversation_turns.ui_state_repo = chat_jobs_repository
         app.state.conversation_turns.image_store = app.state.images
+        app.state.conversation_turns.conversation_indexer = conversation_indexer
         chat_jobs_manager = ChatJobManager(
             settings=settings,
             service=app.state.conversation_turns,
@@ -449,6 +481,8 @@ def create_app(
             files=file_service,
             settings=settings,
             memory_service=app.state.memory_service,
+            conversation_search=conversation_search_service,
+            conversation_repository=conversation_repository,
             google=google_service,
         )
         tool_registry = ToolRegistry(tool_context)
@@ -503,9 +537,59 @@ def create_app(
                     "file_root_count": len(settings.file_allowed_root_paths),
                     "scheduler_enabled": settings.scheduler_enabled,
                     "wake_word_status": wake_word.status().get("status"),
+                    "embeddings_provider": embedding_provider.status().get(
+                        "provider"
+                    ),
+                    "embeddings_ready": embedding_provider.is_ready,
                 }
             },
         )
+
+        async def _embedding_backfill_loop() -> None:
+            try:
+                if getattr(embedding_provider, "enabled", False):
+                    try:
+                        await run_in_threadpool(embedding_provider.preload)
+                    except Exception as exc:
+                        logger.warning(
+                            "embeddings_preload_failed",
+                            extra={
+                                "fields": {"error_type": type(exc).__name__}
+                            },
+                        )
+                while True:
+                    memory_count = 0
+                    conversation_count = 0
+                    try:
+                        if app.state.memory_service._semantic_ready():
+                            memory_count = await run_in_threadpool(
+                                app.state.memory_service.backfill_embeddings,
+                                limit=settings.embeddings_batch_size,
+                            )
+                        conversation_count = await run_in_threadpool(
+                            conversation_indexer.backfill_conversations
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "embedding_backfill_failed",
+                            extra={
+                                "fields": {"error_type": type(exc).__name__}
+                            },
+                        )
+                        break
+                    if memory_count == 0 and conversation_count == 0:
+                        break
+                    interval = float(
+                        settings.conversation_index_backfill_interval_seconds
+                    )
+                    if interval > 0:
+                        await asyncio.sleep(interval)
+            except asyncio.CancelledError:
+                return
+
+        embedding_task = asyncio.create_task(_embedding_backfill_loop())
         await reminder_scheduler.start()
         await capture_scheduler.start()
         await briefing_scheduler.start()
@@ -514,6 +598,9 @@ def create_app(
         try:
             yield
         finally:
+            embedding_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await embedding_task
             try:
                 await chat_jobs_manager.shutdown()
             except Exception as exc:

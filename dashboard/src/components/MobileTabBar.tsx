@@ -10,6 +10,7 @@ import {
   MemoryIcon,
   MoreIcon,
   ResearchIcon,
+  SearchIcon,
   SettingsIcon,
   ShieldIcon,
   SparkIcon,
@@ -21,6 +22,7 @@ interface MobileTabBarProps {
   activeView: DashboardView;
   onShowToday: () => void;
   onShowChat: () => void;
+  onShowSearch: () => void;
   onShowTasks: () => void;
   onShowResearch: () => void;
   onShowFiles: () => void;
@@ -62,6 +64,7 @@ const MORE_ITEMS: Array<{
   hint: string;
   icon: ReactNode;
 }> = [
+  { view: 'search', label: 'Search chats', hint: 'Past conversations', icon: <SearchIcon size={19} /> },
   { view: 'files', label: 'Files', hint: 'Documents', icon: <FilesIcon size={19} /> },
   { view: 'google', label: 'Google', hint: 'Integrations', icon: <GoogleIcon size={19} /> },
   { view: 'workspace', label: 'Workspace', hint: 'Spaces and capture', icon: <FilesIcon size={19} /> },
@@ -76,6 +79,7 @@ export function MobileTabBar({
   activeView,
   onShowToday,
   onShowChat,
+  onShowSearch,
   onShowTasks,
   onShowResearch,
   onShowFiles,
@@ -111,6 +115,9 @@ export function MobileTabBar({
   const handleShow = (view: DashboardView) => {
     setMoreOpen(false);
     switch (view) {
+      case 'search':
+        onShowSearch();
+        break;
       case 'files':
         onShowFiles();
         break;

@@ -82,6 +82,11 @@ const StyleguidePage = lazy(() =>
     default: module.StyleguidePage,
   })),
 );
+const SearchPage = lazy(() =>
+  import('./components/SearchPage').then((module) => ({
+    default: module.SearchPage,
+  })),
+);
 
 interface AppProps {
   api: AthenaApi;
@@ -133,6 +138,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
           return true;
         case 'chat':
           app.showChat();
+          return true;
+        case 'search':
+          app.showSearch();
           return true;
         case 'workspace':
           app.showWorkspace();
@@ -249,6 +257,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
 
   const provider = app.readiness?.checks.llm_provider;
   const isToday = app.activeView === 'today';
+  const isSearch = app.activeView === 'search';
   const isIntelligence = app.activeView === 'intelligence';
   const isMemory = app.activeView === 'memory';
   const isTasks = app.activeView === 'tasks';
@@ -262,6 +271,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const isConversation =
     !styleguideOpen &&
     !isToday &&
+    !isSearch &&
     !isIntelligence &&
     !isMemory &&
     !isTasks &&
@@ -277,6 +287,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
     ? 'Styleguide'
     : isToday
       ? 'Today'
+      : isSearch
+        ? 'Search'
       : isIntelligence
     ? 'Intelligence'
     : isMemory
@@ -304,6 +316,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
     ? 'Design system'
     : isToday
       ? 'Daily overview'
+      : isSearch
+        ? 'Past conversations'
       : isIntelligence
     ? 'Model routing'
     : isMemory
@@ -395,6 +409,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
         onNew={app.startNewConversation}
         onShowToday={app.showToday}
         onShowChat={app.showChat}
+        onShowSearch={app.showSearch}
         onShowTasks={app.showTasks}
         onShowResearch={app.showResearch}
         onShowFiles={app.showFiles}
@@ -971,6 +986,12 @@ export function App({ api, apiBaseUrl }: AppProps) {
               onExport={app.exportMemories}
               onClearActionError={app.clearMemoryActionError}
             />
+          ) : isSearch ? (
+            <SearchPage
+              api={api}
+              activeSpaceId={app.activeSpaceId}
+              onJumpToMessage={app.openConversationAtMessage}
+            />
           ) : app.activeConversationId ? (
             <ChatView
               key={app.activeConversationId}
@@ -1008,6 +1029,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               draft={app.composerDraft}
               onDraftChange={app.updateComposerDraft}
               initialScrollTop={app.restoredScrollTop}
+              focusMessageId={app.jumpMessageId}
               onScrollOffset={app.saveScrollOffset}
               onSend={(content) => {
                 void app.sendMessage(content);
@@ -1089,6 +1111,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
           activeView={app.activeView}
           onShowToday={app.showToday}
           onShowChat={app.showChat}
+          onShowSearch={app.showSearch}
           onShowTasks={app.showTasks}
           onShowResearch={app.showResearch}
           onShowFiles={app.showFiles}
@@ -1153,6 +1176,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
               break;
             case 'chat':
               app.showChat();
+              break;
+            case 'search':
+              app.showSearch();
               break;
             case 'tasks':
               app.showTasks();
