@@ -320,6 +320,37 @@ class ConversationChunkRepository:
             ).fetchall()
         return [str(row["id"]) for row in rows]
 
+    def list_chunks_needing_embedding(
+        self, model_id: str, *, limit: int = 32
+    ) -> list[dict[str, str]]:
+        """Chunks missing a current-model embedding or with a stale hash."""
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT cc.id, cc.content, e.model_id AS embedding_model_id,
+                       e.content_hash AS embedding_hash
+                FROM conversation_chunks cc
+                LEFT JOIN conversation_chunk_embeddings e
+                    ON e.chunk_id = cc.id
+                ORDER BY cc.updated_at ASC, cc.rowid ASC
+                """
+            ).fetchall()
+        missing: list[dict[str, str]] = []
+        for row in rows:
+            content = str(row["content"] or "")
+            digest = content_hash(content)
+            if (
+                row["embedding_model_id"] == model_id
+                and row["embedding_hash"] == digest
+            ):
+                continue
+            missing.append(
+                {"id": str(row["id"]), "content": content, "hash": digest}
+            )
+            if len(missing) >= max(1, int(limit)):
+                break
+        return missing
+
     def get_chunk_vectors(
         self, conversation_id: str, *, model_id: str
     ) -> dict[str, list[float]]:
@@ -606,7 +637,70 @@ class ConversationIndexer:
         for conversation_id in conversation_ids:
             if self.index_conversation_safe(conversation_id):
                 indexed += 1
-        return indexed
+        embedded = self.backfill_missing_chunk_embeddings()
+        return indexed + embedded
+
+    def backfill_missing_chunk_embeddings(
+        self, *, limit: int | None = None
+    ) -> int:
+        """Embed already-indexed chunks that lack vectors for the active model."""
+        if not bool(getattr(self.settings, "conversation_index_enabled", True)):
+            return 0
+        provider = self.embedding_provider
+        if provider is None or not self._semantic_ready():
+            return 0
+        model_id = str(getattr(provider, "model_id", "") or "")
+        if not model_id:
+            return 0
+        batch_size = max(
+            1, int(getattr(self.settings, "embeddings_batch_size", 32) or 32)
+        )
+        chunk_limit = max(
+            1, int(limit) if limit is not None else batch_size
+        )
+        try:
+            chunks = self.repository.list_chunks_needing_embedding(
+                model_id, limit=chunk_limit
+            )
+        except Exception as exc:
+            logger.warning(
+                "conversation_backfill_query_failed",
+                extra={"fields": {"error_type": type(exc).__name__}},
+            )
+            return 0
+        saved = 0
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start : start + batch_size]
+            try:
+                vectors = provider.embed(
+                    [item["content"] for item in batch], allow_load=False
+                )
+            except Exception as exc:
+                logger.warning(
+                    "conversation_chunk_embedding_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+                return saved
+            if not vectors or len(vectors) != len(batch):
+                break
+            for item, vector in zip(batch, vectors):
+                if not vector:
+                    continue
+                try:
+                    self.repository.save_chunk_embedding(
+                        item["id"],
+                        model_id=model_id,
+                        vector=vector,
+                        text_hash=item["hash"],
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "conversation_chunk_embedding_failed",
+                        extra={"fields": {"error_type": type(exc).__name__}},
+                    )
+                    return saved
+                saved += 1
+        return saved
 
     def embedding_stats(self) -> dict[str, Any]:
         provider = self.embedding_provider

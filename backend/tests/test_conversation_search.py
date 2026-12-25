@@ -497,3 +497,28 @@ def custom_embeddings_count(repo: ConversationChunkRepository) -> int:
                 "SELECT COUNT(*) FROM conversation_chunk_embeddings"
             ).fetchone()[0]
         )
+
+
+def test_backfill_embeds_existing_chunks_without_reindexing(tmp_path):
+    database, settings, repo, indexer, search = _indexed_database(tmp_path)
+    conversations = ConversationRepository(database)
+    conversation = conversations.create_conversation("Shift schedule")
+    _add_exchange(
+        conversations,
+        conversation["id"],
+        "I work night shifts at the hospital.",
+        "I will remember that you work nights.",
+    )
+    # Index before embeddings are available, matching a pre-upgrade database.
+    assert indexer.backfill_conversations() == 1
+    assert custom_embeddings_count(repo) == 0
+
+    provider = ConceptEmbeddingProvider()
+    indexer.embedding_provider = provider
+    search.embedding_provider = provider
+    assert indexer.backfill_conversations() >= 1
+    assert custom_embeddings_count(repo) >= 1
+    assert indexer.backfill_conversations() == 0
+    result = search.search("when am I free for a meeting?", limit=5)
+    assert result["search_mode"] == "hybrid"
+    assert result["results"][0]["conversation_id"] == conversation["id"]
