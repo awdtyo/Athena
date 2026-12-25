@@ -10,9 +10,11 @@ configuration and is OFF unless explicitly selected.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Any, Sequence
 
 import httpx
@@ -22,6 +24,28 @@ from backend.app.vectors import fit_dimension, normalize_vector
 logger = logging.getLogger("athena")
 
 DEFAULT_LOCAL_MODEL = "minishlab/potion-base-8M"
+
+
+def prepare_local_embedding_cache(cache_dir: str | Path | None) -> None:
+    """Point Hugging Face/model2vec at a writable cache before import.
+
+    ``huggingface_hub`` resolves its cache paths from environment variables at
+    import time. Setting them here (before ``model2vec`` is imported) keeps
+    model loading working under systemd sandboxes where ``HOME`` is hidden.
+    Explicit operator-provided variables are preserved.
+    """
+    if not cache_dir:
+        return
+    try:
+        path = Path(cache_dir).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        path = Path(cache_dir).expanduser()
+    if not os.environ.get("HF_HOME"):
+        os.environ["HF_HOME"] = str(path)
+    if not os.environ.get("HF_HUB_CACHE"):
+        hf_home = os.environ.get("HF_HOME") or str(path)
+        os.environ["HF_HUB_CACHE"] = str(Path(hf_home).expanduser() / "hub")
 
 
 class EmbeddingProvider(ABC):
@@ -113,11 +137,13 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         dim: int = 0,
         max_chars: int = 2000,
         cooldown_seconds: float = 60.0,
+        cache_dir: str | Path | None = None,
     ) -> None:
         self.model_name = model_name.strip() or DEFAULT_LOCAL_MODEL
         self.model_id = f"local:{self.model_name}"
         self.dim = max(0, int(dim))
         self.max_chars = max(100, int(max_chars))
+        self.cache_dir = str(cache_dir) if cache_dir else None
         self.cooldown_seconds = max(1.0, float(cooldown_seconds))
         self._model: Any = None
         self._native_dim: int = self.dim
@@ -143,6 +169,7 @@ class LocalEmbeddingProvider(EmbeddingProvider):
                 return self._model
             if self._load_failed:
                 return None
+            prepare_local_embedding_cache(self.cache_dir)
             try:
                 from model2vec import StaticModel  # type: ignore[import-not-found]
             except Exception as exc:
@@ -153,12 +180,27 @@ class LocalEmbeddingProvider(EmbeddingProvider):
                 )
                 return None
             try:
-                model = StaticModel.from_pretrained(self.model_name)
+                # Reuse a cached model without hitting the Hub on every
+                # startup; model2vec still downloads it on first use.
+                try:
+                    model = StaticModel.from_pretrained(
+                        self.model_name, force_download=False
+                    )
+                except TypeError as exc:
+                    if "force_download" not in str(exc):
+                        raise
+                    model = StaticModel.from_pretrained(self.model_name)
             except Exception as exc:
                 self._load_failed = True
+                fields: dict[str, Any] = {"error_type": type(exc).__name__}
+                if isinstance(exc, OSError):
+                    if exc.errno is not None:
+                        fields["errno"] = exc.errno
+                    if exc.filename:
+                        fields["path"] = str(exc.filename)
                 logger.warning(
                     "embeddings_local_load_failed",
-                    extra={"fields": {"error_type": type(exc).__name__}},
+                    extra={"fields": fields},
                 )
                 return None
             native = int(getattr(model, "dim", 0) or 0)
@@ -325,10 +367,13 @@ def build_embedding_provider(
             getattr(settings, "embeddings_model", DEFAULT_LOCAL_MODEL)
             or DEFAULT_LOCAL_MODEL
         )
+        data_dir = getattr(settings, "data_dir", None)
+        cache_dir = (Path(data_dir) / "hf_cache") if data_dir else None
         return LocalEmbeddingProvider(
             model_name,
             dim=dim,
             max_chars=max_chars,
+            cache_dir=cache_dir,
         )
     if provider == "custom":
         base_url = str(getattr(settings, "embeddings_custom_base_url", "") or "")
