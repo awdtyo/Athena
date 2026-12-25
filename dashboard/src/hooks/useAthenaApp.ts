@@ -4796,7 +4796,11 @@ export function useAthenaApp(api: AthenaApi) {
       let runFailed = false;
       try {
         await api.researchAsk(
-          { question, mode: input.mode ?? researchMode },
+          {
+            ...input,
+            question,
+            mode: input.mode ?? researchMode,
+          },
           {
             signal: controller.signal,
             onEvent: (event) => {
@@ -4905,8 +4909,12 @@ export function useAthenaApp(api: AthenaApi) {
             recency: run.plan.recency ?? false,
           },
           grounding: {
-            only_fetched_sources_used: true,
-            untrusted_source_content: true,
+            only_fetched_sources_used:
+              run.grounding.only_fetched_sources_used ?? true,
+            untrusted_source_content:
+              run.grounding.untrusted_source_content ?? true,
+            snippet_only: run.grounding.snippet_only,
+            links_only: run.grounding.links_only,
             mode: run.mode,
             searches_used: run.grounding.searches_used,
             pages_attempted: run.grounding.pages_attempted,

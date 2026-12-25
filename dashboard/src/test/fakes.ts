@@ -547,6 +547,14 @@ export const fakeSearchUsage: SearchUsageResponse = {
         last_error_code: null,
         last_error_at: null,
       },
+      capabilities: {
+        site: true,
+        freshness: true,
+        date_range: true,
+        topic: true,
+        language: false,
+        region: false,
+      },
     },
     {
       name: 'exa',
@@ -565,10 +573,25 @@ export const fakeSearchUsage: SearchUsageResponse = {
         last_error_code: null,
         last_error_at: null,
       },
+      capabilities: {
+        site: true,
+        freshness: true,
+        date_range: true,
+        topic: true,
+        language: false,
+        region: false,
+      },
     },
   ],
   cache: { entries: 0, size_chars: 0, hits: 0 },
   last_error: null,
+  chat_tools_enabled: true,
+  chat_tools: {
+    enabled: true,
+    web_tools_available: true,
+    tool_calling_available: true,
+    notice: null,
+  },
 };
 
 export const fakeResearchStatus: ResearchStatusResponse = {
@@ -1615,11 +1638,17 @@ export class FakeAthenaApi implements AthenaApi {
       providers: fakeSearchUsage.providers.map((provider) => ({
         ...provider,
         circuit: { ...provider.circuit },
+        capabilities: provider.capabilities
+          ? { ...provider.capabilities }
+          : undefined,
       })),
       cache: { ...fakeSearchUsage.cache },
       last_error: fakeSearchUsage.last_error
         ? { ...fakeSearchUsage.last_error }
         : null,
+      chat_tools: fakeSearchUsage.chat_tools
+        ? { ...fakeSearchUsage.chat_tools }
+        : undefined,
     }),
   );
 

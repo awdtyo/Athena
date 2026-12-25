@@ -55,12 +55,15 @@
   --text-xl: 1.375rem;
   --text-2xl: 1.75rem;
   --text-3xl: 2.25rem;
-  --text-hero: clamp(2.3rem, 5vw, 3.9rem);
+  --text-hero: clamp(2.65rem, 6.2vw, 4.35rem);
 
   --leading-tight: 1.18;
   --leading-snug: 1.35;
   --leading-normal: 1.55;
   --tracking-wide: 0.12em;
+  --tracking-tight: -0.03em;
+  --tracking-snug: -0.015em;
+  --tracking-label: 0.16em;
 
   /* 4 / 8 px spacing scale */
   --space-1: 4px;
@@ -91,6 +94,9 @@
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --transition-fast: var(--duration-fast) var(--ease-standard);
   --transition-base: var(--duration-base) var(--ease-standard);
+  --ease-quiet: cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-quiet: 280ms var(--ease-quiet);
+  --transition-slow: 420ms var(--ease-quiet);
 
   /* Layout */
   --sidebar-width: 288px;
@@ -146,6 +152,25 @@
   --shadow-md: 0 10px 24px rgba(0, 0, 0, 0.28), 0 2px 5px rgba(0, 0, 0, 0.2);
   --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.42);
   --focus-ring: 0 0 0 3px rgba(127, 209, 187, 0.32);
+
+  /* Editorial refinement: layered surfaces, hairlines, aura and grain */
+  --color-surface-elevated: #1c2a24;
+  --color-hairline: rgba(228, 236, 231, 0.07);
+  --color-card-edge: rgba(228, 236, 231, 0.14);
+  --color-workspace-glow: rgba(127, 209, 187, 0.12);
+  --color-workspace-glow-warm: rgba(196, 170, 110, 0.055);
+  --color-aura-1: rgba(127, 209, 187, 0.22);
+  --color-aura-2: rgba(88, 150, 170, 0.12);
+  --color-aura-3: rgba(196, 170, 110, 0.07);
+  --color-grain: rgba(233, 240, 235, 0.55);
+  --color-grain-opacity: 0.035;
+  --color-focus-halo: rgba(127, 209, 187, 0.14);
+  --color-composer-sheen: rgba(255, 255, 255, 0.06);
+  --color-badge-bg: rgba(228, 236, 231, 0.06);
+  --color-index-accent: rgba(127, 209, 187, 0.34);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 12px 30px -10px rgba(0, 0, 0, 0.38);
+  --shadow-float: 0 2px 6px rgba(0, 0, 0, 0.3), 0 24px 56px -18px rgba(0, 0, 0, 0.6);
+  --shadow-halo: 0 0 0 4px var(--color-focus-halo);
 
   /* Syntax highlighting */
   --hl-keyword: #9fd8ff;
@@ -205,6 +230,24 @@
   --shadow-md: 0 10px 24px rgba(24, 40, 34, 0.1), 0 2px 5px rgba(24, 40, 34, 0.05);
   --shadow-lg: 0 22px 50px rgba(24, 40, 34, 0.16);
   --focus-ring: 0 0 0 3px rgba(14, 124, 105, 0.28);
+
+  --color-surface-elevated: #fffefb;
+  --color-hairline: rgba(24, 44, 37, 0.08);
+  --color-card-edge: rgba(24, 44, 37, 0.15);
+  --color-workspace-glow: rgba(14, 124, 105, 0.08);
+  --color-workspace-glow-warm: rgba(166, 132, 68, 0.11);
+  --color-aura-1: rgba(14, 124, 105, 0.14);
+  --color-aura-2: rgba(166, 132, 68, 0.13);
+  --color-aura-3: rgba(70, 130, 150, 0.08);
+  --color-grain: rgba(74, 60, 38, 0.55);
+  --color-grain-opacity: 0.045;
+  --color-focus-halo: rgba(14, 124, 105, 0.14);
+  --color-composer-sheen: rgba(255, 255, 255, 0.85);
+  --color-badge-bg: rgba(24, 44, 37, 0.05);
+  --color-index-accent: rgba(14, 124, 105, 0.3);
+  --shadow-card: 0 1px 2px rgba(24, 40, 34, 0.05), 0 14px 32px -14px rgba(24, 40, 34, 0.16);
+  --shadow-float: 0 2px 8px rgba(24, 40, 34, 0.06), 0 28px 60px -22px rgba(24, 40, 34, 0.24);
+  --shadow-halo: 0 0 0 4px var(--color-focus-halo);
 
   --hl-keyword: #0a4f7a;
   --hl-string: #1c6b3d;
@@ -320,6 +363,23 @@
     --shadow-md: 0 10px 24px rgba(24, 40, 34, 0.1), 0 2px 5px rgba(24, 40, 34, 0.05);
     --shadow-lg: 0 22px 50px rgba(24, 40, 34, 0.16);
     --focus-ring: 0 0 0 3px rgba(14, 124, 105, 0.28);
+    --color-surface-elevated: #fffefb;
+    --color-hairline: rgba(24, 44, 37, 0.08);
+    --color-card-edge: rgba(24, 44, 37, 0.15);
+    --color-workspace-glow: rgba(14, 124, 105, 0.08);
+    --color-workspace-glow-warm: rgba(166, 132, 68, 0.11);
+    --color-aura-1: rgba(14, 124, 105, 0.14);
+    --color-aura-2: rgba(166, 132, 68, 0.13);
+    --color-aura-3: rgba(70, 130, 150, 0.08);
+    --color-grain: rgba(74, 60, 38, 0.55);
+    --color-grain-opacity: 0.045;
+    --color-focus-halo: rgba(14, 124, 105, 0.14);
+    --color-composer-sheen: rgba(255, 255, 255, 0.85);
+    --color-badge-bg: rgba(24, 44, 37, 0.05);
+    --color-index-accent: rgba(14, 124, 105, 0.3);
+    --shadow-card: 0 1px 2px rgba(24, 40, 34, 0.05), 0 14px 32px -14px rgba(24, 40, 34, 0.16);
+    --shadow-float: 0 2px 8px rgba(24, 40, 34, 0.06), 0 28px 60px -22px rgba(24, 40, 34, 0.24);
+    --shadow-halo: 0 0 0 4px var(--color-focus-halo);
     --hl-keyword: #0a4f7a;
     --hl-string: #1c6b3d;
     --hl-number: #8a520c;

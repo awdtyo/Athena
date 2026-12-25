@@ -791,6 +791,7 @@ export function MemoryPage({
                     <article
                       key={memory.id}
                       className={`memory-card ${isSelected ? 'is-active' : ''}`}
+                      data-category={memory.category}
                       aria-label={`Memory: ${memoryExcerpt(memory.content, 60)}`}
                     >
                       <div className="memory-card-top">

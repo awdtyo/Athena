@@ -809,3 +809,181 @@
   background: var(--color-accent-soft);
   box-shadow: 0 0 0 8px var(--color-accent-soft);
 }
+
+/* ---------- Editorial refinement: thread, empty state and dock ---------- */
+
+@layer pages {
+  .messages-scroll {
+    padding: 16px 28px 24px;
+  }
+
+  .messages-inner {
+    width: min(100%, 840px);
+  }
+
+  .message-list {
+    gap: 30px;
+    padding: 14px 0 10px;
+  }
+
+  .message--assistant .message-avatar {
+    width: 32px;
+    height: 32px;
+    border-color: var(--color-border-strong);
+    background:
+      radial-gradient(circle at 32% 26%, var(--color-accent-soft), transparent 74%),
+      var(--color-surface-raised);
+    box-shadow: var(--color-card-highlight);
+  }
+
+  .message-author {
+    font-size: 0.65rem;
+    font-weight: 650;
+    letter-spacing: 0.14em;
+  }
+
+  .message--user .message-content {
+    padding: 11px 16px;
+    border: 1px solid color-mix(in srgb, var(--color-accent) 24%, var(--color-border));
+    border-radius: 20px 20px 6px 20px;
+    background:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--color-accent-soft) 84%, var(--color-surface-raised)),
+        var(--color-accent-soft)
+      );
+    box-shadow: var(--color-card-highlight);
+  }
+
+  .message-text {
+    font-size: 0.98rem;
+    line-height: 1.72;
+    letter-spacing: -0.002em;
+  }
+
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4 {
+    font-family: var(--font-display);
+    font-weight: 500;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+  }
+
+  .markdown-body blockquote {
+    padding: 0.15em 0 0.15em 1em;
+    border-left: 2px solid var(--color-border-strong);
+    font-family: var(--font-display);
+    font-size: 1.02em;
+    font-style: italic;
+  }
+
+  .markdown-body .code-block {
+    border-color: var(--color-hairline);
+    border-radius: var(--radius-md);
+    box-shadow: var(--color-card-highlight);
+  }
+
+  .code-block-head {
+    background: color-mix(in srgb, var(--color-surface-raised) 70%, var(--color-surface));
+  }
+
+  .composer-dock {
+    padding: 12px 28px 20px;
+    background: linear-gradient(
+      to top,
+      var(--color-bg) 70%,
+      color-mix(in srgb, var(--color-bg) 85%, transparent) 86%,
+      transparent
+    );
+  }
+
+  .composer-dock-inner {
+    width: min(100%, 840px);
+    gap: 12px;
+  }
+
+  .empty-thread-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 54px;
+    height: 54px;
+    margin-bottom: 10px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at 35% 28%, var(--color-accent-soft), transparent 74%),
+      var(--color-surface);
+    box-shadow: var(--color-card-highlight), var(--shadow-sm);
+  }
+
+  .empty-thread h2 {
+    font-size: 1.9rem;
+    font-weight: 420;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+  }
+
+  .empty-thread p {
+    max-width: 46ch;
+    color: var(--color-text-muted);
+    line-height: 1.65;
+  }
+
+  .chat-error {
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--color-danger) 34%, transparent);
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--color-danger-soft) 80%, var(--color-surface)),
+        var(--color-danger-soft)
+      );
+  }
+
+  .chat-error-copy strong {
+    font-family: var(--font-display);
+    font-size: var(--text-sm);
+    font-weight: 560;
+    letter-spacing: -0.005em;
+  }
+
+  .jump-latest {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-elevated);
+    box-shadow: var(--color-card-highlight), var(--shadow-float);
+  }
+
+  .jump-latest:hover {
+    background: var(--color-surface-hover);
+  }
+
+  .message-status {
+    letter-spacing: 0.01em;
+  }
+
+  /* Smart input popover */
+  .smart-input-popover {
+    border-color: var(--color-hairline);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface-elevated);
+    box-shadow: var(--color-card-highlight), var(--shadow-float);
+  }
+}
+
+@media (max-width: 760px) {
+  .messages-scroll {
+    padding: 10px 16px 20px;
+  }
+
+  .composer-dock {
+    padding: 8px 16px 14px;
+  }
+
+  .message-list {
+    gap: 24px;
+  }
+}

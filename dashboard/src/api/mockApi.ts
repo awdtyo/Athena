@@ -108,6 +108,8 @@ import type {
   ChecklistResponse,
   ResearchAskInput,
   ResearchAskOptions,
+  ResearchFilterInput,
+  ResearchFilters,
   ResearchReadResponse,
   ResearchRunDetail,
   ResearchRunResponse,
@@ -130,6 +132,7 @@ import type {
   RoutingModeState,
   SearchCacheClearResponse,
   SearchCacheStats,
+  SearchProviderCapabilities,
   SearchProviderUsage,
   SearchUsageResponse,
   SettingsOverviewResponse,
@@ -994,6 +997,172 @@ function mockIsPrivateHost(hostname: string): boolean {
     (a === 192 && b === 168) ||
     (a === 100 && b >= 64 && b <= 127)
   );
+}
+
+const MOCK_SEARCH_CAPABILITIES: Record<string, SearchProviderCapabilities> = {
+  tavily: {
+    site: true,
+    freshness: true,
+    date_range: true,
+    topic: true,
+    language: false,
+    region: false,
+  },
+  exa: {
+    site: true,
+    freshness: true,
+    date_range: true,
+    topic: true,
+    language: false,
+    region: false,
+  },
+  brave: {
+    site: true,
+    freshness: true,
+    date_range: false,
+    topic: false,
+    language: true,
+    region: true,
+  },
+  searxng: {
+    site: true,
+    freshness: true,
+    date_range: false,
+    topic: true,
+    language: true,
+    region: false,
+  },
+};
+
+function mockNormalizeDomain(value: string): string {
+  const cleaned = value.trim().toLowerCase().replace(/\.$/, '');
+  if (
+    !cleaned ||
+    cleaned.length > 253 ||
+    /[:/\\@*?#\s]/.test(cleaned) ||
+    cleaned.includes('..') ||
+    /^\d+(?:\.\d+){3}$/.test(cleaned) ||
+    !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(cleaned)
+  ) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'Site must be a public domain name such as example.org.',
+    );
+  }
+  return cleaned;
+}
+
+function mockResearchFilters(input: ResearchFilterInput): {
+  filters: ResearchFilters;
+  warnings: string[];
+  scopeDomain: string | null;
+} {
+  const domains: string[] = [];
+  const rawDomains = [
+    ...(input.site && input.site.trim() ? [input.site] : []),
+    ...(input.domains ?? []),
+  ];
+  for (const raw of rawDomains) {
+    const normalized = mockNormalizeDomain(raw);
+    if (!domains.includes(normalized)) {
+      domains.push(normalized);
+    }
+  }
+  if (domains.length > 5) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'At most five site or domain filters are allowed.',
+    );
+  }
+  const freshness = input.freshness ?? null;
+  if (
+    freshness !== null &&
+    !['day', 'week', 'month', 'year'].includes(freshness)
+  ) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'Freshness must be day, week, month or year.',
+    );
+  }
+  const normalizeDate = (value: string | undefined, label: string) => {
+    const cleaned = value?.trim() ?? '';
+    if (!cleaned) {
+      return null;
+    }
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(cleaned) ||
+      Number.isNaN(Date.parse(`${cleaned}T00:00:00Z`))
+    ) {
+      throw mockError(
+        422,
+        'invalid_research_request',
+        `${label} must use YYYY-MM-DD format.`,
+      );
+    }
+    return cleaned;
+  };
+  const startDate = normalizeDate(input.start_date, 'Start date');
+  const endDate = normalizeDate(input.end_date, 'End date');
+  if (startDate && endDate && startDate > endDate) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'Start date must not be after end date.',
+    );
+  }
+  const topic = input.topic ?? null;
+  if (topic !== null && !['general', 'news'].includes(topic)) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'Topic must be general or news.',
+    );
+  }
+  const language =
+    input.language?.trim().replace(/_/g, '-').toLowerCase() || null;
+  if (
+    language !== null &&
+    !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(language)
+  ) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'Language must be a language code such as en or en-US.',
+    );
+  }
+  const region = input.region?.trim().toUpperCase() || null;
+  if (region !== null && !/^[A-Z]{2}$/.test(region)) {
+    throw mockError(
+      422,
+      'invalid_research_request',
+      'Region must be a two-letter country code such as US.',
+    );
+  }
+  const warnings: string[] = [];
+  if (language) {
+    warnings.push(
+      'tavily does not support a language filter; it was ignored.',
+    );
+  }
+  if (region) {
+    warnings.push('tavily does not support a region filter; it was ignored.');
+  }
+  return {
+    filters: {
+      domains,
+      freshness,
+      start_date: startDate,
+      end_date: endDate,
+      topic,
+      language,
+      region,
+    },
+    warnings,
+    scopeDomain: domains[0] ?? null,
+  };
 }
 
 function mockParseResearchUrl(value: string): URL {
@@ -4794,6 +4963,7 @@ export class MockAthenaApi implements AthenaApi {
         last_error_code: null,
         last_error_at: null,
       },
+      capabilities: { ...MOCK_SEARCH_CAPABILITIES[name] },
     }));
     return {
       order: names,
@@ -4801,6 +4971,13 @@ export class MockAthenaApi implements AthenaApi {
       providers,
       cache: { entries: 0, size_chars: 0, hits: 0 },
       last_error: null,
+      chat_tools_enabled: true,
+      chat_tools: {
+        enabled: true,
+        web_tools_available: true,
+        tool_calling_available: true,
+        notice: null,
+      },
     };
   }
 
@@ -4832,7 +5009,13 @@ export class MockAthenaApi implements AthenaApi {
         'mode must be quick, standard, or deep.',
       );
     }
-    const stages: Array<{
+    const {
+      filters,
+      warnings: filterWarnings,
+      scopeDomain,
+    } = mockResearchFilters(input);
+    const linksOnly = input.links_only === true;
+    const allStages: Array<{
       stage:
         | 'planning'
         | 'searching'
@@ -4866,19 +5049,133 @@ export class MockAthenaApi implements AthenaApi {
             },
             { stage: 'writing', message: 'Writing a cited answer...' },
           ];
+    const stages = allStages.filter(
+      (item) => !linksOnly || item.stage !== 'reading',
+    );
     for (const item of stages) {
       await abortableDelay(this.chunkDelayMs, options.signal);
       options.onEvent({ type: 'progress', progress: item });
     }
     const timestamp = this.now().toISOString();
+    const domain = scopeDomain ?? 'demo.athena.invalid';
+    if (linksOnly) {
+      this.researchSequence += 1;
+      const linkSource: ResearchSource = {
+        id: `demo-research-${this.researchSequence}`,
+        url: `https://${domain}/ask/${encodeURIComponent(
+          question.slice(0, 40).replace(/[^a-z0-9]+/gi, '-'),
+        )}`,
+        title: `Synthetic research link for: ${question}`.slice(0, 160),
+        domain,
+        snippet: `Synthetic snippet for “${question}”.`,
+        status: 'unverified',
+        readable: false,
+        fetched_at: null,
+        content_type: '',
+        word_count: 0,
+        error_code: null,
+        excerpt: '',
+        provider: 'tavily',
+        published_date: null,
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+      this.researchSources.set(linkSource.id, linkSource);
+      this.researchRunSequence += 1;
+      const runId = `demo-research-run-${this.researchRunSequence}`;
+      const publicSource = publicResearchSource(linkSource);
+      const citations = [
+        {
+          marker: '[S1]',
+          source_id: linkSource.id,
+          url: linkSource.url,
+          title: linkSource.title,
+          domain: linkSource.domain,
+          provider: 'tavily',
+        },
+      ];
+      const warnings = [
+        ...filterWarnings,
+        'Links-only mode returned search results without opening the pages; these results are unverified snippets.',
+        'Demo mode: synthetic research answer only. Source text is placeholder content.',
+      ];
+      const answer =
+        'Search results (links only; pages were not opened):\n\n' +
+        `[S1] ${linkSource.title} — ${linkSource.url}`;
+      const attribution = {
+        model_key: null,
+        provider_id: null,
+        model_id: null,
+        route_mode: 'links_only',
+        task_category: 'research_analysis',
+        fallback_used: false,
+      };
+      const usage = this.mockSearchUsage();
+      const plan = { queries: [question], recency: false };
+      const grounding = {
+        only_fetched_sources_used: false,
+        untrusted_source_content: true,
+        mode,
+        searches_used: 1,
+        pages_attempted: 0,
+        gap_rounds_used: 0,
+        elapsed_seconds: 0,
+        snippet_only: true,
+        links_only: true,
+      };
+      this.researchRuns.set(runId, {
+        id: runId,
+        question,
+        mode,
+        status: 'completed',
+        provider: 'tavily',
+        source_count: 1,
+        citation_count: 1,
+        error_code: null,
+        error_message: null,
+        created_at: timestamp,
+        updated_at: timestamp,
+        completed_at: timestamp,
+        answer,
+        plan,
+        queries: plan.queries,
+        sources: [publicSource],
+        citations,
+        invalid_citations: [],
+        warnings,
+        grounding,
+        attribution,
+        usage,
+      });
+      options.onEvent({
+        type: 'final',
+        response: {
+          run_id: runId,
+          question,
+          mode,
+          answer,
+          sources: [publicSource],
+          citations,
+          invalid_citations: [],
+          warnings,
+          attribution,
+          usage,
+          plan,
+          filters,
+          links_only: true,
+          grounding,
+        },
+      });
+      return;
+    }
     this.researchSequence += 1;
     const source: ResearchSource = {
       id: `demo-research-${this.researchSequence}`,
-      url: `https://demo.athena.invalid/ask/${encodeURIComponent(
+      url: `https://${domain}/ask/${encodeURIComponent(
         question.slice(0, 40).replace(/[^a-z0-9]+/gi, '-'),
       )}`,
       title: `Synthetic research source for: ${question}`.slice(0, 160),
-      domain: 'demo.athena.invalid',
+      domain,
       snippet: `Synthetic snippet for “${question}”.`,
       status: 'fetched',
       readable: true,
@@ -4908,6 +5205,7 @@ export class MockAthenaApi implements AthenaApi {
       },
     ];
     const warnings = [
+      ...filterWarnings,
       'Demo mode: synthetic research answer only. Source text is placeholder content.',
     ];
     const attribution = {
@@ -4921,13 +5219,15 @@ export class MockAthenaApi implements AthenaApi {
     const usage = this.mockSearchUsage();
     const plan = { queries: [question], recency: false };
     const grounding = {
-      only_fetched_sources_used: true as const,
-      untrusted_source_content: true as const,
+      only_fetched_sources_used: true,
+      untrusted_source_content: true,
       mode,
       searches_used: 1,
       pages_attempted: 1,
       gap_rounds_used: 0,
       elapsed_seconds: 0,
+      snippet_only: false,
+      links_only: false,
     };
     const answer = `Synthetic demo research answer for “${question}” [S1]. This answer was generated locally in demo mode; no live search provider or model was contacted.`;
     this.researchRuns.set(runId, {
@@ -4968,6 +5268,8 @@ export class MockAthenaApi implements AthenaApi {
         attribution,
         usage,
         plan,
+        filters,
+        links_only: false,
         grounding,
       },
     });
@@ -5052,6 +5354,12 @@ export class MockAthenaApi implements AthenaApi {
         'max_results must be between 1 and 10.',
       );
     }
+    const {
+      filters,
+      warnings,
+      scopeDomain,
+    } = mockResearchFilters(input);
+    const domain = scopeDomain ?? 'demo.athena.invalid';
     const slug =
       query
         .toLowerCase()
@@ -5064,9 +5372,9 @@ export class MockAthenaApi implements AthenaApi {
       this.researchSequence += 1;
       const source: ResearchSource = {
         id: `demo-research-${this.researchSequence}`,
-        url: `https://demo.athena.invalid/search/${slug}/${index + 1}`,
+        url: `https://${domain}/search/${slug}/${index + 1}`,
         title: `Synthetic result ${index + 1} for: ${query}`.slice(0, 160),
-        domain: 'demo.athena.invalid',
+        domain,
         snippet: `Synthetic demo snippet for “${query}”. Open this page to mark it fetched; search snippets stay unverified.`,
         status: 'unverified',
         readable: false,
@@ -5075,6 +5383,9 @@ export class MockAthenaApi implements AthenaApi {
         word_count: 0,
         error_code: null,
         excerpt: '',
+        provider: 'tavily',
+        published_date: null,
+        rank: index + 1,
         created_at: timestamp,
         updated_at: timestamp,
       };
@@ -5086,8 +5397,11 @@ export class MockAthenaApi implements AthenaApi {
       provider: 'tavily',
       privacy_note:
         'Demo mode: no search provider is contacted. In live mode, search queries are sent to the configured search provider.',
+      cache_hit: false,
       result_count: results.length,
       results: results.map(publicResearchSource),
+      filters,
+      warnings,
       notice:
         'Synthetic demo search results are snippets only and remain unverified until each page is opened.',
     };

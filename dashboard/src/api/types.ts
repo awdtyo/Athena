@@ -1060,6 +1060,15 @@ export interface SearchCircuitState {
   last_error_at: string | null;
 }
 
+export interface SearchProviderCapabilities {
+  site: boolean;
+  freshness: boolean;
+  date_range: boolean;
+  topic: boolean;
+  language: boolean;
+  region: boolean;
+}
+
 export interface SearchProviderUsage {
   name: string;
   configured: boolean;
@@ -1070,12 +1079,20 @@ export interface SearchProviderUsage {
   remaining_month: number | null;
   soft_limit_reached: boolean;
   circuit: SearchCircuitState;
+  capabilities?: SearchProviderCapabilities;
 }
 
 export interface SearchUsageLastError {
   provider: string;
   code: string;
   at: string;
+}
+
+export interface SearchChatToolsDiagnostics {
+  enabled: boolean;
+  web_tools_available: boolean;
+  tool_calling_available: boolean;
+  notice: string | null;
 }
 
 export interface SearchUsageResponse {
@@ -1088,6 +1105,8 @@ export interface SearchUsageResponse {
     hits: number;
   };
   last_error: SearchUsageLastError | null;
+  chat_tools_enabled?: boolean;
+  chat_tools?: SearchChatToolsDiagnostics;
 }
 
 export interface ResearchStatusResponse {
@@ -1105,7 +1124,31 @@ export interface ResearchStatusResponse {
   search_usage?: SearchUsageResponse;
 }
 
-export interface ResearchSearchInput {
+export type ResearchFreshness = 'day' | 'week' | 'month' | 'year';
+export type ResearchTopic = 'general' | 'news';
+
+export interface ResearchFilterInput {
+  site?: string;
+  domains?: string[];
+  freshness?: ResearchFreshness;
+  start_date?: string;
+  end_date?: string;
+  topic?: ResearchTopic;
+  language?: string;
+  region?: string;
+}
+
+export interface ResearchFilters {
+  domains: string[];
+  freshness: ResearchFreshness | null;
+  start_date: string | null;
+  end_date: string | null;
+  topic: ResearchTopic | null;
+  language: string | null;
+  region: string | null;
+}
+
+export interface ResearchSearchInput extends ResearchFilterInput {
   query: string;
   max_results?: number;
 }
@@ -1114,8 +1157,11 @@ export interface ResearchSearchResponse {
   query: string;
   provider: string;
   privacy_note: string;
+  cache_hit?: boolean;
   result_count: number;
   results: ResearchSource[];
+  filters?: ResearchFilters;
+  warnings?: string[];
   notice: string;
 }
 
@@ -1160,8 +1206,10 @@ export interface ModelAttribution {
 }
 
 export interface ResearchGrounding {
-  only_fetched_sources_used: true;
-  untrusted_source_content: true;
+  only_fetched_sources_used: boolean;
+  untrusted_source_content: boolean;
+  snippet_only?: boolean;
+  links_only?: boolean;
 }
 
 export interface ResearchSynthesizeInput {
@@ -1180,9 +1228,10 @@ export interface ResearchSynthesisResponse {
   grounding: ResearchGrounding;
 }
 
-export interface ResearchAskInput {
+export interface ResearchAskInput extends ResearchFilterInput {
   question: string;
   mode?: ResearchMode;
+  links_only?: boolean;
 }
 
 export interface ResearchAskProgressEvent {
@@ -1218,6 +1267,8 @@ export interface ResearchAskResponse {
     queries: string[];
     recency: boolean;
   };
+  filters?: ResearchFilters;
+  links_only?: boolean;
   grounding: ResearchAskGrounding;
 }
 

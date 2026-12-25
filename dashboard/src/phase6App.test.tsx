@@ -8,6 +8,7 @@ import {
   fakeFetchedResearchSource,
   fakeResearchRunDetail,
   fakeResearchRunSummary,
+  fakeResearchSource,
   fakeSearchUsage,
 } from './test/fakes';
 
@@ -180,6 +181,233 @@ describe('Phase 6 Research page', () => {
       within(synthesisCard).getAllByRole('link', { name: /Source S1:/ }).length,
     ).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/Synthetic synthesis warning\./)).toBeInTheDocument();
+  });
+
+  it('sends search filters, renders applied filters and warnings, and shows provider diagnostics', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.researchSearch.mockResolvedValueOnce({
+      query: 'synthetic query',
+      provider: 'tavily',
+      privacy_note: 'Synthetic provider privacy note.',
+      cache_hit: false,
+      result_count: 1,
+      results: [
+        {
+          ...fakeResearchSource,
+          id: 'source-scoped',
+          url: 'https://example.org/scoped-result',
+          title: 'Scoped synthetic result',
+          domain: 'example.org',
+          provider: 'tavily',
+          published_date: '2026-12-01',
+          rank: 1,
+        },
+      ],
+      filters: {
+        domains: ['example.org'],
+        freshness: 'week',
+        start_date: null,
+        end_date: null,
+        topic: null,
+        language: null,
+        region: null,
+      },
+      warnings: ['tavily does not support a language filter; it was ignored.'],
+      notice: 'Synthetic scoped search notice.',
+    });
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    await screen.findByRole('heading', { name: 'Research', level: 1 });
+
+    expect(
+      await screen.findByText(/Chat web tools: Enabled\./),
+    ).toBeInTheDocument();
+    const usageCard = await screen.findByRole('article', {
+      name: 'Search provider usage: tavily',
+    });
+    expect(
+      within(usageCard).getByText(
+        'Supported filters: site/domain, freshness, date range, topic.',
+      ),
+    ).toBeInTheDocument();
+
+    const searchForm = screen.getByRole('form', { name: 'Web search form' });
+    await user.type(
+      within(searchForm).getByLabelText('Search query'),
+      'synthetic query',
+    );
+    await user.type(
+      within(searchForm).getByLabelText('Site or domain'),
+      'example.org',
+    );
+    await user.selectOptions(
+      within(searchForm).getByLabelText('Freshness'),
+      'week',
+    );
+    await user.click(
+      within(searchForm).getByRole('button', { name: 'Run search' }),
+    );
+
+    await waitFor(() =>
+      expect(api.researchSearch).toHaveBeenCalledWith({
+        query: 'synthetic query',
+        max_results: 5,
+        site: 'example.org',
+        freshness: 'week',
+      }),
+    );
+    expect(
+      await screen.findByText('Applied filters: site example.org · freshness week.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('tavily does not support a language filter; it was ignored.'),
+    ).toBeInTheDocument();
+    const resultCard = await screen.findByRole('article', {
+      name: 'Search result: Scoped synthetic result',
+    });
+    expect(
+      within(resultCard).getByText(
+        'example.org · 2026-12-01 · result 1 · provider tavily',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(resultCard).getByRole('link', { name: 'Scoped synthetic result' }),
+    ).toHaveAttribute('href', 'https://example.org/scoped-result');
+  });
+
+  it('runs links-only research with filters and labels unverified links clearly', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.researchAsk.mockImplementationOnce(async (input, options) => {
+      const mode = input.mode ?? 'quick';
+      options.onEvent({
+        type: 'final',
+        response: {
+          run_id: 'run-links-only',
+          question: input.question,
+          mode,
+          answer:
+            'Search results (links only; pages were not opened):\n\n[S1] Synthetic links result — https://example.org/links',
+          sources: [
+            {
+              ...fakeResearchSource,
+              id: 'source-links',
+              url: 'https://example.org/links',
+              title: 'Synthetic links result',
+              domain: 'example.org',
+              provider: 'tavily',
+              rank: 1,
+            },
+          ],
+          citations: [
+            {
+              marker: '[S1]',
+              source_id: 'source-links',
+              url: 'https://example.org/links',
+              title: 'Synthetic links result',
+              domain: 'example.org',
+              provider: 'tavily',
+            },
+          ],
+          invalid_citations: [],
+          warnings: [
+            'Links-only mode returned search results without opening the pages; these results are unverified snippets.',
+          ],
+          attribution: {
+            model_key: null,
+            provider_id: null,
+            model_id: null,
+            route_mode: 'links_only',
+            task_category: 'research_analysis',
+            fallback_used: false,
+          },
+          usage: fakeSearchUsage,
+          plan: { queries: [input.question], recency: false },
+          filters: {
+            domains: ['example.org'],
+            freshness: null,
+            start_date: null,
+            end_date: null,
+            topic: null,
+            language: null,
+            region: null,
+          },
+          links_only: true,
+          grounding: {
+            only_fetched_sources_used: false,
+            untrusted_source_content: true,
+            mode,
+            searches_used: 1,
+            pages_attempted: 0,
+            gap_rounds_used: 0,
+            elapsed_seconds: 0,
+            snippet_only: true,
+            links_only: true,
+          },
+        },
+      });
+    });
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    await screen.findByRole('heading', { name: 'Research', level: 1 });
+
+    const askForm = screen.getByRole('form', { name: 'Ask research form' });
+    await user.type(
+      within(askForm).getByLabelText('Research question'),
+      'Links without pages?',
+    );
+    await user.selectOptions(
+      within(askForm).getByLabelText('Research mode'),
+      'quick',
+    );
+    const siteInput = within(askForm).getByLabelText('Site or domain');
+    await user.type(siteInput, 'example.org');
+    expect(siteInput).toHaveValue('example.org');
+    const linksOnlyCheckbox = within(askForm).getByRole('checkbox', {
+      name: /Links only/,
+    });
+    await user.click(linksOnlyCheckbox);
+    expect(linksOnlyCheckbox).toBeChecked();
+    await user.click(
+      within(askForm).getByRole('button', { name: 'Run research' }),
+    );
+
+    await waitFor(() =>
+      expect(api.researchAsk).toHaveBeenCalledWith(
+        {
+          question: 'Links without pages?',
+          mode: 'quick',
+          site: 'example.org',
+          links_only: true,
+        },
+        expect.objectContaining({ onEvent: expect.any(Function) }),
+      ),
+    );
+    const answerCard = await screen.findByRole('article', {
+      name: 'Research answer',
+    });
+    expect(
+      within(answerCard).getByText('Links only — pages not opened'),
+    ).toBeInTheDocument();
+    expect(
+      within(answerCard).getByText('Applied filters: site example.org.'),
+    ).toBeInTheDocument();
+    expect(
+      within(answerCard).getByText(
+        'Links-only mode returned search results without opening the pages; these results are unverified snippets.',
+      ),
+    ).toBeInTheDocument();
+    const sourceCard = within(answerCard).getByRole('article', {
+      name: 'Research source: Synthetic links result',
+    });
+    expect(
+      within(sourceCard).getByText('example.org · result 1'),
+    ).toBeInTheDocument();
   });
 
   it('shows synthesis errors without claiming success', async () => {
@@ -372,6 +600,60 @@ describe('Phase 6 Research page', () => {
       within(answerCard).getByText(/Planned queries: synthetic saved query/),
     ).toBeInTheDocument();
     expect(screen.getByText(/Reopened saved research run/)).toBeInTheDocument();
+  });
+
+  it('keeps links-only grounding labels when reopening a saved research run', async () => {
+    const user = userEvent.setup();
+    const api = new FakeAthenaApi('live');
+    api.getResearchRun.mockResolvedValueOnce({
+      run: {
+        ...fakeResearchRunDetail,
+        sources: [{ ...fakeResearchSource, id: 'source-links' }],
+        grounding: {
+          only_fetched_sources_used: false,
+          untrusted_source_content: true,
+          snippet_only: true,
+          links_only: true,
+          mode: 'quick',
+          searches_used: 1,
+          pages_attempted: 0,
+          gap_rounds_used: 0,
+          elapsed_seconds: 0,
+        },
+        attribution: {
+          ...fakeResearchRunDetail.attribution,
+          model_key: null,
+          provider_id: null,
+          model_id: null,
+          route_mode: 'links_only',
+        },
+        warnings: [
+          'Links-only mode returned search results without opening the pages; these results are unverified snippets.',
+        ],
+      },
+    });
+    render(<App api={api} />);
+
+    const nav = await screen.findByRole('navigation', { name: 'Workspace' });
+    await user.click(within(nav).getByRole('button', { name: 'Research' }));
+    const runCard = await screen.findByRole('article', {
+      name: 'Saved research run: Synthetic saved research question?',
+    });
+    await user.click(
+      within(runCard).getByRole('button', { name: 'Open saved run' }),
+    );
+
+    const answerCard = await screen.findByRole('article', {
+      name: 'Research answer',
+    });
+    expect(
+      within(answerCard).getByText('Links only — pages not opened'),
+    ).toBeInTheDocument();
+    expect(
+      within(answerCard).getByText(
+        'Links-only mode returned search results without opening the pages; these results are unverified snippets.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('shows safe failure details when reopening a failed saved run', async () => {

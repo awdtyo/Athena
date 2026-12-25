@@ -383,6 +383,21 @@ describe('LiveAthenaApi Phase 6 research endpoints', () => {
     expect(usage.configured).toBe(true);
     expect(usage.order).toEqual(['tavily', 'exa', 'searxng']);
     expect(usage.providers[0].used_month).toBe(4);
+    expect(usage.providers[0].capabilities).toMatchObject({
+      site: true,
+      freshness: true,
+      date_range: true,
+      topic: true,
+      language: false,
+      region: false,
+    });
+    expect(usage.chat_tools_enabled).toBe(true);
+    expect(usage.chat_tools).toEqual({
+      enabled: true,
+      web_tools_available: true,
+      tool_calling_available: true,
+      notice: null,
+    });
 
     const brokenApi = new LiveAthenaApi({
       baseUrl,
@@ -393,6 +408,236 @@ describe('LiveAthenaApi Phase 6 research endpoints', () => {
     await expect(brokenApi.getSearchUsage()).rejects.toMatchObject({
       code: 'invalid_response',
     });
+
+    const brokenCapabilitiesApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        jsonResponse({
+          ...fakeSearchUsage,
+          providers: [
+            {
+              ...fakeSearchUsage.providers[0],
+              capabilities: { site: 'yes' },
+            },
+          ],
+        }),
+      ).fetchImpl,
+    });
+    await expect(brokenCapabilitiesApi.getSearchUsage()).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+
+    const brokenChatToolsApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        jsonResponse({
+          ...fakeSearchUsage,
+          chat_tools: {
+            enabled: 'yes',
+            web_tools_available: true,
+            tool_calling_available: true,
+            notice: null,
+          },
+        }),
+      ).fetchImpl,
+    });
+    await expect(brokenChatToolsApi.getSearchUsage()).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+
+  it('sends research filters only when supplied and validates filtered search responses', async () => {
+    const filteredSearch = {
+      query: 'synthetic query',
+      provider: 'tavily',
+      privacy_note: 'Synthetic privacy note.',
+      cache_hit: false,
+      result_count: 1,
+      results: [{ ...fakeFetchedResearchSource, provider: 'tavily' }],
+      filters: {
+        domains: ['example.org', 'one.org'],
+        freshness: 'month',
+        start_date: '2026-01-01',
+        end_date: '2026-02-01',
+        topic: 'news',
+        language: 'en-us',
+        region: 'US',
+      },
+      warnings: ['tavily does not support a language filter; it was ignored.'],
+      notice: 'Synthetic filtered notice.',
+    };
+    const { fetchImpl, calls } = createFetch(async (url, init) => {
+      if (url.endsWith('/research/search')) {
+        const body = JSON.parse(String(init.body));
+        if (body.query === 'unfiltered query') {
+          return jsonResponse({
+            query: 'unfiltered query',
+            provider: 'tavily',
+            privacy_note: 'Synthetic privacy note.',
+            result_count: 1,
+            results: [fakeFetchedResearchSource],
+            notice: 'Synthetic notice.',
+          });
+        }
+        return jsonResponse(filteredSearch);
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'no' } }, 404);
+    });
+    const api = new LiveAthenaApi({ baseUrl, fetchImpl });
+
+    const filtered = await api.researchSearch({
+      query: 'synthetic query',
+      max_results: 4,
+      site: 'example.org',
+      domains: ['one.org'],
+      freshness: 'month',
+      start_date: '2026-01-01',
+      end_date: '2026-02-01',
+      topic: 'news',
+      language: 'en-US',
+      region: 'US',
+    });
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      query: 'synthetic query',
+      max_results: 4,
+      site: 'example.org',
+      domains: ['one.org'],
+      freshness: 'month',
+      start_date: '2026-01-01',
+      end_date: '2026-02-01',
+      topic: 'news',
+      language: 'en-US',
+      region: 'US',
+    });
+    expect(filtered.cache_hit).toBe(false);
+    expect(filtered.filters).toEqual(filteredSearch.filters);
+    expect(filtered.warnings).toEqual(filteredSearch.warnings);
+
+    const legacy = await api.researchSearch({
+      query: 'unfiltered query',
+      site: '',
+      domains: [],
+    });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      query: 'unfiltered query',
+    });
+    expect(legacy.filters).toBeUndefined();
+    expect(legacy.warnings).toBeUndefined();
+
+    const brokenApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        jsonResponse({
+          ...filteredSearch,
+          filters: { ...filteredSearch.filters, freshness: 'hour' },
+        }),
+      ).fetchImpl,
+    });
+    await expect(
+      brokenApi.researchSearch({ query: 'synthetic query' }),
+    ).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('streams links-only research with filters and validates grounding flags', async () => {
+    const linksOnlyFilters = {
+      domains: ['example.org'],
+      freshness: 'week',
+      start_date: null,
+      end_date: null,
+      topic: null,
+      language: null,
+      region: null,
+    };
+    const linksOnlyPayload = fakeResearchAskPayload({
+      filters: linksOnlyFilters,
+      links_only: true,
+      warnings: [
+        'Links-only mode returned search results without opening the pages; these results are unverified snippets.',
+      ],
+      attribution: {
+        model_key: null,
+        provider_id: null,
+        model_id: null,
+        route_mode: 'links_only',
+        task_category: 'research_analysis',
+        fallback_used: false,
+      },
+      grounding: {
+        only_fetched_sources_used: false,
+        untrusted_source_content: true,
+        mode: 'quick',
+        searches_used: 1,
+        pages_attempted: 0,
+        gap_rounds_used: 0,
+        elapsed_seconds: 0,
+        snippet_only: true,
+        links_only: true,
+      },
+    });
+    const { fetchImpl, calls } = createFetch(async (url) => {
+      if (url.endsWith('/research/ask')) {
+        return sseResponse(
+          `event: final\ndata: ${JSON.stringify(linksOnlyPayload)}\n\n`,
+        );
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'no' } }, 404);
+    });
+    const api = new LiveAthenaApi({ baseUrl, fetchImpl });
+    const events: Array<{ type: string; [key: string]: unknown }> = [];
+
+    await api.researchAsk(
+      {
+        question: 'Links without pages?',
+        mode: 'quick',
+        site: 'example.org',
+        freshness: 'week',
+        links_only: true,
+      },
+      { onEvent: (event) => events.push(event) },
+    );
+
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      question: 'Links without pages?',
+      mode: 'quick',
+      site: 'example.org',
+      freshness: 'week',
+      links_only: true,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'final',
+      response: {
+        links_only: true,
+        filters: linksOnlyFilters,
+        grounding: {
+          only_fetched_sources_used: false,
+          untrusted_source_content: true,
+          snippet_only: true,
+          links_only: true,
+        },
+      },
+    });
+
+    const malformedApi = new LiveAthenaApi({
+      baseUrl,
+      fetchImpl: createFetch(async () =>
+        sseResponse(
+          `event: final\ndata: ${JSON.stringify({
+            ...linksOnlyPayload,
+            grounding: {
+              ...linksOnlyPayload.grounding,
+              snippet_only: 'yes',
+            },
+          })}\n\n`,
+        ),
+      ).fetchImpl,
+    });
+    await expect(
+      malformedApi.researchAsk(
+        { question: 'Links without pages?', mode: 'quick', links_only: true },
+        { onEvent: () => undefined },
+      ),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_stream' });
   });
 
   it('streams research progress and final events over SSE', async () => {

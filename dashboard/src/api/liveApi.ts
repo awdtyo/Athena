@@ -117,6 +117,7 @@ import type {
   ResearchAskProgressEvent,
   ResearchAskResponse,
   ResearchAskStreamEvent,
+  ResearchFilterInput,
   ResearchReadResponse,
   ResearchRunDetail,
   ResearchRunResponse,
@@ -1036,6 +1037,34 @@ function isSearchCircuitState(value: unknown): value is SearchCircuitState {
   );
 }
 
+const SEARCH_CAPABILITY_KEYS = [
+  'site',
+  'freshness',
+  'date_range',
+  'topic',
+  'language',
+  'region',
+] as const;
+
+function isSearchProviderCapabilities(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return SEARCH_CAPABILITY_KEYS.every(
+    (key) => value[key] === undefined || typeof value[key] === 'boolean',
+  );
+}
+
+function isSearchChatToolsDiagnostics(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.web_tools_available === 'boolean' &&
+    typeof value.tool_calling_available === 'boolean' &&
+    isNullableString(value.notice)
+  );
+}
+
 function isSearchProviderUsage(value: unknown): value is SearchProviderUsage {
   return (
     isRecord(value) &&
@@ -1048,7 +1077,9 @@ function isSearchProviderUsage(value: unknown): value is SearchProviderUsage {
     (value.remaining_month === null ||
       isFiniteNumber(value.remaining_month)) &&
     typeof value.soft_limit_reached === 'boolean' &&
-    isSearchCircuitState(value.circuit)
+    isSearchCircuitState(value.circuit) &&
+    (value.capabilities === undefined ||
+      isSearchProviderCapabilities(value.capabilities))
   );
 }
 
@@ -1067,8 +1098,55 @@ function isSearchUsageResponse(value: unknown): value is SearchUsageResponse {
       (isRecord(value.last_error) &&
         isString(value.last_error.provider) &&
         isString(value.last_error.code) &&
-        isString(value.last_error.at)))
+        isString(value.last_error.at))) &&
+    (value.chat_tools_enabled === undefined ||
+      typeof value.chat_tools_enabled === 'boolean') &&
+    (value.chat_tools === undefined ||
+      isSearchChatToolsDiagnostics(value.chat_tools))
   );
+}
+
+function isResearchFilters(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isStringArray(value.domains) &&
+    (value.freshness === null ||
+      value.freshness === 'day' ||
+      value.freshness === 'week' ||
+      value.freshness === 'month' ||
+      value.freshness === 'year') &&
+    isNullableString(value.start_date) &&
+    isNullableString(value.end_date) &&
+    (value.topic === null ||
+      value.topic === 'general' ||
+      value.topic === 'news') &&
+    isNullableString(value.language) &&
+    isNullableString(value.region)
+  );
+}
+
+function appendResearchFilters(
+  body: Record<string, unknown>,
+  input: ResearchFilterInput,
+): void {
+  const optionalKeys = [
+    'site',
+    'freshness',
+    'start_date',
+    'end_date',
+    'topic',
+    'language',
+    'region',
+  ] as const;
+  for (const key of optionalKeys) {
+    const value = input[key];
+    if (value !== undefined && value !== '') {
+      body[key] = value;
+    }
+  }
+  if (input.domains !== undefined && input.domains.length > 0) {
+    body.domains = input.domains;
+  }
 }
 
 function isResearchStatusResponse(value: unknown): value is ResearchStatusResponse {
@@ -1096,9 +1174,12 @@ function isResearchSearchResponse(value: unknown): value is ResearchSearchRespon
     isString(value.query) &&
     isString(value.provider) &&
     isString(value.privacy_note) &&
+    (value.cache_hit === undefined || typeof value.cache_hit === 'boolean') &&
     isFiniteNumber(value.result_count) &&
     Array.isArray(value.results) &&
     value.results.every(isResearchSource) &&
+    (value.filters === undefined || isResearchFilters(value.filters)) &&
+    (value.warnings === undefined || isStringArray(value.warnings)) &&
     isString(value.notice)
   );
 }
@@ -1208,6 +1289,8 @@ function isPartialResearchGrounding(value: unknown): boolean {
   const optionalFlags = [
     'only_fetched_sources_used',
     'untrusted_source_content',
+    'snippet_only',
+    'links_only',
   ];
   for (const key of optionalFlags) {
     if (value[key] !== undefined && typeof value[key] !== 'boolean') {
@@ -1287,9 +1370,16 @@ function isResearchAskResponse(value: unknown): value is ResearchAskResponse {
     isRecord(value.plan) &&
     isStringArray(value.plan.queries) &&
     typeof value.plan.recency === 'boolean' &&
+    (value.filters === undefined || isResearchFilters(value.filters)) &&
+    (value.links_only === undefined ||
+      typeof value.links_only === 'boolean') &&
     isRecord(value.grounding) &&
-    value.grounding.only_fetched_sources_used === true &&
-    value.grounding.untrusted_source_content === true
+    typeof value.grounding.only_fetched_sources_used === 'boolean' &&
+    typeof value.grounding.untrusted_source_content === 'boolean' &&
+    (value.grounding.snippet_only === undefined ||
+      typeof value.grounding.snippet_only === 'boolean') &&
+    (value.grounding.links_only === undefined ||
+      typeof value.grounding.links_only === 'boolean')
   );
 }
 
@@ -4089,6 +4179,10 @@ export class LiveAthenaApi implements AthenaApi {
     if (input.mode !== undefined) {
       body.mode = input.mode;
     }
+    appendResearchFilters(body, input);
+    if (input.links_only === true) {
+      body.links_only = true;
+    }
     const response = await this.fetchRaw('/research/ask', {
       method: 'POST',
       body,
@@ -4223,6 +4317,7 @@ export class LiveAthenaApi implements AthenaApi {
     if (input.max_results !== undefined) {
       body.max_results = input.max_results;
     }
+    appendResearchFilters(body, input);
     const response = await this.fetchRaw('/research/search', {
       method: 'POST',
       body,

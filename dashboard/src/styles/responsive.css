@@ -430,3 +430,18 @@
   }
 }
 }
+
+/* Editorial refinement: keep composer controls at full touch size on small screens */
+@layer utilities {
+  @media (max-width: 899px) {
+    .composer-controls .attach-button,
+    .model-select select {
+      min-height: var(--touch-target);
+    }
+
+    .composer-controls .model-select {
+      min-height: var(--touch-target);
+      align-items: center;
+    }
+  }
+}

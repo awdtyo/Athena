@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MockAthenaApi } from './mockApi';
+import type { ResearchAskStreamEvent } from './types';
 
 const fixedNow = () => new Date('2026-12-17T10:00:00.000Z');
 
@@ -159,6 +160,120 @@ describe('MockAthenaApi Phase 6 research', () => {
       status: 404,
       code: 'research_run_not_found',
     });
+  });
+
+  it('scopes mock search by site/domains, reports warnings and validates filters', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+    const filtered = await api.researchSearch({
+      query: 'synthetic scoped study',
+      max_results: 2,
+      site: 'Example.ORG.',
+      domains: ['two.example'],
+      freshness: 'week',
+      topic: 'news',
+      language: 'en',
+    });
+    expect(filtered.filters).toEqual({
+      domains: ['example.org', 'two.example'],
+      freshness: 'week',
+      start_date: null,
+      end_date: null,
+      topic: 'news',
+      language: 'en',
+      region: null,
+    });
+    expect(filtered.result_count).toBe(2);
+    expect(filtered.results.every((item) => item.domain === 'example.org')).toBe(
+      true,
+    );
+    expect(filtered.results[0].url).toContain('https://example.org/search/');
+    expect(
+      filtered.warnings?.some((item) => item.includes('language filter')),
+    ).toBe(true);
+
+    await expect(
+      api.researchSearch({
+        query: 'synthetic',
+        site: 'https://example.org/path',
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'invalid_research_request',
+    });
+    await expect(
+      api.researchSearch({
+        query: 'synthetic',
+        start_date: '2026-02-01',
+        end_date: '2026-01-01',
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'invalid_research_request',
+    });
+    await expect(
+      api.researchSearch({ query: 'synthetic', freshness: 'hour' as 'week' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'invalid_research_request',
+    });
+  });
+
+  it('returns links-only mock research without reading stages or fetched claims', async () => {
+    const api = new MockAthenaApi({ latencyMs: 0, now: fixedNow });
+    const events: ResearchAskStreamEvent[] = [];
+    await api.researchAsk(
+      {
+        question: 'What is synthetic links alpha?',
+        mode: 'quick',
+        site: 'example.org',
+        links_only: true,
+      },
+      { onEvent: (event) => events.push(event) },
+    );
+    const stages = events
+      .filter((event) => event.type === 'progress')
+      .map((event) =>
+        event.type === 'progress' ? event.progress.stage : 'unexpected',
+      );
+    expect(stages).not.toContain('reading');
+    const finalEvent = events.find((event) => event.type === 'final');
+    expect(finalEvent?.type).toBe('final');
+    if (!finalEvent || finalEvent.type !== 'final') {
+      throw new Error('Expected final research event.');
+    }
+    const final = finalEvent.response;
+    expect(final.links_only).toBe(true);
+    expect(final.filters?.domains).toEqual(['example.org']);
+    expect(final.grounding).toMatchObject({
+      only_fetched_sources_used: false,
+      untrusted_source_content: true,
+      snippet_only: true,
+      links_only: true,
+      pages_attempted: 0,
+    });
+    expect(final.attribution.route_mode).toBe('links_only');
+    expect(final.attribution.model_key).toBeNull();
+    expect(final.sources[0]).toMatchObject({
+      status: 'unverified',
+      readable: false,
+      domain: 'example.org',
+    });
+    expect(final.answer).toContain('[S1]');
+    expect(final.answer).toContain('pages were not opened');
+    expect(
+      final.warnings.some((item) => item.includes('Links-only mode')),
+    ).toBe(true);
+
+    const saved = await api.getResearchRun(final.run_id ?? '');
+    expect(saved.run.grounding).toMatchObject({
+      snippet_only: true,
+      links_only: true,
+    });
+    expect(saved.run.attribution.route_mode).toBe('links_only');
+    expect(saved.run.sources[0].status).toBe('unverified');
+    expect(saved.run.warnings.some((item) => item.includes('Links-only mode'))).toBe(
+      true,
+    );
   });
 
   it('rejects private URLs and reports failed fetches without claiming success', async () => {

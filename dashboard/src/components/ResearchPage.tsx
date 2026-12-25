@@ -4,6 +4,9 @@ import type {
   ResearchAskInput,
   ResearchAskProgressEvent,
   ResearchAskResponse,
+  ResearchFilterInput,
+  ResearchFilters,
+  ResearchFreshness,
   ResearchMode,
   ResearchRunDetail,
   ResearchRunStatus,
@@ -14,6 +17,7 @@ import type {
   ResearchSourceStatus,
   ResearchStatusResponse,
   ResearchSynthesisResponse,
+  ResearchTopic,
   SearchUsageResponse,
 } from '../api/types';
 import type { LoadStatus } from '../hooks/useAthenaApp';
@@ -80,6 +84,14 @@ const PROGRESS_STAGE_LABELS: Record<
   writing: 'Writing',
 };
 
+const RESEARCH_STAGE_ORDER: ResearchAskProgressEvent['stage'][] = [
+  'planning',
+  'searching',
+  'reading',
+  'checking_gaps',
+  'writing',
+];
+
 const STAGE_ORB_ACTIVITY: Record<
   ResearchAskProgressEvent['stage'],
   OrbActivity
@@ -97,6 +109,266 @@ const RUN_STATUS_LABELS: Record<ResearchRunStatus, string> = {
   failed: 'Failed',
   cancelled: 'Cancelled',
 };
+
+const FRESHNESS_OPTIONS: Array<{ value: ResearchFreshness; label: string }> = [
+  { value: 'day', label: 'Past day' },
+  { value: 'week', label: 'Past week' },
+  { value: 'month', label: 'Past month' },
+  { value: 'year', label: 'Past year' },
+];
+
+const TOPIC_OPTIONS: Array<{ value: ResearchTopic; label: string }> = [
+  { value: 'general', label: 'General' },
+  { value: 'news', label: 'News' },
+];
+
+const CAPABILITY_LABELS: Array<
+  [keyof NonNullable<SearchUsageResponse['providers'][number]['capabilities']>, string]
+> = [
+  ['site', 'site/domain'],
+  ['freshness', 'freshness'],
+  ['date_range', 'date range'],
+  ['topic', 'topic'],
+  ['language', 'language'],
+  ['region', 'region'],
+];
+
+interface FilterDraft {
+  site: string;
+  domains: string;
+  freshness: '' | ResearchFreshness;
+  startDate: string;
+  endDate: string;
+  topic: '' | ResearchTopic;
+  language: string;
+  region: string;
+}
+
+const EMPTY_FILTER_DRAFT: FilterDraft = {
+  site: '',
+  domains: '',
+  freshness: '',
+  startDate: '',
+  endDate: '',
+  topic: '',
+  language: '',
+  region: '',
+};
+
+function buildResearchFilters(draft: FilterDraft): ResearchFilterInput {
+  const filters: ResearchFilterInput = {};
+  const site = draft.site.trim();
+  if (site) {
+    filters.site = site;
+  }
+  const domains = draft.domains
+    .split(/[,\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (domains.length > 0) {
+    filters.domains = domains;
+  }
+  if (draft.freshness) {
+    filters.freshness = draft.freshness;
+  }
+  if (draft.startDate) {
+    filters.start_date = draft.startDate;
+  }
+  if (draft.endDate) {
+    filters.end_date = draft.endDate;
+  }
+  if (draft.topic) {
+    filters.topic = draft.topic;
+  }
+  const language = draft.language.trim();
+  if (language) {
+    filters.language = language;
+  }
+  const region = draft.region.trim();
+  if (region) {
+    filters.region = region;
+  }
+  return filters;
+}
+
+function activeFilterSummary(filters?: ResearchFilters | null): string {
+  if (!filters) {
+    return '';
+  }
+  const parts: string[] = [];
+  if (filters.domains.length > 0) {
+    parts.push(`site ${filters.domains.join(', ')}`);
+  }
+  if (filters.freshness) {
+    parts.push(`freshness ${filters.freshness}`);
+  }
+  if (filters.start_date) {
+    parts.push(`from ${filters.start_date}`);
+  }
+  if (filters.end_date) {
+    parts.push(`to ${filters.end_date}`);
+  }
+  if (filters.topic) {
+    parts.push(`topic ${filters.topic}`);
+  }
+  if (filters.language) {
+    parts.push(`language ${filters.language}`);
+  }
+  if (filters.region) {
+    parts.push(`region ${filters.region}`);
+  }
+  return parts.length > 0 ? `Applied filters: ${parts.join(' · ')}.` : '';
+}
+
+function groundingBadge(
+  grounding: ResearchAskResponse['grounding'],
+): { label: string; className: string } {
+  if (grounding.links_only) {
+    return {
+      label: 'Links only — pages not opened',
+      className: 'badge badge--warning',
+    };
+  }
+  if (grounding.snippet_only || !grounding.only_fetched_sources_used) {
+    return {
+      label: 'Unverified snippets only',
+      className: 'badge badge--warning',
+    };
+  }
+  return { label: 'Fetched sources only', className: 'badge badge--ok' };
+}
+
+interface ResearchFilterFieldsProps {
+  idPrefix: string;
+  draft: FilterDraft;
+  onChange: (draft: FilterDraft) => void;
+  disabled?: boolean;
+}
+
+function ResearchFilterFields({
+  idPrefix,
+  draft,
+  onChange,
+  disabled = false,
+}: ResearchFilterFieldsProps) {
+  const update = (patch: Partial<FilterDraft>) =>
+    onChange({ ...draft, ...patch });
+  return (
+    <div className="p6-filter-grid">
+      <label className="memory-field" htmlFor={`${idPrefix}-site`}>
+        <span>Site or domain</span>
+        <input
+          id={`${idPrefix}-site`}
+          className="memory-input"
+          type="text"
+          value={draft.site}
+          maxLength={253}
+          placeholder="example.org"
+          onChange={(event) => update({ site: event.target.value })}
+          disabled={disabled}
+        />
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-domains`}>
+        <span>Additional domains</span>
+        <input
+          id={`${idPrefix}-domains`}
+          className="memory-input"
+          type="text"
+          value={draft.domains}
+          placeholder="one.org, two.org"
+          onChange={(event) => update({ domains: event.target.value })}
+          disabled={disabled}
+        />
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-freshness`}>
+        <span>Freshness</span>
+        <select
+          id={`${idPrefix}-freshness`}
+          className="intel-select"
+          value={draft.freshness}
+          onChange={(event) =>
+            update({ freshness: event.target.value as '' | ResearchFreshness })
+          }
+          disabled={disabled}
+        >
+          <option value="">Any time</option>
+          {FRESHNESS_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-start`}>
+        <span>Start date</span>
+        <input
+          id={`${idPrefix}-start`}
+          className="memory-input"
+          type="date"
+          value={draft.startDate}
+          onChange={(event) => update({ startDate: event.target.value })}
+          disabled={disabled}
+        />
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-end`}>
+        <span>End date</span>
+        <input
+          id={`${idPrefix}-end`}
+          className="memory-input"
+          type="date"
+          value={draft.endDate}
+          onChange={(event) => update({ endDate: event.target.value })}
+          disabled={disabled}
+        />
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-topic`}>
+        <span>Topic</span>
+        <select
+          id={`${idPrefix}-topic`}
+          className="intel-select"
+          value={draft.topic}
+          onChange={(event) =>
+            update({ topic: event.target.value as '' | ResearchTopic })
+          }
+          disabled={disabled}
+        >
+          <option value="">Default</option>
+          {TOPIC_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-language`}>
+        <span>Language</span>
+        <input
+          id={`${idPrefix}-language`}
+          className="memory-input"
+          type="text"
+          value={draft.language}
+          maxLength={16}
+          placeholder="en, en-US"
+          onChange={(event) => update({ language: event.target.value })}
+          disabled={disabled}
+        />
+      </label>
+      <label className="memory-field" htmlFor={`${idPrefix}-region`}>
+        <span>Region</span>
+        <input
+          id={`${idPrefix}-region`}
+          className="memory-input"
+          type="text"
+          value={draft.region}
+          maxLength={2}
+          placeholder="US"
+          onChange={(event) => update({ region: event.target.value })}
+          disabled={disabled}
+        />
+      </label>
+    </div>
+  );
+}
 
 function sourceStatusBadge(status: ResearchSourceStatus): string {
   if (status === 'fetched') {
@@ -241,6 +513,8 @@ export function ResearchPage({
   const questionId = useId();
   const askId = useId();
   const askModeId = useId();
+  const askFiltersId = useId();
+  const searchFiltersId = useId();
   const [query, setQuery] = useState('');
   const [maxResults, setMaxResults] = useState('5');
   const [url, setUrl] = useState('');
@@ -249,6 +523,13 @@ export function ResearchPage({
   const [question, setQuestion] = useState('');
   const [askQuestion, setAskQuestion] = useState('');
   const [askInputError, setAskInputError] = useState<string | null>(null);
+  const [askFilters, setAskFilters] = useState<FilterDraft>({
+    ...EMPTY_FILTER_DRAFT,
+  });
+  const [askLinksOnly, setAskLinksOnly] = useState(false);
+  const [searchFilters, setSearchFilters] = useState<FilterDraft>({
+    ...EMPTY_FILTER_DRAFT,
+  });
 
   const handleAsk = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -258,7 +539,12 @@ export function ResearchPage({
       return;
     }
     setAskInputError(null);
-    await onAsk({ question: cleaned, mode });
+    await onAsk({
+      question: cleaned,
+      mode,
+      ...buildResearchFilters(askFilters),
+      ...(askLinksOnly ? { links_only: true } : {}),
+    });
   };
 
   const handleSearch = async (event: FormEvent<HTMLFormElement>) => {
@@ -278,7 +564,11 @@ export function ResearchPage({
       return;
     }
     setSearchError(null);
-    await onSearch({ query: cleaned, max_results: parsedMax });
+    await onSearch({
+      query: cleaned,
+      max_results: parsedMax,
+      ...buildResearchFilters(searchFilters),
+    });
   };
 
   const handleReadUrl = async (event: FormEvent<HTMLFormElement>) => {
@@ -438,6 +728,7 @@ export function ResearchPage({
           </header>
           <form
             className="memory-form"
+            aria-label="Ask research form"
             onSubmit={(event) => void handleAsk(event)}
           >
             <label className="memory-field" htmlFor={askId}>
@@ -471,9 +762,31 @@ export function ResearchPage({
                 ))}
               </select>
             </label>
+            <fieldset className="p6-filter-fieldset">
+              <legend>Optional search filters</legend>
+              <ResearchFilterFields
+                idPrefix={askFiltersId}
+                draft={askFilters}
+                onChange={setAskFilters}
+                disabled={isAsking}
+              />
+            </fieldset>
+            <label className="p6-checkbox">
+              <input
+                type="checkbox"
+                checked={askLinksOnly}
+                onChange={(event) => setAskLinksOnly(event.target.checked)}
+                disabled={isAsking}
+              />
+              <span>
+                Links only — return search results without opening pages
+              </span>
+            </label>
             <p className="memory-form-hint">
               External page text is untrusted and is never written to long-term
               memory. Answers use [S#] citation markers tied to fetched sources.
+              If no page can be read, the answer falls back to clearly marked
+              unverified snippets; links-only results are never opened.
             </p>
             <div className="memory-form-actions">
               <button
@@ -521,30 +834,51 @@ export function ResearchPage({
               role="status"
               aria-live="polite"
             >
-              <OrbIndicator
-                activity={
-                  askProgress
-                    ? STAGE_ORB_ACTIVITY[askProgress.stage]
-                    : 'thinking'
-                }
-                size={16}
-              />
-              <span>
-                {askProgress ? (
-                  <>
-                    <strong>
-                      {PROGRESS_STAGE_LABELS[askProgress.stage]}
-                      {askProgress.provider
-                        ? ` (${askProgress.provider})`
-                        : ''}
-                      :
-                    </strong>{' '}
-                    {askProgress.message}
-                  </>
-                ) : (
-                  'Starting research…'
-                )}
-              </span>
+              <ol className="research-stage-rail" aria-hidden="true">
+                {RESEARCH_STAGE_ORDER.map((stage, index) => {
+                  const activeIndex = askProgress
+                    ? RESEARCH_STAGE_ORDER.indexOf(askProgress.stage)
+                    : 0;
+                  return (
+                    <li
+                      key={stage}
+                      className={
+                        index < activeIndex
+                          ? 'is-done'
+                          : index === activeIndex
+                            ? 'is-active'
+                            : undefined
+                      }
+                    />
+                  );
+                })}
+              </ol>
+              <div className="research-progress-body">
+                <OrbIndicator
+                  activity={
+                    askProgress
+                      ? STAGE_ORB_ACTIVITY[askProgress.stage]
+                      : 'thinking'
+                  }
+                  size={16}
+                />
+                <span className="research-progress-copy">
+                  {askProgress ? (
+                    <>
+                      <strong>
+                        {PROGRESS_STAGE_LABELS[askProgress.stage]}
+                        {askProgress.provider
+                          ? ` (${askProgress.provider})`
+                          : ''}
+                        :
+                      </strong>{' '}
+                      {askProgress.message}
+                    </>
+                  ) : (
+                    'Starting research…'
+                  )}
+                </span>
+              </div>
             </div>
           )}
 
@@ -577,7 +911,9 @@ export function ResearchPage({
                 </div>
                 <div className="badge-row">
                   <span className="badge">{askResult.mode}</span>
-                  <span className="badge badge--ok">Fetched sources only</span>
+                  <span className={groundingBadge(askResult.grounding).className}>
+                    {groundingBadge(askResult.grounding).label}
+                  </span>
                   <span className="badge">Untrusted content isolated</span>
                 </div>
               </header>
@@ -640,6 +976,11 @@ export function ResearchPage({
                   </ul>
                 </div>
               )}
+              {activeFilterSummary(askResult.filters) && (
+                <p className="p6-inline-note">
+                  {activeFilterSummary(askResult.filters)}
+                </p>
+              )}
               <div className="p6-text-block">
                 <h4>Sources</h4>
                 {askResult.sources.length === 0 ? (
@@ -661,6 +1002,9 @@ export function ResearchPage({
                               {source.domain}
                               {source.published_date
                                 ? ` · ${source.published_date}`
+                                : ''}
+                              {source.rank
+                                ? ` · result ${source.rank}`
                                 : ''}
                             </p>
                           </div>
@@ -889,6 +1233,25 @@ export function ResearchPage({
                   {searchUsage.last_error.code})
                 </p>
               )}
+              {(searchUsage.chat_tools_enabled !== undefined ||
+                searchUsage.chat_tools) && (
+                <p className="p6-inline-note">
+                  Chat web tools:{' '}
+                  {searchUsage.chat_tools_enabled ? 'Enabled' : 'Disabled'}.
+                  {searchUsage.chat_tools
+                    ? ` Tools registered: ${
+                        searchUsage.chat_tools.web_tools_available ? 'yes' : 'no'
+                      } · Model tool calling: ${
+                        searchUsage.chat_tools.tool_calling_available
+                          ? 'yes'
+                          : 'no'
+                      }.`
+                    : ''}
+                  {searchUsage.chat_tools?.notice
+                    ? ` ${searchUsage.chat_tools.notice}`
+                    : ''}
+                </p>
+              )}
               <div className="p6-list">
                 {searchUsage.providers.map((provider) => (
                   <article
@@ -944,6 +1307,16 @@ export function ResearchPage({
                         </dd>
                       </div>
                     </dl>
+                    {provider.capabilities && (
+                      <p className="memory-form-hint">
+                        Supported filters:{' '}
+                        {CAPABILITY_LABELS.filter(
+                          ([key]) => provider.capabilities?.[key],
+                        )
+                          .map(([, label]) => label)
+                          .join(', ') || 'none reported'}.
+                      </p>
+                    )}
                     {provider.circuit.last_error_code && (
                       <p className="memory-form-hint">
                         Last error: {provider.circuit.last_error_code}
@@ -971,6 +1344,7 @@ export function ResearchPage({
           </header>
           <form
             className="memory-filters"
+            aria-label="Web search form"
             onSubmit={(event) => void handleSearch(event)}
           >
             <div className="memory-search-row">
@@ -1012,6 +1386,15 @@ export function ResearchPage({
                 </button>
               </div>
             </div>
+            <fieldset className="p6-filter-fieldset">
+              <legend>Optional search filters</legend>
+              <ResearchFilterFields
+                idPrefix={searchFiltersId}
+                draft={searchFilters}
+                onChange={setSearchFilters}
+                disabled={isSearching}
+              />
+            </fieldset>
             {searchError && (
               <p className="memory-form-error" role="alert">
                 {searchError}
@@ -1028,6 +1411,21 @@ export function ResearchPage({
                 {searchResult.notice}
               </div>
               <p className="memory-form-hint">{searchResult.privacy_note}</p>
+              {activeFilterSummary(searchResult.filters) && (
+                <p className="p6-inline-note">
+                  {activeFilterSummary(searchResult.filters)}
+                </p>
+              )}
+              {searchResult.warnings && searchResult.warnings.length > 0 && (
+                <div className="p6-mini-list">
+                  <strong>Warnings</strong>
+                  <ul>
+                    {searchResult.warnings.map((warning, index) => (
+                      <li key={`${warning}-${index}`}>{warning}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {searchResult.results.length === 0 && (
                 <InlineEmpty
                   icon={<ResearchIcon size={20} />}
@@ -1046,7 +1444,16 @@ export function ResearchPage({
                       <div className="p6-card-head">
                         <div>
                           <SourceLink source={result} />
-                          <p className="p6-card-meta">{result.domain}</p>
+                          <p className="p6-card-meta">
+                            {result.domain}
+                            {result.published_date
+                              ? ` · ${result.published_date}`
+                              : ''}
+                            {result.rank ? ` · result ${result.rank}` : ''}
+                            {result.provider
+                              ? ` · provider ${result.provider}`
+                              : ''}
+                          </p>
                         </div>
                         <span className={sourceStatusBadge(result.status)}>
                           {SOURCE_STATUS_LABELS[result.status]}

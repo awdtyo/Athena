@@ -227,7 +227,10 @@ export function Composer({
         : 'Enter to send · Shift + Enter for a new line · / for commands · @ to reference a service';
 
   return (
-    <form className={`composer composer--${variant}`} onSubmit={handleSubmit}>
+    <form
+      className={`composer composer--${variant} ${trimmed.length > 0 ? 'has-draft' : ''}`}
+      onSubmit={handleSubmit}
+    >
       {smart && (
         <div
           className="smart-input-popover"

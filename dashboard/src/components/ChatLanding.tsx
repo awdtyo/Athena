@@ -3,7 +3,13 @@ import type { DashboardMode, IntelligenceResponse, ToolApproval } from '../api/t
 import type { ChatErrorState } from '../hooks/useAthenaApp';
 import { ApprovalCards } from './ApprovalCards';
 import { ChatErrorBanner } from './Feedback';
-import { AlertIcon, ShieldIcon, SparkIcon } from './Icons';
+import {
+  AlertIcon,
+  CalendarIcon,
+  ConversationIcon,
+  ShieldIcon,
+  SparkIcon,
+} from './Icons';
 import { Composer } from './Composer';
 import type { PendingImageAttachment } from '../lib/imageAttach';
 import { LANDING_COPY } from '../lib/copy';
@@ -27,14 +33,17 @@ const STARTERS = [
   {
     label: 'Untangle a decision',
     prompt: 'Help me untangle a decision I am weighing.',
+    icon: SparkIcon,
   },
   {
     label: 'Shape a weekly plan',
     prompt: 'Help me shape a clear plan for the week ahead.',
+    icon: CalendarIcon,
   },
   {
     label: 'Explain a concept',
     prompt: 'Explain a concept to me in simple terms.',
+    icon: ConversationIcon,
   },
 ];
 
@@ -130,14 +139,26 @@ export function ChatLanding({
     setStarterFocus((nonce) => nonce + 1);
   };
 
+  const heading = LANDING_COPY.heading;
+  const headingLead = heading.replace(/\s*\S+\.$/, '');
+  const headingAccent = heading.slice(headingLead.length).trim();
+
   return (
     <section className="landing" aria-labelledby="landing-title">
+      <div className="landing-aura" aria-hidden="true">
+        <span className="landing-aura-orb landing-aura-orb--a" />
+        <span className="landing-aura-orb landing-aura-orb--b" />
+        <span className="landing-aura-orb landing-aura-orb--c" />
+        <span className="landing-aura-grid" />
+      </div>
       <div className="landing-inner">
         <div className="landing-hero">
           <p className="eyebrow">
             {mode === 'demo' ? LANDING_COPY.demoEyebrow : LANDING_COPY.liveEyebrow}
           </p>
-          <h1 id="landing-title">{LANDING_COPY.heading}</h1>
+          <h1 id="landing-title">
+            {headingLead} <em>{headingAccent}</em>
+          </h1>
           <p className="landing-lede">
             {mode === 'demo' ? LANDING_COPY.demoLede : LANDING_COPY.liveLede}
           </p>
@@ -218,8 +239,10 @@ export function ChatLanding({
                 onClick={() => chooseStarter(starter.prompt)}
                 disabled={!canChat || voiceActive}
               >
-                <SparkIcon size={15} />
-                <span>{starter.label}</span>
+                <span className="starter-chip-icon" aria-hidden="true">
+                  <starter.icon size={15} />
+                </span>
+                <span className="starter-chip-label">{starter.label}</span>
               </button>
             ))}
           </div>

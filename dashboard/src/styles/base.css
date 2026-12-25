@@ -297,3 +297,94 @@
     animation: none;
   }
 }
+
+/* ---------- Editorial refinement: base rhythm and type ---------- */
+
+@layer base {
+  body {
+    background-color: var(--color-bg);
+    font-feature-settings: 'cv11', 'ss01';
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--color-accent-ink);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: var(--tracking-label);
+    line-height: 1.3;
+  }
+
+  .eyebrow::before {
+    content: '';
+    display: inline-block;
+    flex-shrink: 0;
+    width: 18px;
+    height: 1px;
+    border-radius: 1px;
+    background: currentColor;
+    opacity: 0.6;
+  }
+
+  .page h1,
+  .intelligence-header h1,
+  .today-hero h1,
+  .styleguide-title {
+    font-weight: 420;
+    letter-spacing: var(--tracking-tight);
+  }
+
+  em {
+    font-style: italic;
+  }
+}
+
+@keyframes auraDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(2%, -3%, 0) scale(1.06);
+  }
+}
+
+@keyframes auraDriftCenter {
+  0%,
+  100% {
+    transform: translate3d(-58%, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-56%, -2.5%, 0) scale(1.05);
+  }
+}
+
+@keyframes chipRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes railIn {
+  from {
+    opacity: 0;
+    transform: scaleY(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-aura-orb {
+    animation: none !important;
+  }
+}
