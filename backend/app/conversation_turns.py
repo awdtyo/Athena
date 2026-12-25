@@ -97,6 +97,7 @@ _SEARCH_NOTICE_CODES = frozenset(
         "search_budget_exhausted",
         "search_timeout",
         "search_upstream_error",
+        "search_invalid_request",
         "url_not_allowed",
         "fetch_failed",
         "page_too_large",

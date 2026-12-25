@@ -47,7 +47,11 @@ from backend.app.tools_repository import (
     ToolApprovalsRepository,
     canonical_arguments,
 )
-from backend.app.web_research import FetchError
+from backend.app.web_research import (
+    FetchError,
+    UrlNotAllowedError,
+    validate_public_url,
+)
 
 logger = logging.getLogger("athena")
 
@@ -67,9 +71,9 @@ CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "create_task": "Propose creating a local task; requires approval.",
     "create_reminder": "Propose creating a timezone-aware reminder; requires approval.",
     "cancel_reminder": "Propose cancelling a reminder; requires approval.",
-    "web_search": "Search the web for current information.",
+    "web_search": "Search the web with optional site, freshness, date, topic, language and region filters, or read a pasted public URL directly.",
     "read_webpage": "Fetch and read text from a public webpage URL.",
-    "web_research": "Run bounded multi-step web research with cited sources.",
+    "web_research": "Run bounded web research with optional filters, source-linked citations and a links-only mode.",
     "summarize_document_external": "Share a local document excerpt with the model provider; requires approval.",
     "delete_processed_document": "Propose deleting a processed document record; requires approval.",
     "shell_command": "Blocked shell command placeholder.",
@@ -251,6 +255,73 @@ def _integer(*, minimum: int = 0, maximum: int = 1000) -> dict[str, Any]:
 
 def _boolean() -> dict[str, Any]:
     return {"type": "boolean"}
+
+
+def _array(
+    item_schema: dict[str, Any], *, max_items: int = 5
+) -> dict[str, Any]:
+    return {"type": "array", "items": item_schema, "maxItems": max_items}
+
+
+_WEB_SEARCH_OPTION_PROPERTIES: dict[str, dict[str, Any]] = {
+    "site": _string(max_length=253),
+    "domains": _array(_string(max_length=253), max_items=5),
+    "freshness": _string(
+        max_length=10, enum=["day", "week", "month", "year"]
+    ),
+    "start_date": _string(max_length=10),
+    "end_date": _string(max_length=10),
+    "topic": _string(max_length=10, enum=["general", "news"]),
+    "language": _string(max_length=16),
+    "region": _string(max_length=2),
+}
+
+
+def _search_options_from_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: arguments.get(key)
+        for key in (
+            "site",
+            "domains",
+            "freshness",
+            "start_date",
+            "end_date",
+            "topic",
+            "language",
+            "region",
+        )
+    }
+
+
+def _search_scope_suffix(arguments: dict[str, Any]) -> str:
+    parts: list[str] = []
+    domains: list[str] = []
+    if isinstance(arguments.get("site"), str) and arguments["site"].strip():
+        domains.append(arguments["site"].strip())
+    raw_domains = arguments.get("domains")
+    if isinstance(raw_domains, list):
+        domains.extend(
+            item.strip() for item in raw_domains if isinstance(item, str) and item.strip()
+        )
+    if domains:
+        parts.append("site " + ", ".join(domains[:5]))
+    for key in ("freshness", "start_date", "end_date", "topic", "language", "region"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(f"{key.replace('_', ' ')} {value.strip()}")
+    if arguments.get("links_only") is True:
+        parts.append("links only")
+    return (" Filters: " + "; ".join(parts) + ".") if parts else ""
+
+
+def _is_bare_http_url(query: Any) -> bool:
+    if not isinstance(query, str):
+        return False
+    stripped = query.strip()
+    if not stripped or any(char.isspace() for char in stripped):
+        return False
+    lowered = stripped.lower()
+    return lowered.startswith("http://") or lowered.startswith("https://")
 
 
 # ---------------------------------------------------------------------------
@@ -513,10 +584,59 @@ async def tool_web_search(
     *,
     query: str,
     max_results: int | None = None,
+    site: str | None = None,
+    domains: list[str] | None = None,
+    freshness: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    topic: str | None = None,
+    language: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
-    """Search the web via the configured provider; requires explicit approval."""
+    """Search the web, or directly read a pasted public URL as a result."""
+    filters = {
+        "site": site,
+        "domains": domains,
+        "freshness": freshness,
+        "start_date": start_date,
+        "end_date": end_date,
+        "topic": topic,
+        "language": language,
+        "region": region,
+    }
+    has_filters = any(
+        value not in (None, "", []) for value in filters.values()
+    )
+    if _is_bare_http_url(query) and not has_filters:
+        bare_url = query.strip()
+        normalized, _host, _port = validate_public_url(bare_url)
+        payload = await context.research.read(normalized)
+        source = payload.get("source") if isinstance(payload, dict) else None
+        sources = [source] if isinstance(source, dict) else []
+        return {
+            "query": bare_url,
+            "provider": "direct_read",
+            "privacy_note": (
+                "The pasted URL was fetched directly from this device; no "
+                "search provider was contacted."
+            ),
+            "cache_hit": bool(payload.get("cache_hit"))
+            if isinstance(payload, dict)
+            else False,
+            "result_count": len(sources),
+            "results": sources,
+            "filters": {},
+            "warnings": [],
+            "notice": (
+                "Fetched directly from the pasted public URL; no search "
+                "provider was queried."
+            ),
+        }
     return await context.research.search(
-        query, max_results=max_results, source="assistant_tool"
+        query,
+        max_results=max_results,
+        source="assistant_tool",
+        **filters,
     )
 
 
@@ -532,11 +652,30 @@ async def tool_web_research(
     *,
     question: str,
     mode: str | None = None,
+    site: str | None = None,
+    domains: list[str] | None = None,
+    freshness: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    topic: str | None = None,
+    language: str | None = None,
+    region: str | None = None,
+    links_only: bool = False,
 ) -> dict[str, Any]:
     """Run the bounded research pipeline and return the final cited answer."""
     final: dict[str, Any] | None = None
     async for event_name, payload in context.research.ask_events(
-        question, mode
+        question,
+        mode,
+        site=site,
+        domains=domains,
+        freshness=freshness,
+        start_date=start_date,
+        end_date=end_date,
+        topic=topic,
+        language=language,
+        region=region,
+        links_only=links_only,
     ):
         if event_name == "final":
             final = payload
@@ -1042,9 +1181,21 @@ def _summary_cancel_reminder(context: ToolContext, args: dict[str, Any]) -> str:
 
 def _summary_web_search(context: ToolContext, args: dict[str, Any]) -> str:
     provider = context.research.provider
+    query = str(args.get("query", ""))
+    has_filters = any(
+        value not in (None, "", [])
+        for value in _search_options_from_arguments(args).values()
+    )
+    if _is_bare_http_url(query) and not has_filters:
+        return (
+            f"Fetch and read the public webpage at "
+            f"{_short(query.strip(), 200)} directly. "
+            "This sends a request from this device to that website."
+        )
     return (
         f"Send a web search query to {provider.name}: "
-        f"\"{_short(str(args.get('query', '')), 160)}\". "
+        f"\"{_short(query, 160)}\"."
+        f"{_search_scope_suffix(args)} "
         "This sends the query off this device to the search provider."
     )
 
@@ -1060,12 +1211,19 @@ def _summary_read_webpage(context: ToolContext, args: dict[str, Any]) -> str:
 def _summary_web_research(context: ToolContext, args: dict[str, Any]) -> str:
     mode = str(args.get("mode") or context.settings.research_default_mode)
     provider = context.research.provider
+    links_only = args.get("links_only") is True
     return (
         f"Run {mode} web research for "
         f"\"{_short(str(args.get('question', '')), 160)}\" using "
-        f"{getattr(provider, 'name', 'the configured search provider')}. "
-        "This sends queries to configured search providers and reads public "
-        "webpages."
+        f"{getattr(provider, 'name', 'the configured search provider')}."
+        f"{_search_scope_suffix(args)} "
+        + (
+            "Links-only mode sends queries to configured search providers and "
+            "does not open pages."
+            if links_only
+            else "This sends queries to configured search providers and reads "
+            "public webpages."
+        )
     )
 
 
@@ -1618,15 +1776,17 @@ class ToolRegistry:
             ToolSpec(
                 name="web_search",
                 description=(
-                    "Send a web search query to the configured search provider. "
-                    "Requires explicit approval because the query leaves the "
-                    "device."
+                    "Search the web with optional site, freshness, date, topic, "
+                    "language and region filters, or read a pasted public URL "
+                    "directly. Requires explicit approval because the query "
+                    "leaves the device."
                 ),
                 tier="approval",
                 parameters=_schema_object(
                     {
                         "query": _string(max_length=500),
                         "max_results": _integer(minimum=1, maximum=10),
+                        **_WEB_SEARCH_OPTION_PROPERTIES,
                     },
                     required=["query"],
                 ),
@@ -1654,10 +1814,11 @@ class ToolRegistry:
             ToolSpec(
                 name="web_research",
                 description=(
-                    "Run bounded multi-step web research (search, read public "
-                    "pages, and write a cited answer). Requires explicit "
-                    "approval because queries and page requests leave the "
-                    "device."
+                    "Run bounded multi-step web research (search, optionally "
+                    "read public pages, and write a cited answer) with optional "
+                    "site, freshness, date, topic, language and region filters. "
+                    "links_only skips page fetching. Requires explicit approval "
+                    "because queries and page requests leave the device."
                 ),
                 tier="approval",
                 parameters=_schema_object(
@@ -1667,6 +1828,8 @@ class ToolRegistry:
                             max_length=20,
                             enum=["quick", "standard", "deep"],
                         ),
+                        "links_only": _boolean(),
+                        **_WEB_SEARCH_OPTION_PROPERTIES,
                     },
                     required=["question"],
                 ),

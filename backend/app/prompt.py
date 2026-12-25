@@ -52,7 +52,15 @@ TOOL_USE_INSTRUCTIONS = (
     "the immediately relevant context. If the current message does not name a "
     "subject and the intended topic is unclear, ask a brief clarifying "
     "question instead of researching an unrelated topic from earlier in the "
-    "conversation."
+    "conversation. For site- or domain-restricted searches, pass the site or "
+    "domains argument instead of writing site: syntax into the query. For a "
+    "pasted public URL, use read_webpage (or pass the URL as the web_search "
+    "query with no filters) instead of searching for the URL text. When web "
+    "tools fail or ignore an unsupported filter, state the precise safe reason "
+    "from the tool result or warning. For normal web answers, prefer quick "
+    "web_research or web_search followed by read_webpage, then cite claims "
+    "with the provided [S#] markers. Use web_research with links_only when the "
+    "user asks only for links."
 )
 
 

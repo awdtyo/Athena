@@ -22,8 +22,11 @@ from backend.app.research_repository import (
 from backend.app.search import (
     SearchError,
     SearchNotConfiguredError,
+    SearchOptions,
     SearchProvider,
+    build_search_options,
     normalize_search_query,
+    prepare_provider_search,
 )
 from backend.app.web_research import (
     FetchError,
@@ -233,15 +236,47 @@ class ResearchService:
     def _now_iso() -> str:
         return datetime.now(timezone.utc).isoformat()
 
+    @staticmethod
+    def _option_kwargs(options: SearchOptions) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if options.domains:
+            kwargs["domains"] = list(options.domains)
+        for key in ("freshness", "start_date", "end_date", "topic", "language", "region"):
+            value = getattr(options, key)
+            if value:
+                kwargs[key] = value
+        return kwargs
+
     async def search(
         self,
         query: Any,
         *,
         max_results: Any = None,
         source: str = "user",
+        site: Any = None,
+        domains: Any = None,
+        freshness: Any = None,
+        start_date: Any = None,
+        end_date: Any = None,
+        topic: Any = None,
+        language: Any = None,
+        region: Any = None,
     ) -> dict[str, Any]:
         try:
             cleaned_query = normalize_search_query(query)
+        except ValueError as exc:
+            raise ResearchValidationError(str(exc)) from exc
+        try:
+            options = build_search_options(
+                site=site,
+                domains=domains,
+                freshness=freshness,
+                start_date=start_date,
+                end_date=end_date,
+                topic=topic,
+                language=language,
+                region=region,
+            )
         except ValueError as exc:
             raise ResearchValidationError(str(exc)) from exc
         if max_results is None:
@@ -260,15 +295,40 @@ class ResearchService:
             raise SearchNotConfiguredError()
         cache_hit = False
         serving_provider = self.provider.name
+        warnings: list[str] = []
+        option_kwargs = self._option_kwargs(options)
         try:
             detailed = getattr(self.provider, "search_detailed", None)
             if callable(detailed):
-                payload = await detailed(cleaned_query, max_results=limit)
+                if option_kwargs:
+                    payload = await detailed(
+                        cleaned_query, max_results=limit, **option_kwargs
+                    )
+                else:
+                    payload = await detailed(cleaned_query, max_results=limit)
                 results = list(payload["results"])
                 serving_provider = str(payload.get("provider") or serving_provider)
                 cache_hit = bool(payload.get("cache_hit"))
+                raw_warnings = payload.get("warnings")
+                if isinstance(raw_warnings, list):
+                    warnings = [str(item) for item in raw_warnings]
             else:
-                results = await self.provider.search(cleaned_query, max_results=limit)
+                if options.is_empty():
+                    results = await self.provider.search(
+                        cleaned_query, max_results=limit
+                    )
+                else:
+                    try:
+                        call_query, provider_kwargs, warnings = (
+                            prepare_provider_search(
+                                self.provider, cleaned_query, limit, options
+                            )
+                        )
+                    except ValueError as exc:
+                        raise ResearchValidationError(str(exc)) from exc
+                    results = await self.provider.search(
+                        call_query, max_results=limit, **provider_kwargs
+                    )
         except SearchError as exc:
             logger.warning(
                 "research_search_failed",
@@ -312,6 +372,8 @@ class ResearchService:
             "cache_hit": cache_hit,
             "result_count": len(persisted),
             "results": persisted,
+            "filters": options.public_payload(),
+            "warnings": warnings,
             "notice": (
                 "Search results are snippets and remain unverified until each "
                 "page is opened with /research/read."
@@ -420,7 +482,19 @@ class ResearchService:
         return {"read": True, "source": payload}
 
     async def ask_events(
-        self, question: Any, mode: str | None = None
+        self,
+        question: Any,
+        mode: str | None = None,
+        *,
+        site: Any = None,
+        domains: Any = None,
+        freshness: Any = None,
+        start_date: Any = None,
+        end_date: Any = None,
+        topic: Any = None,
+        language: Any = None,
+        region: Any = None,
+        links_only: bool = False,
     ):
         """Yield (event_name, payload) tuples for a multi-step research ask.
 
@@ -431,6 +505,19 @@ class ResearchService:
         """
         from backend.app.research_pipeline import ResearchPipeline
 
+        try:
+            options = build_search_options(
+                site=site,
+                domains=domains,
+                freshness=freshness,
+                start_date=start_date,
+                end_date=end_date,
+                topic=topic,
+                language=language,
+                region=region,
+            )
+        except ValueError as exc:
+            raise ResearchValidationError(str(exc)) from exc
         selected_mode = mode or self.settings.research_default_mode
         run_id: str | None = None
         cleaned = question.strip() if isinstance(question, str) else ""
@@ -449,7 +536,12 @@ class ResearchService:
         finalized = False
         exhausted = False
         try:
-            async for event_name, payload in pipeline.events(question, mode):
+            async for event_name, payload in pipeline.events(
+                question,
+                mode,
+                options=options,
+                links_only=bool(links_only),
+            ):
                 if event_name == "final" and run_id:
                     payload = {**payload, "run_id": run_id}
                     source_provider = next(

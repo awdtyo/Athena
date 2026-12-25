@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
+import ipaddress
+import json
 import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -87,6 +90,11 @@ class SearchUpstreamError(SearchError):
     public_message = "The search provider returned an invalid response."
 
 
+class SearchInvalidRequestError(SearchError):
+    code = "search_invalid_request"
+    public_message = "The search request options are invalid."
+
+
 def _error_from_code(code: str | None) -> SearchError:
     mapping: dict[str, type[SearchError]] = {
         "search_provider_not_configured": SearchNotConfiguredError,
@@ -95,6 +103,7 @@ def _error_from_code(code: str | None) -> SearchError:
         "search_budget_exhausted": SearchBudgetExhaustedError,
         "search_timeout": SearchTimeoutError,
         "search_upstream_error": SearchUpstreamError,
+        "search_invalid_request": SearchInvalidRequestError,
     }
     error_type = mapping.get(str(code or ""), SearchUpstreamError)
     return error_type()
@@ -109,6 +118,366 @@ class SearchResult:
     published_date: str | None = None
     provider: str = ""
     rank: int = 0
+
+
+@dataclass(frozen=True)
+class SearchOptions:
+    """Validated, provider-neutral search filters."""
+
+    domains: tuple[str, ...] = ()
+    freshness: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    topic: str | None = None
+    language: str | None = None
+    region: str | None = None
+
+    def is_empty(self) -> bool:
+        return not (
+            self.domains
+            or self.freshness
+            or self.start_date
+            or self.end_date
+            or self.topic
+            or self.language
+            or self.region
+        )
+
+    def public_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "domains": list(self.domains),
+            "freshness": self.freshness,
+            "start_date": self.start_date,
+            "end_date": self.end_date,
+            "topic": self.topic,
+            "language": self.language,
+            "region": self.region,
+        }
+        return payload
+
+    def cache_fragment(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.domains:
+            payload["domains"] = list(self.domains)
+        for key in ("freshness", "start_date", "end_date", "topic", "language", "region"):
+            value = getattr(self, key)
+            if value:
+                payload[key] = value
+        return payload
+
+
+_SITE_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$")
+_REGION_RE = re.compile(r"^[A-Za-z]{2}$")
+_MAX_DOMAINS = 5
+_FRESHNESS_VALUES = frozenset({"day", "week", "month", "year"})
+_TOPIC_VALUES = frozenset({"general", "news"})
+
+_SEARCH_CAPABILITIES: dict[str, dict[str, bool]] = {
+    "tavily": {
+        "site": True,
+        "freshness": True,
+        "date_range": True,
+        "topic": True,
+        "language": False,
+        "region": False,
+    },
+    "exa": {
+        "site": True,
+        "freshness": True,
+        "date_range": True,
+        "topic": True,
+        "language": False,
+        "region": False,
+    },
+    "brave": {
+        "site": True,
+        "freshness": True,
+        "date_range": False,
+        "topic": False,
+        "language": True,
+        "region": True,
+    },
+    "searxng": {
+        "site": True,
+        "freshness": True,
+        "date_range": False,
+        "topic": True,
+        "language": True,
+        "region": False,
+    },
+}
+
+
+def provider_capabilities(provider: Any) -> dict[str, bool]:
+    explicit = getattr(provider, "capabilities", None)
+    if isinstance(explicit, dict):
+        return {str(key): bool(value) for key, value in explicit.items()}
+    name = str(getattr(provider, "name", "") or "")
+    if name in _SEARCH_CAPABILITIES:
+        return dict(_SEARCH_CAPABILITIES[name])
+    return {
+        "site": False,
+        "freshness": False,
+        "date_range": False,
+        "topic": False,
+        "language": False,
+        "region": False,
+    }
+
+
+def normalize_domain(value: Any) -> str:
+    """Normalize and validate a public site/domain filter."""
+    if not isinstance(value, str):
+        raise ValueError("Site must be a domain name such as example.org.")
+    cleaned = value.strip().lower().rstrip(".")
+    if not cleaned:
+        raise ValueError("Site must not be empty.")
+    if len(cleaned) > 253:
+        raise ValueError("Site domain is too long.")
+    if any(
+        token in cleaned
+        for token in ("://", "/", "\\", "@", "*", "?", "#", ":", " ", "\t", "\n")
+    ):
+        raise ValueError(
+            "Site must be a bare domain name without a scheme, path, port or wildcard."
+        )
+    if cleaned == "localhost" or cleaned.endswith(".localhost"):
+        raise ValueError("Site must be a public domain, not localhost.")
+    try:
+        ipaddress.ip_address(cleaned.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        raise ValueError("Site must be a domain name, not an IP address.")
+    try:
+        ascii_domain = cleaned.encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise ValueError("Site is not a valid domain name.") from exc
+    if len(ascii_domain) > 253 or "." not in ascii_domain:
+        raise ValueError("Site must be a domain with a valid suffix, such as example.org.")
+    labels = ascii_domain.split(".")
+    if len(labels) < 2:
+        raise ValueError("Site must be a domain with a valid suffix, such as example.org.")
+    for label in labels:
+        if (
+            not label
+            or len(label) > 63
+            or label.startswith("-")
+            or label.endswith("-")
+        ):
+            raise ValueError("Site is not a valid domain name.")
+    tld = labels[-1]
+    if len(tld) < 2 or not tld.isalpha():
+        raise ValueError("Site must be a domain with an alphabetic suffix, such as example.org.")
+    if not all(re.fullmatch(r"[a-z0-9-]+", label) for label in labels):
+        raise ValueError("Site is not a valid domain name.")
+    if len(labels) == 2 and labels[-1] == "localhost":
+        raise ValueError("Site must be a public domain, not localhost.")
+    return ascii_domain
+
+
+def normalize_domains(site: Any = None, domains: Any = None) -> tuple[str, ...]:
+    values: list[Any] = []
+    if site is not None:
+        if not isinstance(site, str):
+            raise ValueError("Site must be a domain name such as example.org.")
+        if site.strip():
+            values.append(site)
+    if domains is not None:
+        if isinstance(domains, str) or not isinstance(domains, (list, tuple)):
+            raise ValueError("Domains must be a list of domain names.")
+        values.extend(domains)
+    normalized: list[str] = []
+    for value in values:
+        domain = normalize_domain(value)
+        if domain not in normalized:
+            normalized.append(domain)
+    if len(normalized) > _MAX_DOMAINS:
+        raise ValueError(f"At most {_MAX_DOMAINS} site domains may be specified.")
+    return tuple(normalized)
+
+
+def _normalize_date(value: Any, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must use YYYY-MM-DD format.")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not _DATE_RE.match(cleaned):
+        raise ValueError(f"{label} must use YYYY-MM-DD format.")
+    try:
+        datetime.strptime(cleaned, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a valid calendar date.") from exc
+    return cleaned
+
+
+def build_search_options(
+    *,
+    site: Any = None,
+    domains: Any = None,
+    freshness: Any = None,
+    start_date: Any = None,
+    end_date: Any = None,
+    topic: Any = None,
+    language: Any = None,
+    region: Any = None,
+) -> SearchOptions:
+    """Validate search options; raises ValueError with a safe message."""
+    normalized_domains = normalize_domains(site, domains)
+    freshness_value: str | None = None
+    if freshness is not None:
+        if not isinstance(freshness, str):
+            raise ValueError("Freshness must be day, week, month or year.")
+        freshness_value = freshness.strip().lower() or None
+        if freshness_value is not None and freshness_value not in _FRESHNESS_VALUES:
+            raise ValueError("Freshness must be day, week, month or year.")
+    start_value = _normalize_date(start_date, "Start date")
+    end_value = _normalize_date(end_date, "End date")
+    if start_value and end_value and start_value > end_value:
+        raise ValueError("Start date must not be after end date.")
+    topic_value: str | None = None
+    if topic is not None:
+        if not isinstance(topic, str):
+            raise ValueError("Topic must be general or news.")
+        topic_value = topic.strip().lower() or None
+        if topic_value is not None and topic_value not in _TOPIC_VALUES:
+            raise ValueError("Topic must be general or news.")
+    language_value: str | None = None
+    if language is not None:
+        if not isinstance(language, str):
+            raise ValueError("Language must be a language code such as en or en-US.")
+        language_value = language.strip().replace("_", "-").lower() or None
+        if language_value is not None and not _LANGUAGE_RE.match(language_value):
+            raise ValueError("Language must be a language code such as en or en-US.")
+    region_value: str | None = None
+    if region is not None:
+        if not isinstance(region, str):
+            raise ValueError("Region must be a two-letter country code such as US.")
+        region_value = region.strip().upper() or None
+        if region_value is not None and not _REGION_RE.match(region_value):
+            raise ValueError("Region must be a two-letter country code such as US.")
+    return SearchOptions(
+        domains=normalized_domains,
+        freshness=freshness_value,
+        start_date=start_value,
+        end_date=end_value,
+        topic=topic_value,
+        language=language_value,
+        region=region_value,
+    )
+
+
+def apply_site_scope(query: str, domains: tuple[str, ...] | list[str]) -> str:
+    """Add site: filters to a query for providers without a native domain option."""
+    if not domains:
+        return query
+    terms = [f"site:{domain}" for domain in domains]
+    scope = terms[0] if len(terms) == 1 else "(" + " OR ".join(terms) + ")"
+    return normalize_search_query(f"{scope} {query}", max_chars=500)
+
+
+def _freshness_start_date(freshness: str, *, now: datetime | None = None) -> str:
+    current = now or datetime.now(timezone.utc)
+    days = {"day": 1, "week": 7, "month": 30, "year": 365}[freshness]
+    return (current - timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def prepare_provider_search(
+    provider: Any,
+    query: str,
+    max_results: int,
+    options: SearchOptions,
+) -> tuple[str, dict[str, Any], list[str]]:
+    """Map provider-neutral options onto a provider's supported kwargs."""
+    if options.is_empty():
+        return query, {}, []
+    try:
+        parameters = inspect.signature(provider.search).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    has_var_kwargs = any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    supported = set(parameters.keys())
+
+    def accepts(name: str) -> bool:
+        return has_var_kwargs or name in supported
+
+    call_query = query
+    kwargs: dict[str, Any] = {}
+    warnings: list[str] = []
+    provider_name = str(getattr(provider, "name", "search provider"))
+    if options.domains:
+        if accepts("domains"):
+            kwargs["domains"] = list(options.domains)
+        else:
+            try:
+                call_query = apply_site_scope(query, options.domains)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
+            warnings.append(
+                f"{provider_name} does not support native site scoping; "
+                "site: terms were added to the query."
+            )
+    if options.start_date or options.end_date:
+        if accepts("start_date") or accepts("end_date"):
+            if options.start_date and accepts("start_date"):
+                kwargs["start_date"] = options.start_date
+            elif options.start_date:
+                warnings.append(
+                    f"{provider_name} does not support a start date filter; it was ignored."
+                )
+            if options.end_date and accepts("end_date"):
+                kwargs["end_date"] = options.end_date
+            elif options.end_date:
+                warnings.append(
+                    f"{provider_name} does not support an end date filter; it was ignored."
+                )
+        elif options.freshness and accepts("freshness"):
+            kwargs["freshness"] = options.freshness
+            warnings.append(
+                f"{provider_name} does not support explicit date ranges; "
+                "the freshness filter was used instead."
+            )
+        else:
+            warnings.append(
+                f"{provider_name} does not support date filters; they were ignored."
+            )
+    elif options.freshness:
+        if accepts("freshness"):
+            kwargs["freshness"] = options.freshness
+        else:
+            warnings.append(
+                f"{provider_name} does not support freshness filters; it was ignored."
+            )
+    if options.topic:
+        if accepts("topic"):
+            kwargs["topic"] = options.topic
+        else:
+            warnings.append(
+                f"{provider_name} does not support topic filters; it was ignored."
+            )
+    if options.language:
+        if accepts("language"):
+            kwargs["language"] = options.language
+        else:
+            warnings.append(
+                f"{provider_name} does not support language filters; it was ignored."
+            )
+    if options.region:
+        if accepts("region"):
+            kwargs["region"] = options.region
+        else:
+            warnings.append(
+                f"{provider_name} does not support region filters; it was ignored."
+            )
+    return call_query, kwargs, warnings
 
 
 @runtime_checkable
@@ -218,6 +587,10 @@ def _extract_published_date(item: dict[str, Any]) -> str | None:
     return None
 
 
+def _title_dedupe_key(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+
+
 def _normalize_results(
     raw_results: Any,
     *,
@@ -226,6 +599,7 @@ def _normalize_results(
 ) -> list[SearchResult]:
     results: list[SearchResult] = []
     seen: set[str] = set()
+    seen_titles: set[tuple[str, str]] = set()
     domain_counts: dict[str, int] = {}
     if not isinstance(raw_results, list):
         raise SearchUpstreamError()
@@ -240,13 +614,20 @@ def _normalize_results(
         if per_domain_cap is not None and per_domain_cap > 0:
             if domain_counts.get(domain, 0) >= per_domain_cap:
                 continue
+        title = _clean_text(item.get("title"), max_chars=300) or (
+            parsed.hostname or url
+        )
+        title_key = _title_dedupe_key(title)
+        if len(title_key) >= 12 and (domain, title_key) in seen_titles:
+            continue
         seen.add(url)
+        if len(title_key) >= 12:
+            seen_titles.add((domain, title_key))
         domain_counts[domain] = domain_counts.get(domain, 0) + 1
         results.append(
             SearchResult(
                 url=url,
-                title=_clean_text(item.get("title"), max_chars=300)
-                or (parsed.hostname or url),
+                title=title,
                 snippet=_clean_text(_extract_snippet(item), max_chars=600),
                 domain=domain,
                 published_date=_extract_published_date(item),
@@ -277,6 +658,7 @@ class TavilySearchProvider:
 
     name = "tavily"
     endpoint = "https://api.tavily.com/search"
+    capabilities = _SEARCH_CAPABILITIES["tavily"]
 
     def __init__(
         self,
@@ -304,7 +686,19 @@ class TavilySearchProvider:
             "costs 1 credit from the 1,000-credit monthly free allowance."
         )
 
-    async def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        domains: list[str] | tuple[str, ...] | None = None,
+        freshness: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        topic: str | None = None,
+        language: str | None = None,
+        region: str | None = None,
+    ) -> list[SearchResult]:
         if not self._api_key:
             raise SearchNotConfiguredError()
         cleaned_query = normalize_search_query(query)
@@ -314,13 +708,24 @@ class TavilySearchProvider:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        payload = {
+        payload: dict[str, Any] = {
             "query": cleaned_query,
             "max_results": count,
             "search_depth": "basic",
             "include_answer": False,
             "include_raw_content": False,
         }
+        if domains:
+            payload["include_domains"] = list(domains)
+        if start_date or end_date:
+            if start_date:
+                payload["start_date"] = start_date
+            if end_date:
+                payload["end_date"] = end_date
+        elif freshness:
+            payload["time_range"] = freshness
+        if topic:
+            payload["topic"] = topic
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self.timeout_seconds),
@@ -354,6 +759,7 @@ class BraveSearchProvider:
 
     name = "brave"
     endpoint = "https://api.search.brave.com/res/v1/web/search"
+    capabilities = _SEARCH_CAPABILITIES["brave"]
 
     def __init__(
         self,
@@ -380,15 +786,37 @@ class BraveSearchProvider:
             "query logs may be retained by Brave for up to 90 days."
         )
 
-    async def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        domains: list[str] | tuple[str, ...] | None = None,
+        freshness: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        topic: str | None = None,
+        language: str | None = None,
+        region: str | None = None,
+    ) -> list[SearchResult]:
         if not self._api_key:
             raise SearchNotConfiguredError()
         cleaned_query = normalize_search_query(query)
+        if domains:
+            cleaned_query = apply_site_scope(cleaned_query, tuple(domains))
         count = max(1, min(int(max_results), 10))
         headers = {
             "X-Subscription-Token": self._api_key,
             "Accept": "application/json",
         }
+        params: dict[str, Any] = {"q": cleaned_query, "count": count}
+        freshness_map = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}
+        if freshness and freshness in freshness_map:
+            params["freshness"] = freshness_map[freshness]
+        if language:
+            params["search_lang"] = language
+        if region:
+            params["country"] = region
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self.timeout_seconds),
@@ -397,7 +825,7 @@ class BraveSearchProvider:
                 response = await client.get(
                     self.endpoint,
                     headers=headers,
-                    params={"q": cleaned_query, "count": count},
+                    params=params,
                 )
         except httpx.TimeoutException as exc:
             raise SearchTimeoutError() from exc
@@ -426,6 +854,7 @@ class ExaSearchProvider:
 
     name = "exa"
     endpoint = "https://api.exa.ai/search"
+    capabilities = _SEARCH_CAPABILITIES["exa"]
 
     def __init__(
         self,
@@ -454,7 +883,19 @@ class ExaSearchProvider:
             "free-tier limits and data handling terms before enabling live search."
         )
 
-    async def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        domains: list[str] | tuple[str, ...] | None = None,
+        freshness: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        topic: str | None = None,
+        language: str | None = None,
+        region: str | None = None,
+    ) -> list[SearchResult]:
         if not self._api_key:
             raise SearchNotConfiguredError()
         cleaned_query = normalize_search_query(query)
@@ -464,12 +905,23 @@ class ExaSearchProvider:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        payload = {
+        payload: dict[str, Any] = {
             "query": cleaned_query,
             "numResults": count,
             "type": "auto",
             "contents": {"highlights": True},
         }
+        if domains:
+            payload["includeDomains"] = list(domains)
+        effective_start = start_date
+        if not effective_start and not end_date and freshness:
+            effective_start = _freshness_start_date(freshness)
+        if effective_start:
+            payload["startPublishedDate"] = f"{effective_start}T00:00:00.000Z"
+        if end_date:
+            payload["endPublishedDate"] = f"{end_date}T23:59:59.999Z"
+        if topic == "news":
+            payload["category"] = "news"
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self.timeout_seconds),
@@ -502,6 +954,7 @@ class SearXNGSearchProvider:
     """Self-hosted SearXNG JSON API adapter (loopback/private URL only)."""
 
     name = "searxng"
+    capabilities = _SEARCH_CAPABILITIES["searxng"]
 
     def __init__(
         self,
@@ -534,11 +987,34 @@ class SearXNGSearchProvider:
             "have JSON output enabled in its settings."
         )
 
-    async def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        domains: list[str] | tuple[str, ...] | None = None,
+        freshness: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        topic: str | None = None,
+        language: str | None = None,
+        region: str | None = None,
+    ) -> list[SearchResult]:
         if not self.base_url:
             raise SearchNotConfiguredError()
         cleaned_query = normalize_search_query(query)
+        if domains:
+            cleaned_query = apply_site_scope(cleaned_query, tuple(domains))
         count = max(1, min(int(max_results), 10))
+        params: dict[str, Any] = {
+            "q": cleaned_query,
+            "format": "json",
+            "language": language or "en",
+        }
+        if freshness:
+            params["time_range"] = freshness
+        if topic == "news":
+            params["categories"] = "news"
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self.timeout_seconds),
@@ -546,11 +1022,7 @@ class SearXNGSearchProvider:
             ) as client:
                 response = await client.get(
                     f"{self.base_url}/search",
-                    params={
-                        "q": cleaned_query,
-                        "format": "json",
-                        "language": "en",
-                    },
+                    params=params,
                 )
         except httpx.TimeoutException as exc:
             raise SearchTimeoutError() from exc
@@ -632,9 +1104,16 @@ class SearchChain:
             )
         return _NO_PROVIDER_MESSAGE
 
-    def _cache_key(self, query: str, max_results: int) -> str:
+    def _cache_key(
+        self, query: str, max_results: int, options: SearchOptions | None = None
+    ) -> str:
         order = ",".join(provider.name for provider in self.providers)
         raw = f"search:{query.lower()}:{max_results}:{order}"
+        if options is not None and not options.is_empty():
+            fragment = json.dumps(
+                options.cache_fragment(), sort_keys=True, separators=(",", ":")
+            )
+            raw = f"{raw}:{fragment}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def _is_recency_query(self, query: str) -> bool:
@@ -667,10 +1146,31 @@ class SearchChain:
         *,
         max_results: int = 5,
         bypass_cache: bool = False,
+        site: str | None = None,
+        domains: list[str] | tuple[str, ...] | None = None,
+        freshness: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        topic: str | None = None,
+        language: str | None = None,
+        region: str | None = None,
     ) -> dict[str, Any]:
         cleaned_query = normalize_search_query(query)
         count = max(1, min(int(max_results), 10))
-        cache_key = self._cache_key(cleaned_query, count)
+        try:
+            options = build_search_options(
+                site=site,
+                domains=domains,
+                freshness=freshness,
+                start_date=start_date,
+                end_date=end_date,
+                topic=topic,
+                language=language,
+                region=region,
+            )
+        except ValueError as exc:
+            raise SearchInvalidRequestError(str(exc)) from exc
+        cache_key = self._cache_key(cleaned_query, count, options)
         bypass = bypass_cache or bool(
             getattr(self.settings, "search_cache_bypass", False)
         )
@@ -703,10 +1203,17 @@ class SearchChain:
                         }
                     },
                 )
+                cached_warnings = cached.get("warnings")
                 return {
                     "results": results[:count],
                     "provider": serving,
                     "cache_hit": True,
+                    "filters": options.public_payload(),
+                    "warnings": (
+                        [str(item) for item in cached_warnings]
+                        if isinstance(cached_warnings, list)
+                        else []
+                    ),
                 }
             failure_key = f"{cache_key}:failure"
             failure = self.repository.get_cache(failure_key)
@@ -731,7 +1238,15 @@ class SearchChain:
             attempted = True
             provider_started = time.perf_counter()
             try:
-                results = await provider.search(cleaned_query, max_results=count)
+                call_query, provider_kwargs, provider_warnings = (
+                    prepare_provider_search(provider, cleaned_query, count, options)
+                )
+            except ValueError as exc:
+                raise SearchInvalidRequestError(str(exc)) from exc
+            try:
+                results = await provider.search(
+                    call_query, max_results=count, **provider_kwargs
+                )
             except SearchError as exc:
                 last_error = exc
                 self._record_failure(provider.name, exc.code)
@@ -776,6 +1291,7 @@ class SearchChain:
                 )
                 cache_value = {
                     "provider": provider.name,
+                    "warnings": provider_warnings,
                     "results": [
                         {
                             "url": item.url,
@@ -814,6 +1330,8 @@ class SearchChain:
                 "results": results[:count],
                 "provider": provider.name,
                 "cache_hit": False,
+                "filters": options.public_payload(),
+                "warnings": provider_warnings,
             }
 
         if last_error is None:
@@ -860,6 +1378,7 @@ class SearchChain:
                         soft_limit is not None and used_month >= soft_limit
                     ),
                     "circuit": circuit,
+                    "capabilities": provider_capabilities(provider),
                 }
             )
             if circuit.get("last_error_code") and circuit.get("last_error_at"):
@@ -877,6 +1396,9 @@ class SearchChain:
             "providers": providers_payload,
             "cache": self.repository.cache_stats(),
             "last_error": last_error,
+            "chat_tools_enabled": bool(
+                getattr(self.settings, "chat_tools_enabled", False)
+            ),
         }
 
 

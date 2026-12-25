@@ -233,6 +233,14 @@ class ResearchSearchRequest(BaseModel):
 
     query: str = Field(min_length=1, max_length=500)
     max_results: int | None = Field(default=None, ge=1, le=10)
+    site: str | None = Field(default=None, max_length=253)
+    domains: list[str] | None = Field(default=None, max_length=5)
+    freshness: Literal["day", "week", "month", "year"] | None = None
+    start_date: str | None = Field(default=None, max_length=10)
+    end_date: str | None = Field(default=None, max_length=10)
+    topic: Literal["general", "news"] | None = None
+    language: str | None = Field(default=None, max_length=16)
+    region: str | None = Field(default=None, max_length=2)
 
 
 class ResearchReadRequest(BaseModel):
@@ -253,6 +261,15 @@ class ResearchAskRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
     mode: Literal["quick", "standard", "deep"] | None = None
+    site: str | None = Field(default=None, max_length=253)
+    domains: list[str] | None = Field(default=None, max_length=5)
+    freshness: Literal["day", "week", "month", "year"] | None = None
+    start_date: str | None = Field(default=None, max_length=10)
+    end_date: str | None = Field(default=None, max_length=10)
+    topic: Literal["general", "news"] | None = None
+    language: str | None = Field(default=None, max_length=16)
+    region: str | None = Field(default=None, max_length=2)
+    links_only: bool = False
 
 
 class FileProcessRequest(BaseModel):

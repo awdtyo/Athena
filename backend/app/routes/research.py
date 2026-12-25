@@ -27,9 +27,11 @@ from backend.app.schemas import (
 from backend.app.search import (
     SearchAuthenticationError,
     SearchError,
+    SearchInvalidRequestError,
     SearchNotConfiguredError,
     SearchRateLimitError,
     SearchTimeoutError,
+    build_search_options,
 )
 from backend.app.web_research import FetchError
 
@@ -51,6 +53,8 @@ def _translate(exc: Exception) -> APIError:
         return APIError(502, "research_synthesis_failed", str(exc))
     if isinstance(exc, ResearchValidationError):
         return APIError(422, "invalid_research_request", str(exc))
+    if isinstance(exc, SearchInvalidRequestError):
+        return APIError(422, "invalid_research_request", exc.public_message)
     if isinstance(exc, SearchNotConfiguredError):
         return APIError(503, exc.code, exc.public_message)
     if isinstance(exc, SearchRateLimitError):
@@ -82,7 +86,16 @@ async def research_search(
 ) -> dict[str, Any]:
     try:
         return await _service(request).search(
-            payload.query, max_results=payload.max_results
+            payload.query,
+            max_results=payload.max_results,
+            site=payload.site,
+            domains=payload.domains,
+            freshness=payload.freshness,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            topic=payload.topic,
+            language=payload.language,
+            region=payload.region,
         )
     except (SearchError, ResearchValidationError) as exc:
         raise _translate(exc) from exc
@@ -131,13 +144,36 @@ async def research_ask(
         raise APIError(
             422, "invalid_research_request", "question must be non-empty."
         )
+    try:
+        build_search_options(
+            site=payload.site,
+            domains=payload.domains,
+            freshness=payload.freshness,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            topic=payload.topic,
+            language=payload.language,
+            region=payload.region,
+        )
+    except ValueError as exc:
+        raise APIError(422, "invalid_research_request", str(exc)) from exc
     if not service.provider.is_configured:
         raise _translate(SearchNotConfiguredError())
 
     async def event_stream() -> AsyncIterator[str]:
         try:
             async for event_name, data in service.ask_events(
-                payload.question, payload.mode
+                payload.question,
+                payload.mode,
+                site=payload.site,
+                domains=payload.domains,
+                freshness=payload.freshness,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                topic=payload.topic,
+                language=payload.language,
+                region=payload.region,
+                links_only=payload.links_only,
             ):
                 yield _sse(event_name, data)
         except APIError as exc:
