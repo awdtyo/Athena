@@ -5656,6 +5656,11 @@ export function useAthenaApp(api: AthenaApi) {
       setComposerUploadError(null);
       try {
         const payload = await api.uploadDocument(file);
+        setUploads((current) => [
+          payload.document,
+          ...current.filter((item) => item.id !== payload.document.id),
+        ]);
+        setUploadsStatus('ready');
         setSelectedDocument(payload.document);
         selectedDocumentIdRef.current = payload.document.id;
         setDocumentDetailStatus('ready');

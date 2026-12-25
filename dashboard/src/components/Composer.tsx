@@ -116,7 +116,11 @@ export function Composer({
   const documentSuggestions = useMemo<SmartInputSuggestion[]>(
     () =>
       documentMentions
-        .filter((item) => item.display_name.trim().length > 0)
+        .filter(
+          (item) =>
+            item.display_name.trim().length > 0 &&
+            (item.status === undefined || item.status === 'ready'),
+        )
         .map((item) => ({
           id: `document-${item.id}`,
           label: `@${item.display_name}`,
@@ -155,6 +159,23 @@ export function Composer({
       ),
     [documentMentions, value],
   );
+
+  const documentStatusLabel = (status?: string): string => {
+    switch (status) {
+      case 'uploading':
+        return 'Uploading…';
+      case 'processing':
+        return 'Processing…';
+      case 'needs_ocr':
+        return 'Needs OCR';
+      case 'failed':
+        return 'Failed';
+      case 'ready':
+        return 'Ready';
+      default:
+        return 'Document';
+    }
+  };
 
   const removeDocumentMention = (displayName: string) => {
     const token = `@${displayName}`;
@@ -340,7 +361,9 @@ export function Composer({
                     <span className="attachment-chip-name">
                       @{document.display_name}
                     </span>
-                    <span className="attachment-chip-status">Document</span>
+                    <span className="attachment-chip-status">
+                      {documentStatusLabel(document.status)}
+                    </span>
                     <button
                       type="button"
                       className="attachment-remove"

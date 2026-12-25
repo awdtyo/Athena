@@ -171,6 +171,8 @@ export function findSmartInputTrigger(
 export interface MentionDocument {
   id: string;
   display_name: string;
+  /** Upload lifecycle status; omitted legacy mentions are treated as ready. */
+  status?: string;
 }
 
 export interface AppliedSmartInput {

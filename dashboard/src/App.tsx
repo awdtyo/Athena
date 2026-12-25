@@ -256,9 +256,24 @@ export function App({ api, apiBaseUrl }: AppProps) {
   }
 
   const provider = app.readiness?.checks.llm_provider;
-  const composerDocumentMentions = app.uploads
-    .filter((item) => item.status === 'ready')
-    .map((item) => ({ id: item.id, display_name: item.display_name }));
+  const composerDocumentMentions = app.uploads.map((item) => ({
+    id: item.id,
+    display_name: item.display_name,
+    status: item.status,
+  }));
+  const handleComposerUpload = async (file: File) => {
+    const uploaded = await app.uploadDocument(file);
+    if (!uploaded) {
+      return;
+    }
+    const token = `@${uploaded.display_name}`;
+    const draft = app.composerDraft;
+    if (draft.includes(token)) {
+      return;
+    }
+    const trimmed = draft.replace(/\s+$/, '');
+    app.updateComposerDraft(trimmed ? `${trimmed} ${token} ` : `${token} `);
+  };
   const isToday = app.activeView === 'today';
   const isSearch = app.activeView === 'search';
   const isIntelligence = app.activeView === 'intelligence';
@@ -1072,7 +1087,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               imageHint={app.imageHint}
               imageBusy={app.isPreparingImages}
               documentMentions={composerDocumentMentions}
-              onUploadDocument={app.uploadDocument}
+              onUploadDocument={handleComposerUpload}
               uploadBusy={app.isUploadingDocuments}
               uploadError={app.composerUploadError}
             />
@@ -1123,7 +1138,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
               imageHint={app.imageHint}
               imageBusy={app.isPreparingImages}
               documentMentions={composerDocumentMentions}
-              onUploadDocument={app.uploadDocument}
+              onUploadDocument={handleComposerUpload}
               uploadBusy={app.isUploadingDocuments}
               uploadError={app.composerUploadError}
             />

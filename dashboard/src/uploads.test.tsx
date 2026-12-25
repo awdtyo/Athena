@@ -2,7 +2,11 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
-import { FakeAthenaApi } from './test/fakes';
+import {
+  FakeAthenaApi,
+  fakeUploadDocumentDetail,
+  fakeUploadsResponse,
+} from './test/fakes';
 
 describe('Uploaded document library', () => {
   it('uploads a file, inspects local analysis, searches citations and deletes with confirmation', async () => {
@@ -111,6 +115,21 @@ describe('Uploaded document library', () => {
     );
     expect((textarea as HTMLTextAreaElement).value).toBe('');
 
+    const uploadedDocument = {
+      ...fakeUploadDocumentDetail,
+      id: 'upload-2',
+      display_name: 'weekly.md',
+      status: 'processing' as const,
+    };
+    api.uploadDocument.mockResolvedValueOnce({
+      document: uploadedDocument,
+      deduplicated: false,
+    });
+    api.listUploads.mockResolvedValueOnce({
+      ...fakeUploadsResponse,
+      documents: [uploadedDocument],
+      total: 1,
+    });
     const chatFile = new File(['Another synthetic report'], 'weekly.md', {
       type: 'text/markdown',
     });
@@ -123,5 +142,14 @@ describe('Uploaded document library', () => {
         expect.objectContaining({ name: 'weekly.md' }),
       ),
     );
+    expect((textarea as HTMLTextAreaElement).value).toBe('@weekly.md ');
+    const chatReferenced = await screen.findByRole('list', {
+      name: 'Referenced uploaded documents',
+    });
+    expect(within(chatReferenced).getByText('@weekly.md')).toBeInTheDocument();
+    expect(within(chatReferenced).getByText('Processing…')).toBeInTheDocument();
+    expect(
+      within(chatReferenced).queryByRole('option', { name: /@weekly\.md/ }),
+    ).not.toBeInTheDocument();
   });
 });
