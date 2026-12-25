@@ -48,6 +48,11 @@ export function normalizeApiBaseUrl(rawValue: string | undefined): string {
   if (parsed.search || parsed.hash) {
     throw new Error('VITE_ATHENA_API_BASE_URL must not contain a query string or fragment.');
   }
+  if (/^https?:$/i.test(parsed.hostname) || parsed.pathname.startsWith('//')) {
+    throw new Error(
+      'VITE_ATHENA_API_BASE_URL must contain a single http(s) scheme, for example https://athena-laptop.tailnet-example.ts.net.',
+    );
+  }
 
   const path = parsed.pathname.replace(/\/+$/, '');
   return `${parsed.origin}${path}`;

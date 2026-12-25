@@ -55,6 +55,18 @@ describe('dashboard configuration', () => {
     expect(() => normalizeApiBaseUrl('not a url')).toThrow(/valid http/);
   });
 
+  it('rejects values with a doubled scheme or missing scheme separators', () => {
+    expect(() =>
+      normalizeApiBaseUrl('https://https://raspberrypi.tail92afaf.ts.net'),
+    ).toThrow(/single http\(s\) scheme/);
+    expect(() =>
+      normalizeApiBaseUrl('https://http://raspberrypi.tail92afaf.ts.net'),
+    ).toThrow(/single http\(s\) scheme/);
+    expect(() =>
+      normalizeApiBaseUrl('https//raspberrypi.tail92afaf.ts.net'),
+    ).toThrow(/valid http/);
+  });
+
   it('accepts local dashboard/API port differences but warns on host or scheme mismatches', () => {
     expect(
       getApiOriginWarning(
