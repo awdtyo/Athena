@@ -1170,6 +1170,97 @@ class ConversationTurnService:
         turn_cap = max(base, float(limits.turn_timeout_seconds))
         return min(max(base, budget + 5.0), turn_cap)
 
+    async def _can_run_tool_calls_parallel(
+        self,
+        calls: list[ToolCall],
+        ctx: TurnContext,
+        state: dict[str, Any],
+        limits: Any,
+        tiers: frozenset[str],
+    ) -> bool:
+        """Whether a whole round of tool calls is safe to run concurrently."""
+        tool_service = self.tool_service
+        if tool_service is None or len(calls) < 2:
+            return False
+        if state.get("pending_approval"):
+            return False
+        max_tool_calls = int(limits.max_tool_calls_per_turn)
+        if state["tool_calls_used"] + len(calls) > max_tool_calls:
+            return False
+        registry = tool_service.registry
+        policy = self._policy()
+        web_search_count = 0
+        for call in calls:
+            if call.name.startswith("google_") or call.name == "save_memory":
+                return False
+            definition = registry.raw_definition(call.name)
+            if definition is None:
+                return False
+            spec = definition.spec
+            if spec.tier == "blocked" or spec.tier not in tiers:
+                return False
+            if not registry.is_chat_tool_allowed(call.name):
+                return False
+            raw_arguments = (
+                call.arguments if isinstance(call.arguments, str) else ""
+            )
+            try:
+                arguments = json.loads(raw_arguments or "{}")
+            except (TypeError, json.JSONDecodeError):
+                return False
+            if not isinstance(arguments, dict):
+                return False
+            try:
+                validated = registry.validate_arguments(spec, arguments)
+            except ToolError:
+                return False
+            if spec.tier in {"free", "chat_write"}:
+                continue
+            if spec.tier != "approval" or spec.name not in _WEB_TOOL_NAMES:
+                return False
+            if getattr(spec, "service", None) in _GOOGLE_SERVICES:
+                return False
+            auto_checker = getattr(tool_service, "auto_approves", None)
+            try:
+                auto_allowed = (
+                    bool(auto_checker(spec.name))
+                    if callable(auto_checker)
+                    else bool(policy.auto_approves(spec.name))
+                )
+            except Exception:
+                return False
+            if not auto_allowed:
+                return False
+            if spec.name == "web_search":
+                web_search_count += 1
+            if spec.name == "read_webpage":
+                try:
+                    normalized_url, _host, _port = validate_public_url(
+                        validated.get("url")
+                    )
+                except Exception:
+                    return False
+                if normalized_url not in state["allowed_urls"]:
+                    return False
+        if web_search_count:
+            max_turn_searches = int(limits.max_web_searches_per_turn)
+            if state["web_searches_turn"] + web_search_count > max_turn_searches:
+                return False
+            max_day_searches = int(limits.max_web_searches_per_day)
+            if self.chat_tool_calls is not None:
+                day_start, day_end = _local_day_bounds(self.settings)
+                try:
+                    daily_count = await run_in_threadpool(
+                        self.chat_tool_calls.count_web_searches_between,
+                        day_start,
+                        day_end,
+                    )
+                except Exception:
+                    return False
+                if daily_count + web_search_count > max_day_searches:
+                    return False
+        return True
+
     async def _handle_chat_tool_call(
         self,
         call: ToolCall,
@@ -1970,6 +2061,129 @@ class ConversationTurnService:
                     ),
                 }
             )
+            if (
+                time.monotonic() < deadline
+                and await self._can_run_tool_calls_parallel(
+                    round_calls, ctx, state, limits, tiers
+                )
+            ):
+                batch_started = time.monotonic()
+                base_counts = {
+                    "web_searches_turn": state["web_searches_turn"],
+                    "memory_writes_used": state["memory_writes_used"],
+                    "google_full_reads_turn": state["google_full_reads_turn"],
+                }
+                private_states: list[dict[str, Any]] = []
+                for _call in round_calls:
+                    private = {
+                        **state,
+                        "allowed_urls": set(state["allowed_urls"]),
+                        "malformed": set(state["malformed"]),
+                    }
+                    private_states.append(private)
+                batch_results = await asyncio.gather(
+                    *[
+                        self._handle_chat_tool_call(
+                            call,
+                            ctx,
+                            round_index,
+                            private,
+                            limits,
+                            tiers,
+                        )
+                        for call, private in zip(round_calls, private_states)
+                    ]
+                )
+                logger.info(
+                    "chat_tool_parallel_batch_completed",
+                    extra={
+                        "fields": {
+                            "tool_count": len(round_calls),
+                            "duration_ms": round(
+                                (time.monotonic() - batch_started) * 1000, 1
+                            ),
+                        }
+                    },
+                )
+                for private in private_states:
+                    state["allowed_urls"].update(private["allowed_urls"])
+                    if private["external_output_seen"]:
+                        state["external_output_seen"] = True
+                    if private["google_external_taint"]:
+                        state["google_external_taint"] = True
+                    state["google_full_reads_turn"] += (
+                        private["google_full_reads_turn"]
+                        - base_counts["google_full_reads_turn"]
+                    )
+                    state["memory_writes_used"] += (
+                        private["memory_writes_used"]
+                        - base_counts["memory_writes_used"]
+                    )
+                    state["web_searches_turn"] += (
+                        private["web_searches_turn"]
+                        - base_counts["web_searches_turn"]
+                    )
+                    state["malformed"].update(private["malformed"])
+                    if private.get("pending_approval"):
+                        state["pending_approval"] = True
+                        state["approval_id"] = private.get("approval_id")
+                        state["approval_tool"] = private.get("approval_tool")
+                for call, (result_payload, events, pending) in zip(
+                    round_calls, batch_results
+                ):
+                    state["tool_calls_used"] += 1
+                    for event_name, data in events:
+                        yield (event_name, data)
+                    if pending:
+                        sentence = (
+                            f"I need your approval before I can run `{call.name}`. "
+                            "Review the approval card to approve or reject it."
+                        )
+                        prefix = "\n\n" if state["has_text"] else ""
+                        state["has_text"] = True
+                        yield ("delta", {"text": prefix + sentence})
+                        return
+                    if result_payload is not None:
+                        model_payload = result_payload
+                        wrap_limit = _tool_result_limit(call.name, limits)
+                        if call.name.startswith("google_"):
+                            service = _google_service_from_name(call.name)
+                            wrap_limit = min(
+                                wrap_limit,
+                                int(self.settings.google_max_content_chars),
+                            )
+                            inner = (
+                                result_payload.get("result")
+                                if isinstance(result_payload, dict)
+                                and "result" in result_payload
+                                else result_payload
+                            )
+                            model_payload = {
+                                "tool": call.name,
+                                "source": f"google:{service}",
+                                "untrusted": True,
+                                "result": inner,
+                            }
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "name": call.name,
+                                "content": _wrap_tool_result(
+                                    model_payload, wrap_limit
+                                ),
+                            }
+                        )
+                if time.monotonic() >= deadline:
+                    for event in self._stop_notice_events(
+                        ctx,
+                        state,
+                        "The turn time limit was reached.",
+                        "turn_timeout",
+                    ):
+                        yield event
+                    return
+                continue
             for call in round_calls:
                 if state["pending_approval"]:
                     break
