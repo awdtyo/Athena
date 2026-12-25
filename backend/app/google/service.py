@@ -48,6 +48,7 @@ from backend.app.google.scopes import (
 )
 from backend.app.google.tasks import TasksAdapter
 from backend.app.google.tokens import GoogleTokenStore, TokenStoreError
+from backend.app.files_repository import FilesRepository
 
 logger = logging.getLogger("athena")
 
@@ -72,9 +73,11 @@ class GoogleService:
         repository: GoogleRepository,
         transport: httpx.BaseTransport | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        files_repository: FilesRepository | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
+        self.files_repository = files_repository
         self._now_fn = now_fn
         self.on_reauth_required: Callable[[], None] | None = None
         self.token_store = GoogleTokenStore(settings.google_token_file)
@@ -95,7 +98,12 @@ class GoogleService:
         self.gmail = GmailAdapter(self.client, settings, self.audit)
         self.calendar = CalendarAdapter(self.client, settings, self.audit)
         self.classroom = ClassroomAdapter(self.client, settings, self.audit)
-        self.drive = DriveAdapter(self.client, settings, self.audit)
+        self.drive = DriveAdapter(
+            self.client,
+            settings,
+            self.audit,
+            repository=files_repository,
+        )
         self.tasks = TasksAdapter(self.client, settings, self.audit)
 
     # ------------------------------------------------------------------
@@ -1011,6 +1019,68 @@ class GoogleService:
             file_id=file_id,
             file_name=file_name,
             mime_type=mime_type,
+        )
+
+    def drive_outline(
+        self,
+        *,
+        file_id: str | None = None,
+        file_name: str | None = None,
+        mime_type: str | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        self._require_read("drive", "drive_outline")
+        return self.drive.outline(
+            file_id=file_id,
+            file_name=file_name,
+            mime_type=mime_type,
+            cursor=cursor,
+        )
+
+    def drive_search(
+        self,
+        *,
+        query: str,
+        file_id: str | None = None,
+        file_name: str | None = None,
+        mime_type: str | None = None,
+        cursor: str | None = None,
+        max_results: int | None = None,
+    ) -> dict[str, Any]:
+        self._require_read("drive", "drive_search")
+        return self.drive.search_document(
+            query=query,
+            file_id=file_id,
+            file_name=file_name,
+            mime_type=mime_type,
+            cursor=cursor,
+            max_results=max_results,
+        )
+
+    def drive_read_range(
+        self,
+        *,
+        file_id: str | None = None,
+        file_name: str | None = None,
+        mime_type: str | None = None,
+        cursor: str | None = None,
+        locator_type: str | None = None,
+        locator_start: str | None = None,
+        locator_end: str | None = None,
+        char_offset: int | None = None,
+        max_chars: int | None = None,
+    ) -> dict[str, Any]:
+        self._require_read("drive", "drive_read_range")
+        return self.drive.read_range(
+            file_id=file_id,
+            file_name=file_name,
+            mime_type=mime_type,
+            cursor=cursor,
+            locator_type=locator_type,
+            locator_start=locator_start,
+            locator_end=locator_end,
+            char_offset=char_offset,
+            max_chars=max_chars,
         )
 
     def drive_create_text_file(

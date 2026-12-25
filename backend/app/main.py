@@ -378,6 +378,7 @@ def create_app(
             settings=settings,
             repository=google_repository,
             transport=google_transport,
+            files_repository=files_repository,
         )
         app.state.google_repo = google_repository
         app.state.google = google_service

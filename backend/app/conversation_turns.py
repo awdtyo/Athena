@@ -164,6 +164,10 @@ DEFAULT_TOOL_RESULT_LIMITS: dict[str, int] = {
     "search_memories": 3000,
     "search_conversations": 3000,
     "shell_command": 4000,
+    "google_drive_read_file": 6000,
+    "google_drive_outline": 7000,
+    "google_drive_search": 7000,
+    "google_drive_read_range": 7000,
 }
 
 _GOOGLE_ACTIVITY_LABELS = {
@@ -184,6 +188,9 @@ _GOOGLE_ACTIVITY_LABELS = {
     "google_drive_search_files": "Searching Drive",
     "google_drive_get_file": "Checking Drive",
     "google_drive_read_file": "Reading Drive files",
+    "google_drive_outline": "Outlining Drive file",
+    "google_drive_search": "Searching Drive file",
+    "google_drive_read_range": "Reading Drive file range",
     "google_tasks_list_tasklists": "Checking Google Tasks",
     "google_tasks_list_tasks": "Checking Google Tasks",
     "google_tasks_get_task": "Checking Google Tasks",

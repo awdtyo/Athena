@@ -12,6 +12,9 @@ DEFAULT_CHAT_TOOL_SHORTLIST = 6
 WEB_TOOL_NAMES = ("web_search", "web_research", "read_webpage")
 DRIVE_TOOL_NAMES = (
     "google_drive_search_files",
+    "google_drive_outline",
+    "google_drive_search",
+    "google_drive_read_range",
     "google_drive_read_file",
 )
 UPLOAD_RESOLVER_TOOL_NAMES = ("list_uploaded_documents",)
@@ -20,7 +23,8 @@ _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SPLIT_RE = re.compile(r"[^a-z0-9]+")
 _RESEARCH_INTENT_RE = re.compile(r"\bresearch\w*\b", re.IGNORECASE)
 _DRIVE_INTENT_RE = re.compile(
-    r"\b(drive|gdrive|colab|notebooks?|ipynb|jupyter)\b",
+    r"\b(drive|gdrive|google\s+docs?|google\s+sheets?|google\s+slides?|"
+    r"colab|notebooks?|ipynb|jupyter)\b",
     re.IGNORECASE,
 )
 _UPLOAD_INTENT_RE = re.compile(

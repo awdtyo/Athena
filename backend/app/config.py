@@ -360,6 +360,23 @@ class Settings(BaseSettings):
     google_max_attachment_bytes: int = Field(
         default=5 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024
     )
+    # Drive document analysis keeps a full extracted index (separate from the
+    # per-tool response cap) and streams downloads to a bounded temp file.
+    google_drive_extract_max_chars: int = Field(
+        default=1_500_000, ge=10_000, le=5_000_000
+    )
+    google_drive_max_download_bytes: int = Field(
+        default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024
+    )
+    google_drive_chunk_chars: int = Field(default=1600, ge=200, le=4000)
+    google_drive_chunk_overlap_chars: int = Field(default=150, ge=0, le=1000)
+    google_drive_max_chunks: int = Field(default=5000, ge=1, le=50000)
+    google_drive_tool_page_chars: int = Field(
+        default=5500, ge=1000, le=11000
+    )
+    google_drive_preview_chars: int = Field(
+        default=4000, ge=200, le=20000
+    )
     google_allow_drive_delete: bool = False
     google_ui_url: str | None = None
 

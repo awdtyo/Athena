@@ -87,7 +87,10 @@ CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "analyze_uploaded_document_tables": "Analyze tables in an uploaded document locally using its UUID or unique @filename.",
     "google_drive_search_files": "Search Google Drive by file name or words from a file name or content; first step to resolve a Drive filename to its file ID.",
     "google_drive_get_file": "Read metadata for one Google Drive file by the file_id returned by google_drive_search_files.",
-    "google_drive_read_file": "Read or export a supported Google Drive file as bounded text. Pass file_id returned by google_drive_search_files, or file_name to search and automatically read a unique match. Supports Docs, Sheets, Slides, text/PDF files and Colab .ipynb notebooks.",
+    "google_drive_read_file": "Read a bounded preview of a supported Google Drive file. Pass file_id from google_drive_search_files or file_name for a unique match. If truncated, use google_drive_outline, google_drive_search and google_drive_read_range to read the whole file instead of saying it is inaccessible. Supports Docs, Sheets, Slides, PDF, DOCX, XLSX, PPTX, text/Markdown and Colab .ipynb notebooks.",
+    "google_drive_outline": "Index a Google Drive file and return its structure, warnings, hard-cap flags and citation locators with cursor paging. Use after the file_id is known, then read ranges or search passages.",
+    "google_drive_search": "Full-text search inside one indexed Google Drive file. Returns citation snippets with char offsets and locators plus a cursor for more matches.",
+    "google_drive_read_range": "Read a bounded paged slice of an indexed Google Drive file by cursor, locator range or character offset. Returns text, intersecting citations and next_cursor; keep paging until next_cursor is null.",
     "shell_command": "Blocked shell command placeholder.",
     "unrestricted_browser": "Blocked browser automation placeholder.",
 }
@@ -1131,9 +1134,74 @@ def tool_google_drive_read_file(
     file_name: str | None = None,
     mime_type: str | None = None,
 ) -> dict[str, Any]:
-    """Read or export a supported Google Drive file as bounded text."""
+    """Read a bounded preview of a supported Google Drive file."""
     return _google(context).drive_read_file(
         file_id=file_id, file_name=file_name, mime_type=mime_type
+    )
+
+
+def tool_google_drive_outline(
+    context: ToolContext,
+    *,
+    file_id: str | None = None,
+    file_name: str | None = None,
+    mime_type: str | None = None,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    """Return cached structure and citation locators for a Drive file."""
+    return _google(context).drive_outline(
+        file_id=file_id,
+        file_name=file_name,
+        mime_type=mime_type,
+        cursor=cursor,
+    )
+
+
+def tool_google_drive_search(
+    context: ToolContext,
+    *,
+    query: str,
+    file_id: str | None = None,
+    file_name: str | None = None,
+    mime_type: str | None = None,
+    cursor: str | None = None,
+    max_results: int | None = None,
+) -> dict[str, Any]:
+    """Search inside one indexed Google Drive file."""
+    return _google(context).drive_search(
+        query=query,
+        file_id=file_id,
+        file_name=file_name,
+        mime_type=mime_type,
+        cursor=cursor,
+        max_results=max_results,
+    )
+
+
+def tool_google_drive_read_range(
+    context: ToolContext,
+    *,
+    file_id: str | None = None,
+    file_name: str | None = None,
+    mime_type: str | None = None,
+    cursor: str | None = None,
+    locator_type: str | None = None,
+    locator_start: str | None = None,
+    locator_end: str | None = None,
+    char_offset: int | None = None,
+    max_chars: int | None = None,
+) -> dict[str, Any]:
+    """Read a bounded paged slice of an indexed Google Drive file."""
+    return _google(context).drive_read_range(
+        file_id=file_id,
+        file_name=file_name,
+        mime_type=mime_type,
+        cursor=cursor,
+        locator_type=locator_type,
+        locator_start=locator_start,
+        locator_end=locator_end,
+        char_offset=char_offset,
+        max_chars=max_chars,
     )
 
 
@@ -2489,12 +2557,14 @@ class ToolRegistry:
         add(
             "google_drive_read_file",
             (
-                "Read or export a supported Google Drive file as bounded text. "
-                "Pass the file_id returned by google_drive_search_files, or a "
-                "file_name to search and read when there is one clear match; "
-                "multiple matches return candidate metadata. Supports Google "
-                "Docs, Sheets, Slides, text/PDF files and Colab .ipynb "
-                "notebooks."
+                "Read a bounded quick preview of a supported Google Drive "
+                "file. Pass the file_id returned by google_drive_search_files, "
+                "or a file_name to search and read when there is one clear "
+                "match; multiple matches return candidate metadata. Supports "
+                "Google Docs, Sheets, Slides, PDF, DOCX, XLSX, PPTX, "
+                "text/Markdown and Colab .ipynb notebooks. When truncated, "
+                "use google_drive_outline, google_drive_search and "
+                "google_drive_read_range to read the whole file."
             ),
             tier="free",
             properties={
@@ -2518,6 +2588,157 @@ class ToolRegistry:
                 ),
             },
             handler=tool_google_drive_read_file,
+            service="drive",
+        )
+        add(
+            "google_drive_outline",
+            (
+                "Build or reuse a cached index for one Google Drive file and "
+                "return its format, structure summary, warnings, hard-cap "
+                "flags and citation locators. Locators and other results are "
+                "paged; follow next_cursor until it is null. Use this before "
+                "reading a large or multi-part file."
+            ),
+            tier="free",
+            properties={
+                "file_id": _string(
+                    max_length=512,
+                    description="Drive file ID from google_drive_search_files.",
+                ),
+                "file_name": _string(
+                    max_length=500,
+                    description=(
+                        "Drive file name when there is one clear match."
+                    ),
+                ),
+                "mime_type": _string(
+                    max_length=200,
+                    description="Optional expected Drive MIME type.",
+                ),
+                "cursor": _string(
+                    max_length=120,
+                    min_length=0,
+                    description="next_cursor from the previous outline page.",
+                ),
+            },
+            handler=tool_google_drive_outline,
+            service="drive",
+        )
+        add(
+            "google_drive_search",
+            (
+                "Search the indexed text of one Google Drive file and return "
+                "bounded citation snippets, locators and char offsets. Follow "
+                "next_cursor until it is null when more matches remain."
+            ),
+            tier="free",
+            properties={
+                "query": _string(
+                    max_length=500,
+                    description="Words or phrases to find inside the file.",
+                ),
+                "file_id": _string(
+                    max_length=512,
+                    description="Drive file ID from google_drive_search_files.",
+                ),
+                "file_name": _string(
+                    max_length=500,
+                    description=(
+                        "Drive file name when there is one clear match."
+                    ),
+                ),
+                "mime_type": _string(
+                    max_length=200,
+                    description="Optional expected Drive MIME type.",
+                ),
+                "cursor": _string(
+                    max_length=120,
+                    min_length=0,
+                    description="next_cursor from the previous search page.",
+                ),
+                "max_results": _integer(
+                    minimum=1,
+                    maximum=50,
+                    description="Maximum search hits to return in this page.",
+                ),
+            },
+            required=["query"],
+            handler=tool_google_drive_search,
+            service="drive",
+        )
+        add(
+            "google_drive_read_range",
+            (
+                "Read a bounded paged slice of one indexed Google Drive file. "
+                "Pass cursor from the previous call to continue, or pass "
+                "locator_type/locator_start/locator_end to read a page, slide, "
+                "sheet, section, cell or paragraph span, or char_offset for "
+                "full-text paging. Returns text, intersecting locator "
+                "citations and next_cursor; keep calling until next_cursor "
+                "is null."
+            ),
+            tier="free",
+            properties={
+                "file_id": _string(
+                    max_length=512,
+                    description="Drive file ID from google_drive_search_files.",
+                ),
+                "file_name": _string(
+                    max_length=500,
+                    description=(
+                        "Drive file name when there is one clear match."
+                    ),
+                ),
+                "mime_type": _string(
+                    max_length=200,
+                    description="Optional expected Drive MIME type.",
+                ),
+                "cursor": _string(
+                    max_length=200,
+                    min_length=0,
+                    description="next_cursor from the previous read_range call.",
+                ),
+                "locator_type": _string(
+                    max_length=40,
+                    min_length=0,
+                    description=(
+                        "Optional locator type such as page, slide, sheet, "
+                        "section, cell, paragraph or table."
+                    ),
+                ),
+                "locator_start": _string(
+                    max_length=300,
+                    min_length=0,
+                    description=(
+                        "Start locator number or name (inclusive), e.g. 3 or "
+                        "'Methods'."
+                    ),
+                ),
+                "locator_end": _string(
+                    max_length=300,
+                    min_length=0,
+                    description=(
+                        "End locator number or name (inclusive) for a range."
+                    ),
+                ),
+                "char_offset": _integer(
+                    minimum=0,
+                    maximum=10000000,
+                    description=(
+                        "Optional character offset for full-text paging or "
+                        "within a selected locator span."
+                    ),
+                ),
+                "max_chars": _integer(
+                    minimum=1,
+                    maximum=6000,
+                    description=(
+                        "Requested maximum characters for this page; the tool "
+                        "may return less to keep the response bounded."
+                    ),
+                ),
+            },
+            handler=tool_google_drive_read_range,
             service="drive",
         )
 

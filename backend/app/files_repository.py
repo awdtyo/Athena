@@ -412,3 +412,188 @@ class FilesRepository:
         except sqlite3.OperationalError:
             return []
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Cached Google Drive document index and search
+    # ------------------------------------------------------------------
+
+    def get_drive_document(self, file_id: str) -> dict[str, Any] | None:
+        document_id = f"drive:{file_id}"
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM documents WHERE id = ? AND source = 'drive'",
+                (document_id,),
+            ).fetchone()
+        return _row(row)
+
+    def replace_drive_document(
+        self,
+        *,
+        file_id: str,
+        display_name: str,
+        extension: str,
+        media_type: str,
+        size_bytes: int,
+        source_modified_at: str | None,
+        extracted_text: str,
+        metadata: dict[str, Any],
+        tables: list[dict[str, Any]],
+        warnings: list[str],
+        word_count: int,
+        char_count: int,
+        chunks: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Atomically upsert one cached Drive file and its chunk index."""
+        document_id = f"drive:{file_id}"
+        now = utc_now_iso()
+        with self.database.connect() as conn:
+            with conn:
+                existing = conn.execute(
+                    "SELECT id FROM documents WHERE id = ?",
+                    (document_id,),
+                ).fetchone()
+                if existing is None:
+                    conn.execute(
+                        """
+                        INSERT INTO documents
+                            (id, root_id, relative_path, display_name,
+                             extension, media_type, size_bytes,
+                             source_modified_at, extracted_text,
+                             metadata_json, tables_json, warnings_json,
+                             word_count, char_count, created_at, source,
+                             storage_id, content_hash, status, error_code,
+                             error_message, analysis_json, updated_at,
+                             chunk_count, duplicate_of)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ?, 'drive', NULL, NULL, 'ready', NULL, NULL,
+                                ?, ?, ?, NULL)
+                        """,
+                        (
+                            document_id,
+                            "google-drive",
+                            f"drive/{file_id}",
+                            display_name,
+                            extension,
+                            media_type,
+                            size_bytes,
+                            source_modified_at,
+                            extracted_text,
+                            json.dumps(metadata, ensure_ascii=False),
+                            json.dumps(tables, ensure_ascii=False),
+                            json.dumps(warnings, ensure_ascii=False),
+                            word_count,
+                            char_count,
+                            now,
+                            json.dumps(metadata, ensure_ascii=False),
+                            now,
+                            len(chunks),
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE documents
+                        SET display_name = ?, extension = ?, media_type = ?,
+                            size_bytes = ?, source_modified_at = ?,
+                            extracted_text = ?, metadata_json = ?,
+                            tables_json = ?, warnings_json = ?,
+                            word_count = ?, char_count = ?,
+                            source = 'drive', status = 'ready',
+                            error_code = NULL, error_message = NULL,
+                            analysis_json = ?, updated_at = ?,
+                            chunk_count = ?, duplicate_of = NULL
+                        WHERE id = ?
+                        """,
+                        (
+                            display_name,
+                            extension,
+                            media_type,
+                            size_bytes,
+                            source_modified_at,
+                            extracted_text,
+                            json.dumps(metadata, ensure_ascii=False),
+                            json.dumps(tables, ensure_ascii=False),
+                            json.dumps(warnings, ensure_ascii=False),
+                            word_count,
+                            char_count,
+                            json.dumps(metadata, ensure_ascii=False),
+                            now,
+                            len(chunks),
+                            document_id,
+                        ),
+                    )
+                conn.execute(
+                    "DELETE FROM document_chunks WHERE document_id = ?",
+                    (document_id,),
+                )
+                for seq, chunk in enumerate(chunks):
+                    conn.execute(
+                        """
+                        INSERT INTO document_chunks
+                            (id, document_id, seq, content, locator_type,
+                             locator, locator_index, section, char_start,
+                             char_end, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            f"{document_id}-c{seq}",
+                            document_id,
+                            seq,
+                            str(chunk.get("content") or ""),
+                            str(chunk.get("locator_type") or "text"),
+                            str(chunk.get("locator") or ""),
+                            chunk.get("locator_index"),
+                            chunk.get("section"),
+                            int(chunk.get("char_start") or 0),
+                            int(chunk.get("char_end") or 0),
+                            now,
+                        ),
+                    )
+        record = self.get_drive_document(file_id)
+        if record is None:  # pragma: no cover - defensive
+            raise RuntimeError("Drive document index was not persisted")
+        return record
+
+    def search_drive_chunks(
+        self,
+        match_query: str,
+        *,
+        document_id: str,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Search chunks for one cached Drive document with offset paging."""
+        # FTS5 bm25() cannot run in a query that also has a window function,
+        # so the total is counted separately from the ranked page.
+        filter_sql = """
+            FROM document_chunks_fts
+            JOIN document_chunks c ON c.id = document_chunks_fts.chunk_id
+            JOIN documents d ON d.id = c.document_id
+            WHERE document_chunks_fts MATCH ?
+              AND d.source = 'drive'
+              AND d.id = ?
+        """
+        page_sql = f"""
+            SELECT c.id AS chunk_id, c.document_id, c.seq, c.content,
+                   c.locator_type, c.locator, c.locator_index, c.section,
+                   c.char_start, c.char_end, d.display_name, d.extension,
+                   d.media_type, d.word_count,
+                   bm25(document_chunks_fts) AS rank
+            {filter_sql}
+            ORDER BY rank ASC, c.seq ASC
+            LIMIT ? OFFSET ?
+        """
+        count_sql = f"SELECT COUNT(*) AS total {filter_sql}"
+        try:
+            with self.database.connect() as conn:
+                total_row = conn.execute(
+                    count_sql, (match_query, document_id)
+                ).fetchone()
+                rows = conn.execute(
+                    page_sql,
+                    (match_query, document_id, limit, offset),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return [], 0
+        total = int(total_row["total"]) if total_row is not None else 0
+        return [dict(row) for row in rows], total

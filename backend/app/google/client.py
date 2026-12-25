@@ -8,6 +8,9 @@ bodies, query parameters, access tokens or personal content.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -272,6 +275,77 @@ class GoogleAPIClient:
                                 chunks.append(chunk)
                             return b"".join(chunks)
             except httpx.HTTPError as exc:
+                raise self._network_error(exc) from exc
+            if refresh_needed:
+                self.oauth.force_refresh()
+                continue
+        raise GoogleUnavailableError()  # pragma: no cover
+
+    def download_to_temp(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        max_bytes: int,
+        suffix: str = ".bin",
+    ) -> Path:
+        """Stream bounded bytes to a private temp file; retries once on 401.
+
+        The response is never buffered in full in memory. Callers own the
+        returned path and must delete it after reading.
+        """
+        clean_params = (
+            {key: value for key, value in params.items() if value is not None}
+            if params
+            else None
+        )
+        for attempt in range(2):
+            token = self.oauth.ensure_access_token()
+            headers = {"Authorization": f"Bearer {token}"}
+            temp_path: Path | None = None
+            refresh_needed = False
+            try:
+                with self._client() as client:
+                    with client.stream(
+                        "GET", url, params=clean_params, headers=headers
+                    ) as response:
+                        if response.status_code == 401:
+                            if attempt == 0:
+                                refresh_needed = True
+                            else:
+                                self.oauth.invalidate_after_unauthorized()
+                                raise GoogleReauthRequiredError()
+                        elif not (200 <= response.status_code < 300):
+                            response.read()
+                            raise self._map_error(response)
+                        else:
+                            fd, name = tempfile.mkstemp(
+                                prefix="athena-google-", suffix=suffix
+                            )
+                            temp_path = Path(name)
+                            total = 0
+                            try:
+                                with os.fdopen(fd, "wb") as handle:
+                                    for chunk in response.iter_bytes():
+                                        if not chunk:
+                                            continue
+                                        total += len(chunk)
+                                        if total > max_bytes:
+                                            raise GoogleResponseTooLargeError()
+                                        handle.write(chunk)
+                            except BaseException:
+                                try:
+                                    temp_path.unlink()
+                                except OSError:
+                                    pass
+                                raise
+                            return temp_path
+            except httpx.HTTPError as exc:
+                if temp_path is not None:
+                    try:
+                        temp_path.unlink()
+                    except OSError:
+                        pass
                 raise self._network_error(exc) from exc
             if refresh_needed:
                 self.oauth.force_refresh()
