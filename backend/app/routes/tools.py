@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.app.auth import get_current_session
 from backend.app.errors import APIError
 from backend.app.schemas import ToolApprovalRequest, ToolExecuteRequest
-from backend.app.tools import ToolError
+from backend.app.tools import ToolApprovalExpiredError, ToolError
 
 
 class TrustRuleRequest(BaseModel):
@@ -232,6 +232,10 @@ def approve_tool(
         raise _translate(exc) from exc
 
 
+def _background_jobs(request: Request) -> Any:
+    return getattr(request.app.state, "background_jobs", None)
+
+
 @router.post("/approvals/{approval_id}/reject")
 async def reject_tool(
     approval_id: str,
@@ -240,6 +244,29 @@ async def reject_tool(
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> Any:
     turns = _turns(request)
+    manager = _background_jobs(request)
+    linked_job = (
+        manager.find_by_approval(approval_id) if manager is not None else None
+    )
+    if linked_job is not None:
+        service = _service(request)
+        try:
+            rejection = service.reject(approval_id)
+        except ToolError as exc:
+            raise _translate(exc) from exc
+        job = manager.handle_approval_rejected(
+            linked_job["id"], approval_id
+        )
+        return {
+            "approval": rejection.get("approval"),
+            "background_job": (
+                manager.get_for_conversation(
+                    linked_job["id"], linked_job["conversation_id"]
+                )
+                if job is None
+                else job
+            ),
+        }
     try:
         rejection, ctx = await turns.reject_approval_and_prepare_continuation(
             approval_id
@@ -270,6 +297,62 @@ async def execute_approved_tool(
     _session: dict[str, Any] = Depends(get_current_session),
 ) -> Any:
     turns = _turns(request)
+    manager = _background_jobs(request)
+    linked_job = (
+        manager.find_by_approval(approval_id) if manager is not None else None
+    )
+    if linked_job is not None:
+        service = _service(request)
+        try:
+            approval = service.get_approval(approval_id)
+        except ToolError as exc:
+            raise _translate(exc) from exc
+        record = (approval.get("approval") or {}) if approval else {}
+        status = record.get("status")
+        if status == "expired":
+            raise _translate(ToolApprovalExpiredError())
+        if status == "executed" or record.get("executed_at"):
+            raise APIError(
+                409,
+                "tool_approval_already_used",
+                "This approval request has already been executed.",
+            )
+        if status == "pending":
+            raise APIError(
+                409,
+                "tool_approval_required",
+                "This approval request has not been approved yet.",
+            )
+        if status != "approved":
+            raise APIError(
+                409,
+                "tool_approval_invalid_state",
+                "This approval request cannot be executed.",
+            )
+        if linked_job["status"] != "waiting_approval":
+            if linked_job["status"] == "failed":
+                raise APIError(
+                    409,
+                    "tool_approval_expired",
+                    "This approval request has expired.",
+                )
+            raise APIError(
+                409,
+                "tool_approval_invalid_state",
+                "This background task is not waiting for approval.",
+            )
+        job = manager.resume_from_approval(linked_job["id"], approval_id)
+        if job is None:
+            current = manager.find_by_approval(approval_id) or linked_job
+            raise APIError(
+                409,
+                "tool_approval_invalid_state",
+                "This background task is not waiting for approval.",
+            )
+        return {
+            "approval": record,
+            "background_job": job,
+        }
     try:
         execution, ctx = await turns.execute_approval_and_prepare_continuation(
             approval_id

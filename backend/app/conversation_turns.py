@@ -1270,6 +1270,7 @@ class ConversationTurnService:
         state: dict[str, Any],
         limits: Any,
         tiers: frozenset[str],
+        approval_ttl_seconds: int | None = None,
     ) -> tuple[dict[str, Any] | None, list[tuple[str, dict[str, Any]]], bool]:
         """Handle one model tool call; return (model result, events, pending approval)."""
         events: list[tuple[str, dict[str, Any]]] = []
@@ -1646,6 +1647,7 @@ class ConversationTurnService:
                     validated,
                     tainted=tainted,
                     timezone=timezone,
+                    ttl_seconds=approval_ttl_seconds,
                 )
             except ToolError as exc:
                 return await finish_failure(exc.code, exc.public_message), False

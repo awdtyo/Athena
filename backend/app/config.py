@@ -231,6 +231,20 @@ class Settings(BaseSettings):
         default=600.0, ge=1.0, le=3600.0
     )
 
+    # Explicit background tasks (`/background <task>`).
+    background_max_concurrent_jobs: int = Field(default=1, ge=1, le=10)
+    background_max_steps: int = Field(default=12, ge=1, le=100)
+    background_max_runtime_seconds: float = Field(
+        default=1800.0, gt=0, le=86400.0
+    )
+    background_max_retries: int = Field(default=1, ge=0, le=5)
+    background_approval_ttl_seconds: int = Field(
+        default=3600, ge=1, le=604800
+    )
+    background_expiry_poll_seconds: float = Field(
+        default=1.0, gt=0, le=60.0
+    )
+
     search_provider: Literal["tavily", "brave"] = "tavily"
     search_provider_order: str = "tavily,exa,searxng"
     tavily_api_key: SecretStr | None = None

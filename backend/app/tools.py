@@ -3322,6 +3322,7 @@ class ToolService:
         *,
         tainted: bool = False,
         timezone: str | None = None,
+        ttl_seconds: int | None = None,
     ) -> dict[str, Any]:
         definition = self.registry.get(tool_name)
         spec = definition.spec
@@ -3347,8 +3348,15 @@ class ToolService:
             mapped = _map_summary_error(exc)
             raise mapped from exc
         summary = _short(summary, 500)
+        effective_ttl = (
+            int(ttl_seconds)
+            if isinstance(ttl_seconds, int)
+            and not isinstance(ttl_seconds, bool)
+            and ttl_seconds > 0
+            else self.ttl_seconds
+        )
         expires_at = (
-            self._now() + timedelta(seconds=self.ttl_seconds)
+            self._now() + timedelta(seconds=effective_ttl)
         ).isoformat()
         record = self.repository.create_approval(
             tool_name=spec.name,

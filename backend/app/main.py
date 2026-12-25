@@ -21,6 +21,8 @@ from backend import __version__
 from backend.app.activity import ActivityService
 from backend.app.config import Settings
 from backend.app.custom_provider import CustomProviderStore
+from backend.app.background_jobs import BackgroundJobManager
+from backend.app.background_jobs_repository import BackgroundJobsRepository
 from backend.app.briefings import BriefingRepository, BriefingScheduler, BriefingService
 from backend.app.capture import CaptureRepository, CaptureScheduler, CaptureService
 from backend.app.chat_jobs import ChatJobManager
@@ -515,6 +517,18 @@ def create_app(
         app.state.conversation_turns.chat_tool_calls = chat_tool_calls_repository
         tool_service.chat_tool_calls = chat_tool_calls_repository
 
+        background_jobs_repository = BackgroundJobsRepository(database)
+        background_jobs_manager = BackgroundJobManager(
+            settings=settings,
+            jobs_repository=background_jobs_repository,
+            notifications=notification_service,
+            tool_service=tool_service,
+            turn_service=app.state.conversation_turns,
+        )
+        app.state.background_jobs_repo = background_jobs_repository
+        app.state.background_jobs = background_jobs_manager
+        await background_jobs_manager.recover_on_startup()
+
         wake_word = build_wake_word_detector(settings)
         system_monitor = SystemMonitor(
             settings,
@@ -595,6 +609,7 @@ def create_app(
         await briefing_scheduler.start()
         await app.state.notification_scheduler.start()
         await app.state.telegram_poller.start()
+        await background_jobs_manager.start_expiry_loop()
         try:
             yield
         finally:
@@ -606,6 +621,13 @@ def create_app(
             except Exception as exc:
                 logger.error(
                     "chat_jobs_shutdown_failed",
+                    extra={"fields": {"error_type": type(exc).__name__}},
+                )
+            try:
+                await background_jobs_manager.shutdown()
+            except Exception as exc:
+                logger.error(
+                    "background_jobs_shutdown_failed",
                     extra={"fields": {"error_type": type(exc).__name__}},
                 )
             try:

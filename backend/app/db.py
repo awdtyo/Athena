@@ -920,6 +920,83 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=19,
+        name="background_jobs",
+        statements=(
+            """
+            CREATE TABLE background_jobs (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                user_message_id TEXT NOT NULL,
+                assistant_message_id TEXT NOT NULL,
+                goal TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN (
+                    'queued', 'running', 'waiting_approval', 'waiting_user',
+                    'completed', 'failed', 'cancelled', 'needs_attention'
+                )),
+                phase TEXT NOT NULL DEFAULT 'model' CHECK (phase IN (
+                    'idle', 'model', 'tool_read', 'tool_write',
+                    'approval_execute'
+                )),
+                progress TEXT NOT NULL DEFAULT '',
+                progress_json TEXT NOT NULL DEFAULT '{}',
+                messages_json TEXT NOT NULL DEFAULT '[]',
+                state_json TEXT NOT NULL DEFAULT '{}',
+                pending_json TEXT,
+                approval_id TEXT,
+                question TEXT,
+                result TEXT,
+                error_code TEXT,
+                error_message TEXT,
+                steps_used INTEGER NOT NULL DEFAULT 0,
+                tool_calls_used INTEGER NOT NULL DEFAULT 0,
+                retries_used INTEGER NOT NULL DEFAULT 0,
+                max_steps INTEGER NOT NULL,
+                max_runtime_seconds REAL NOT NULL,
+                max_retries INTEGER NOT NULL,
+                elapsed_seconds REAL NOT NULL DEFAULT 0,
+                run_started_at TEXT,
+                deadline_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX background_jobs_conversation_idx
+                ON background_jobs (conversation_id, created_at DESC)
+            """,
+            """
+            CREATE INDEX background_jobs_status_idx
+                ON background_jobs (status, created_at)
+            """,
+            """
+            CREATE INDEX background_jobs_approval_idx
+                ON background_jobs (approval_id)
+            """,
+            """
+            CREATE UNIQUE INDEX background_jobs_active_conversation_idx
+                ON background_jobs (conversation_id)
+                WHERE status IN (
+                    'queued', 'running', 'waiting_approval', 'waiting_user'
+                )
+            """,
+            """
+            CREATE TABLE background_job_approvals (
+                approval_id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL
+                    REFERENCES background_jobs(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX background_job_approvals_job_idx
+                ON background_job_approvals (job_id)
+            """,
+        ),
+    ),
 )
 
 

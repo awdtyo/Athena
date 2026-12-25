@@ -66,11 +66,70 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def insert_notification_row(
+    conn: Any,
+    *,
+    kind: str,
+    title: str,
+    body: str,
+    priority: str,
+    action_label: str | None,
+    action_target: str | None,
+    dedupe_key: str | None,
+    channel_state: str,
+    deliver_at: str,
+    created_at: str,
+) -> dict[str, Any]:
+    """Insert a notification row using an existing connection/transaction."""
+    notification_id = str(uuid4())
+    now = created_at
+    conn.execute(
+        """
+        INSERT INTO notifications (
+            id, kind, title, body, priority, action_label,
+            action_target, dedupe_key, status, channel_state,
+            deliver_at, created_at, updated_at, delivered_at,
+            read_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?,
+                NULL, NULL)
+        """,
+        (
+            notification_id,
+            kind,
+            title,
+            body,
+            priority,
+            action_label,
+            action_target,
+            dedupe_key,
+            channel_state,
+            deliver_at,
+            now,
+            now,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM notifications WHERE id = ?", (notification_id,)
+    ).fetchone()
+    return dict(row) if row is not None else {}
+
+
 class NotificationRepository:
     """Persistence for the in-app notification center and channel delivery."""
 
     def __init__(self, database: Any) -> None:
         self.database = database
+
+    def insert_record(
+        self, record: dict[str, Any], *, conn: Any = None
+    ) -> dict[str, Any]:
+        """Insert a pre-built notification record, atomically if conn given."""
+        if conn is not None:
+            return insert_notification_row(conn, **record)
+        with self.database.connect() as own_conn:
+            with own_conn:
+                return insert_notification_row(own_conn, **record)
 
     def find_recent(
         self, *, dedupe_key: str, since_iso: str
@@ -101,41 +160,21 @@ class NotificationRepository:
         deliver_at: str,
         created_at: str,
     ) -> dict[str, Any]:
-        notification_id = str(uuid4())
-        now = created_at
         with self.database.connect() as conn:
             with conn:
-                conn.execute(
-                    """
-                    INSERT INTO notifications (
-                        id, kind, title, body, priority, action_label,
-                        action_target, dedupe_key, status, channel_state,
-                        deliver_at, created_at, updated_at, delivered_at,
-                        read_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?,
-                            NULL, NULL)
-                    """,
-                    (
-                        notification_id,
-                        kind,
-                        title,
-                        body,
-                        priority,
-                        action_label,
-                        action_target,
-                        dedupe_key,
-                        channel_state,
-                        deliver_at,
-                        now,
-                        now,
-                    ),
+                return insert_notification_row(
+                    conn,
+                    kind=kind,
+                    title=title,
+                    body=body,
+                    priority=priority,
+                    action_label=action_label,
+                    action_target=action_target,
+                    dedupe_key=dedupe_key,
+                    channel_state=channel_state,
+                    deliver_at=deliver_at,
+                    created_at=created_at,
                 )
-                row = conn.execute(
-                    "SELECT * FROM notifications WHERE id = ?",
-                    (notification_id,),
-                ).fetchone()
-        return dict(row) if row is not None else {}
 
     def get(self, notification_id: str) -> dict[str, Any] | None:
         with self.database.connect() as conn:
@@ -479,6 +518,56 @@ class NotificationService:
         if self._is_quiet(local_now):
             return "held", _utc_iso(self._next_quiet_end(local_now))
         return "pending", _utc_iso(now_utc)
+
+    def build_record(
+        self,
+        *,
+        kind: str,
+        title: str,
+        body: str = "",
+        priority: str = "normal",
+        dedupe_key: str | None = None,
+        action_label: str | None = None,
+        action_target: str | None = None,
+        in_app_only: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Build a cleaned notification record without inserting it.
+
+        Enables callers to persist the notification in the same SQLite
+        transaction as related state changes.
+        """
+        now_utc = (now or self._now()).astimezone(timezone.utc)
+        clean_priority = priority if priority in PRIORITIES else "normal"
+        clean_kind = self._clean_text(kind, limit=40) or "system"
+        clean_title = self._clean_text(title, limit=_MAX_TITLE_CHARS) or "Notification"
+        clean_body = self._clean_text(body, limit=_MAX_BODY_CHARS, collapse=False)
+        clean_action_label = (
+            self._clean_text(action_label, limit=60) if action_label else None
+        )
+        clean_action_target = (
+            self._clean_text(action_target, limit=40) if action_target else None
+        )
+        clean_dedupe = (
+            self._clean_text(dedupe_key, limit=200) if dedupe_key else None
+        )
+        now_iso = _utc_iso(now_utc)
+        if in_app_only:
+            channel_state, deliver_at = "skipped", now_iso
+        else:
+            channel_state, deliver_at = self._schedule(clean_priority, now_utc)
+        return {
+            "kind": clean_kind,
+            "title": clean_title,
+            "body": clean_body,
+            "priority": clean_priority,
+            "action_label": clean_action_label,
+            "action_target": clean_action_target,
+            "dedupe_key": clean_dedupe,
+            "channel_state": channel_state,
+            "deliver_at": deliver_at,
+            "created_at": now_iso,
+        }
 
     def notify(
         self,
