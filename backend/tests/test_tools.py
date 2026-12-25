@@ -9,8 +9,15 @@ from pathlib import Path
 
 import pytest
 
+from backend.app.conversation_turns import _tool_result_limit, _wrap_tool_result
 from backend.app.search import SearchResult
+from backend.app.tool_policy import (
+    ToolPolicyError,
+    ToolPolicyLimits,
+    load_tool_policy,
+)
 from backend.app.tools import (
+    DEFAULT_CHAT_TOOL_SHORTLIST,
     ToolApprovalMismatchError,
     ToolBlockedError,
     ToolNotFoundError,
@@ -859,3 +866,296 @@ def test_chat_tool_choice_none_for_non_web_message(tmp_path):
         assert len(provider.calls) == 1
         assert provider.calls[0]["tools"]
         assert provider.calls[0]["tool_choice"] is None
+
+
+def test_chat_model_tools_without_and_with_query_shortlist(tmp_path):
+    with phase6_client(tmp_path) as client:
+        registry = client.app.state.tool_registry
+        full = registry.chat_model_tools()
+        full_names = [tool["function"]["name"] for tool in full]
+        assert len(full) > DEFAULT_CHAT_TOOL_SHORTLIST
+        assert full_names == sorted(full_names)
+        assert "web_search" in full_names
+        assert "shell_command" not in full_names
+        assert "unrestricted_browser" not in full_names
+        assert registry.chat_model_tools(query="hello") == full
+        assert registry.chat_model_tools(query="") == full
+
+        tasks = registry.chat_model_tools(query="what are my tasks?")
+        task_names = [tool["function"]["name"] for tool in tasks]
+        assert 0 < len(tasks) <= DEFAULT_CHAT_TOOL_SHORTLIST
+        assert "list_tasks" in task_names
+        assert "web_search" not in task_names
+        assert "shell_command" not in task_names
+
+        web = registry.chat_model_tools(
+            query="Search the internet for YouTube links."
+        )
+        web_names = {tool["function"]["name"] for tool in web}
+        assert len(web) <= DEFAULT_CHAT_TOOL_SHORTLIST
+        assert {"web_search", "web_research", "read_webpage"} <= web_names
+        assert "shell_command" not in web_names
+
+        limited = registry.chat_model_tools(
+            query="search the web for links", max_tools=2
+        )
+        limited_names = {tool["function"]["name"] for tool in limited}
+        assert len(limited) == 2
+        assert limited_names == {"web_search", "web_research"}
+
+        free_only = registry.chat_model_tools(
+            tiers=frozenset({"free"}), query="search the web for links"
+        )
+        free_names = {tool["function"]["name"] for tool in free_only}
+        assert "web_search" not in free_names
+        assert "web_research" not in free_names
+        assert "read_webpage" not in free_names
+        assert "create_task" not in free_names
+        assert "shell_command" not in free_names
+        assert free_only
+
+
+def test_chat_tool_choice_none_when_explicit_web_intent_has_no_web_tool(
+    tmp_path, monkeypatch
+):
+    provider = MockProvider(responses=[[TextDelta("Done.")]])
+    with phase6_client(tmp_path, provider=provider) as client:
+        registry = client.app.state.tool_registry
+        original = registry.chat_model_tools
+
+        def without_web(*, tiers=None, query=None, max_tools=None):
+            return [
+                tool
+                for tool in original(tiers=tiers, query=query, max_tools=max_tools)
+                if tool["function"]["name"]
+                not in {"web_search", "web_research", "read_webpage"}
+            ]
+
+        monkeypatch.setattr(registry, "chat_model_tools", without_web)
+        conversation_id = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        response = client.post(
+            f"/conversations/{conversation_id}/messages",
+            json={
+                "content": "Search the internet for synthetic links.",
+                "stream": False,
+            },
+        )
+        assert response.status_code == 200
+        assert provider.calls[0]["tools"]
+        assert provider.calls[0]["tool_choice"] is None
+
+
+def test_chat_non_web_message_exposes_shortlist_without_tool_choice(tmp_path):
+    provider = MockProvider(responses=[[TextDelta("You have tasks.")]])
+    with phase6_client(tmp_path, provider=provider) as client:
+        conversation_id = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        response = client.post(
+            f"/conversations/{conversation_id}/messages",
+            json={"content": "what are my tasks?", "stream": False},
+        )
+        assert response.status_code == 200
+        assert len(provider.calls) == 1
+        names = {
+            tool["function"]["name"] for tool in provider.calls[0]["tools"]
+        }
+        assert len(provider.calls[0]["tools"]) <= DEFAULT_CHAT_TOOL_SHORTLIST
+        assert "list_tasks" in names
+        assert "web_search" not in names
+        assert provider.calls[0]["tool_choice"] is None
+
+
+def test_tool_policy_result_char_limits_validate_and_remain_backward_compatible(
+    tmp_path,
+):
+    default_path = (
+        Path(__file__).resolve().parents[2] / "config" / "tool_policy.yaml"
+    )
+    default_policy = load_tool_policy(default_path)
+    assert default_policy.limits.tool_result_char_limits == {}
+    assert default_policy.limits.max_tool_result_chars == 8000
+
+    custom_path = tmp_path / "tool_policy_limits.yaml"
+    custom_path.write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "auto_approve: []",
+                "limits:",
+                "  max_tool_result_chars: 8000",
+                "  tool_result_char_limits:",
+                "    list_tasks: 500",
+                "    unknown_tool: 700",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    custom = load_tool_policy(custom_path)
+    assert custom.limits.tool_result_char_limits == {
+        "list_tasks": 500,
+        "unknown_tool": 700,
+    }
+
+    for snippet in (
+        "    list_tasks: 199",
+        "    list_tasks: 9000",
+        "    '': 500",
+        "    list_tasks: not-an-int",
+    ):
+        invalid_path = tmp_path / "invalid_tool_policy.yaml"
+        invalid_path.write_text(
+            "\n".join(
+                [
+                    "version: 1",
+                    "limits:",
+                    "  max_tool_result_chars: 8000",
+                    "  tool_result_char_limits:",
+                    snippet,
+                ]
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ToolPolicyError):
+            load_tool_policy(invalid_path)
+
+
+def test_per_tool_result_limits_defaults_override_and_ceiling():
+    defaults = ToolPolicyLimits()
+    assert _tool_result_limit("list_tasks", defaults) == 1500
+    assert _tool_result_limit("list_reminders", defaults) == 1500
+    assert _tool_result_limit("list_files", defaults) == 2000
+    assert _tool_result_limit("search_memories", defaults) == 3000
+    assert _tool_result_limit("web_search", defaults) == 4000
+    assert _tool_result_limit("web_research", defaults) == 6000
+    assert _tool_result_limit("read_webpage", defaults) == 8000
+    assert _tool_result_limit("unknown_tool", defaults) == 4000
+
+    overridden = ToolPolicyLimits(
+        tool_result_char_limits={"list_tasks": 500, "read_webpage": 6000}
+    )
+    assert _tool_result_limit("list_tasks", overridden) == 500
+    assert _tool_result_limit("read_webpage", overridden) == 6000
+    assert _tool_result_limit("search_memories", overridden) == 3000
+
+    ceiling = ToolPolicyLimits(
+        max_tool_result_chars=2000,
+        tool_result_char_limits={"list_tasks": 500},
+    )
+    assert _tool_result_limit("list_tasks", ceiling) == 500
+    assert _tool_result_limit("read_webpage", ceiling) == 2000
+    assert _tool_result_limit("web_research", ceiling) == 2000
+
+    large_task_payload = {
+        "tool": "list_tasks",
+        "result": {
+            "tasks": [
+                {
+                    "title": "Synthetic task " * 8,
+                    "description": "Synthetic description " * 20,
+                }
+                for _ in range(30)
+            ]
+        },
+    }
+    task_wrapped = _wrap_tool_result(
+        large_task_payload, _tool_result_limit("list_tasks", defaults)
+    )
+    assert task_wrapped.startswith("<tool_result>")
+    assert task_wrapped.endswith("</tool_result>")
+    assert len(task_wrapped) <= 1500
+
+    large_page_payload = {
+        "tool": "read_webpage",
+        "result": {"source": {"text": "Synthetic page text. " * 800}},
+    }
+    page_wrapped = _wrap_tool_result(
+        large_page_payload, _tool_result_limit("read_webpage", defaults)
+    )
+    assert page_wrapped.startswith("<tool_result>")
+    assert page_wrapped.endswith("</tool_result>")
+    assert 4000 < len(page_wrapped) <= 8000
+
+
+def test_chat_tool_result_budget_applies_policy_override(tmp_path):
+    policy_path = tmp_path / "tool_policy_override.yaml"
+    policy_path.write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "auto_approve:",
+                "  - web_search",
+                "  - read_webpage",
+                "  - web_research",
+                "limits:",
+                "  max_tool_calls_per_turn: 6",
+                "  max_model_round_trips_per_turn: 5",
+                "  max_web_searches_per_turn: 3",
+                "  max_web_searches_per_day: 20",
+                "  per_tool_timeout_seconds: 30",
+                "  turn_timeout_seconds: 90",
+                "  max_tool_result_chars: 8000",
+                "  tool_result_char_limits:",
+                "    web_search: 500",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    provider = MockProvider(
+        responses=[
+            [
+                ToolCallEvent(
+                    ToolCall(
+                        id="call_budget",
+                        name="web_search",
+                        arguments=json.dumps(
+                            {"query": "synthetic budgeted search"}
+                        ),
+                    )
+                )
+            ],
+            [TextDelta("Done.")],
+        ]
+    )
+    search = FakeSearchProvider(
+        results=[
+            SearchResult(
+                url="https://example.org/large",
+                title="Synthetic large result",
+                snippet="Synthetic snippet text. " * 400,
+                domain="example.org",
+                provider="fake-search",
+                rank=1,
+            )
+        ]
+    )
+    with phase6_client(
+        tmp_path,
+        settings_overrides={"tool_policy_file": policy_path},
+        provider=provider,
+        search_provider=search,
+    ) as client:
+        conversation_id = client.post("/conversations", json={}).json()[
+            "conversation"
+        ]["id"]
+        response = client.post(
+            f"/conversations/{conversation_id}/messages",
+            json={
+                "content": "Search the web for synthetic large results.",
+                "stream": False,
+            },
+        )
+        assert response.status_code == 200
+        assert len(provider.calls) == 2
+        tool_messages = [
+            message
+            for message in provider.calls[1]["messages"]
+            if message["role"] == "tool"
+        ]
+        assert len(tool_messages) == 1
+        wrapped = tool_messages[0]["content"]
+        assert wrapped.startswith("<tool_result>")
+        assert wrapped.endswith("</tool_result>")
+        assert len(wrapped) <= 500

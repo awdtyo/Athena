@@ -42,6 +42,11 @@ from backend.app.research import (
 )
 from backend.app.search import SearchError
 from backend.app.tool_policy import is_trust_eligible
+from backend.app.tool_retrieval import (
+    DEFAULT_CHAT_TOOL_SHORTLIST,
+    MAX_MODEL_TOOL_SCHEMAS,
+    select_chat_tools,
+)
 from backend.app.tools_repository import (
     APPROVAL_STATUSES,
     ToolApprovalsRepository,
@@ -55,7 +60,6 @@ from backend.app.web_research import (
 
 logger = logging.getLogger("athena")
 
-MAX_MODEL_TOOL_SCHEMAS = 64
 CHAT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "list_tasks": "List local ATHENA tasks with optional filters.",
     "get_task": "Read one local ATHENA task by identifier.",
@@ -2460,7 +2464,11 @@ class ToolRegistry:
         return self._is_available(definition.spec)
 
     def chat_model_tools(
-        self, *, tiers: frozenset[str] | None = None
+        self,
+        *,
+        tiers: frozenset[str] | None = None,
+        query: str | None = None,
+        max_tools: int | None = None,
     ) -> list[dict[str, Any]]:
         """Return available non-blocked tools as concise provider schemas."""
         allowed_tiers = tiers or frozenset({"free", "chat_write", "approval"})
@@ -2483,6 +2491,12 @@ class ToolRegistry:
                         "parameters": spec.parameters,
                     },
                 }
+            )
+        if query is not None:
+            return select_chat_tools(
+                tools,
+                query,
+                max_tools=max_tools or DEFAULT_CHAT_TOOL_SHORTLIST,
             )
         return tools
 

@@ -110,7 +110,7 @@ def test_chat_model_autonomously_searches_memory_non_streaming(tmp_path):
         tool_names = [tool["function"]["name"] for tool in first["tools"]]
         assert "save_memory" in tool_names
         assert "search_memories" in tool_names
-        assert "web_search" in tool_names
+        assert "web_search" not in tool_names
         assert "shell_command" not in tool_names
         system_text = "\n".join(
             message["content"]

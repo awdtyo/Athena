@@ -7,7 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 
 class ToolPolicyError(ValueError):
@@ -24,6 +31,37 @@ class ToolPolicyLimits(BaseModel):
     per_tool_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     turn_timeout_seconds: float = Field(default=90.0, gt=0, le=600)
     max_tool_result_chars: int = Field(default=8000, ge=500, le=100000)
+    tool_result_char_limits: dict[str, int] = Field(default_factory=dict)
+
+    @field_validator("tool_result_char_limits", mode="before")
+    @classmethod
+    def _clean_tool_result_char_limits(
+        cls, value: Any, info: ValidationInfo
+    ) -> dict[str, int]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("tool_result_char_limits must be a mapping")
+        max_chars = info.data.get("max_tool_result_chars", 8000)
+        if not isinstance(max_chars, int) or isinstance(max_chars, bool):
+            max_chars = 8000
+        cleaned: dict[str, int] = {}
+        for key, limit in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError(
+                    "tool_result_char_limits keys must be non-empty tool names"
+                )
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise ValueError(
+                    "tool_result_char_limits values must be integers"
+                )
+            if limit < 200 or limit > max_chars:
+                raise ValueError(
+                    "tool_result_char_limits values must be between 200 and "
+                    "max_tool_result_chars"
+                )
+            cleaned[key.strip()] = limit
+        return cleaned
 
 
 class ToolPolicyDocument(BaseModel):

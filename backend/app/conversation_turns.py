@@ -146,6 +146,24 @@ _GOOGLE_FULL_READ_TOOLS = frozenset(
 )
 _MAX_GOOGLE_FULL_READS_PER_TURN = 5
 _SENSITIVE_APPROVAL_ARGUMENT_KEYS = frozenset({"body", "content", "html"})
+_WEB_TOOL_NAMES = frozenset({"web_search", "web_research", "read_webpage"})
+_DEFAULT_TOOL_RESULT_LIMIT = 4000
+DEFAULT_TOOL_RESULT_LIMITS: dict[str, int] = {
+    "web_search": 4000,
+    "web_research": 6000,
+    "read_webpage": 8000,
+    "summarize_document_external": 4000,
+    "list_tasks": 1500,
+    "list_reminders": 1500,
+    "get_task": 1500,
+    "get_briefing": 1500,
+    "list_files": 2000,
+    "list_file_roots": 2000,
+    "list_processed_documents": 2000,
+    "search_memories": 3000,
+    "search_conversations": 3000,
+    "shell_command": 4000,
+}
 
 _GOOGLE_ACTIVITY_LABELS = {
     "google_gmail_search": "Searching Gmail",
@@ -413,13 +431,40 @@ def _wrap_tool_result(payload: dict[str, Any], max_chars: int) -> str:
     serialized = serialized.replace("</", "<\\/")
     wrapped = f"{_TOOL_RESULT_OPEN}{serialized}{_TOOL_RESULT_CLOSE}"
     if len(wrapped) > max_chars:
-        allowed = max(0, max_chars - overhead - 40)
+        budget = max_chars - overhead
+        if budget <= 0:
+            return f"{_TOOL_RESULT_OPEN}{_TOOL_RESULT_CLOSE}"[:max_chars]
+        low, high = 0, len(serialized)
         fallback = json.dumps(
-            {"truncated": True, "preview": serialized[:allowed]},
-            ensure_ascii=False,
-        ).replace("</", "<\\/")
+            {"truncated": True, "preview": ""}, ensure_ascii=False
+        )
+        while low <= high:
+            middle = (low + high) // 2
+            candidate = json.dumps(
+                {"truncated": True, "preview": serialized[:middle]},
+                ensure_ascii=False,
+            ).replace("</", "<\\/")
+            if len(candidate) <= budget:
+                fallback = candidate
+                low = middle + 1
+            else:
+                high = middle - 1
         wrapped = f"{_TOOL_RESULT_OPEN}{fallback}{_TOOL_RESULT_CLOSE}"
     return wrapped
+
+
+def _tool_result_limit(tool_name: str, limits: Any) -> int:
+    ceiling = int(limits.max_tool_result_chars)
+    overrides = getattr(limits, "tool_result_char_limits", None)
+    if isinstance(overrides, dict) and tool_name in overrides:
+        try:
+            override = int(overrides[tool_name])
+        except (TypeError, ValueError):
+            override = None
+        if override is not None:
+            return min(ceiling, max(200, override))
+    default = DEFAULT_TOOL_RESULT_LIMITS.get(tool_name, _DEFAULT_TOOL_RESULT_LIMIT)
+    return min(ceiling, int(default))
 
 
 def _safe_tool_summary(
@@ -702,8 +747,16 @@ class ConversationTurnService:
         tiers = self._effective_tiers(ctx)
         if not tiers:
             return []
+        user_message = getattr(ctx, "user_message", None)
+        query = (
+            str(user_message.get("content", ""))
+            if isinstance(user_message, dict)
+            else ""
+        )
         try:
-            tools = tool_service.registry.chat_model_tools(tiers=tiers)
+            tools = tool_service.registry.chat_model_tools(
+                tiers=tiers, query=query
+            )
         except Exception:
             return []
         if ctx.mode == "voice":
@@ -1788,6 +1841,12 @@ class ConversationTurnService:
                 )
                 else []
             )
+            has_web_tool = any(
+                isinstance(tool, dict)
+                and isinstance(tool.get("function"), dict)
+                and tool["function"].get("name") in _WEB_TOOL_NAMES
+                for tool in round_tools
+            )
             tool_choice = (
                 "required"
                 if (
@@ -1796,6 +1855,7 @@ class ConversationTurnService:
                     and tiers
                     and round_tools
                     and explicit_web_intent
+                    and has_web_tool
                 )
                 else None
             )
@@ -1947,7 +2007,7 @@ class ConversationTurnService:
                             "name": call.name,
                             "content": _wrap_tool_result(
                                 error_payload,
-                                int(limits.max_tool_result_chars),
+                                _tool_result_limit(call.name, limits),
                             ),
                         }
                     )
@@ -1976,7 +2036,7 @@ class ConversationTurnService:
                     return
                 if result_payload is not None:
                     model_payload = result_payload
-                    wrap_limit = int(limits.max_tool_result_chars)
+                    wrap_limit = _tool_result_limit(call.name, limits)
                     if call.name.startswith("google_"):
                         service = _google_service_from_name(call.name)
                         wrap_limit = min(
@@ -2646,8 +2706,13 @@ class ConversationTurnService:
             conversation_override_key=conversation.get("override_model_key"),
         )
         policy = self._policy()
+        tool_name = linked_call.get("tool_name")
         wrapped = _wrap_tool_result(
-            payload, int(policy.limits.max_tool_result_chars)
+            payload,
+            _tool_result_limit(
+                tool_name if isinstance(tool_name, str) else "",
+                policy.limits,
+            ),
         )
         llm_messages = build_llm_messages(
             identity_prompt=self.identity_prompt,
@@ -2659,7 +2724,6 @@ class ConversationTurnService:
             ),
         )
         continuation_tools: list[dict[str, Any]] = []
-        tool_name = linked_call.get("tool_name")
         if isinstance(tool_name, str) and tool_name:
             error = payload.get("error") if isinstance(payload.get("error"), dict) else None
             if error:
